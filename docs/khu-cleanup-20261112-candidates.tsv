@@ -1,0 +1,24 @@
+# 경희대 /store/cpnr-data/RENE 정리 후보 (2026-11-12 16:5x 실측, du 10^12 바이트 기준, 전부 renecomm 소유, 아직 아무것도 지우지 않음)
+# 등급  A = 분석 자료가 아님(로그·중복), B = 시험 런(DB runlog 근거), C = 사용자 판단 필요
+등급	경로	크기	근거
+A	Data/Data/LOG/log_production/	2.278 TB	옛 DAQ PC 의 production 로그 텍스트 사본(2026-04 이전), 분석 입력 아님
+A	Data/Data/production/LOG/	1.489 TB	같은 종류의 로그 사본
+A	Data/Data/LOG/log_merge/	0.009 TB	merge 로그 사본
+A	PRD/003207/PRD/ (중첩)	0.308 TB	부모 PRD/003207/ 에 같은 PRD 1417 개 있음 (첫 파일 cmp 동일). 지울 때 전수 대조
+A	PRD/004216/PRD/ (중첩)	0.348 TB	부모에 3679 개 있음 (첫 파일 cmp 동일). 지울 때 전수 대조
+A	PRD/003460/PRD/ PRD/003461/PRD/ PRD/004126/PRD/ (중첩)	0.017 TB	부모에 같은 파일 있음
+A	_transfer_/004238/PRD/	0.171 TB	08-14 전송 시험 잔재(PRD 2178 개 부분). 저장소 서버 /scratch/RAW/004238 에 PRD 11150 개 완본
+A	RAW/empty/ (빈 디렉터리 1913 개)	0 TB	빈 폴더
+B	RAW+PRD 4433 4434 4435 4436 (드릴 런, onlbit 0)	0.071 TB	11-05 자율 복구 드릴 시험 런
+B	RAW+PRD 4430 4428 4373 4378 4271~4284 4291? 아님	0.008 TB	기록 제외 런(판 7 THR 100 인 채 4430 · DRAM 미정렬 4373 · 21 s 4378 · 08-15 aborted 잔재 4271 4273 4274 4276 4277 4279 4281 4284)
+B	RAW+PRD 4406~4414 4418~4422 (빛샘테스트 짧은 런, onlbit 1)	0.061 TB	조명 런·multiplicity 시험 (15 s ~ 1 h 35 m). 덱·보고서에 결과는 남아 있음
+C	RAW+PRD 4437 (드릴 7 단계가 띄운 런, 9.6 h 정상 설정, onlbit 0)	0.500 TB	DB 에는 드릴로 표시했으나 실제 수집 자료. 저장소 서버에도 있음
+C	RAW+PRD 4423 (빛샘테스트 THR100 m2, 17 h, 판 7 낮 빛샘 관측)	1.141 TB	빛샘 분석에 쓴 런(onlbit 1). 저장소 서버에도 있음
+C	RAW/broken/ (001410 · 001729 · 002140)	0.271 TB	'broken' 으로 치워 둔 옛 복사본. 001729(451 파일 256 G)는 khu RAW/ 에도 외장하드 목록에도 없다 → 유일본일 수 있음
+C	Data/Data/frontend/Pairing_v1_202502/	0.421 TB	2025-02 페어링 산출물
+C	Data/CAENDAQ_DATA/ (RAW/Laser 등)	0.462 TB	CAEN DAQ 시절 자료 — 유일본일 수 있음
+C	Data/Data/SourceData/ · Data/Data/backup/ · Data/Data_ssd/ · Data/DAQ/	0.46 TB	선원 런·설정·코드 백업
+정책	RAW/<런> 중 저장소 서버 /scratch/RAW 에도 있는 445 런	18.17 TB	이중 보관(경희대 + 저장소 서버). 외장하드 아카이브 범위와 겹치는지는 별도 확인
+정책	PRD/<런> 중 저장소 서버에도 있는 1093 런	15.90 TB	같은 이중 보관
+# 합계  A 4.62 TB · B 0.14 TB · C 3.26 TB (4423 1.14 · 4437 0.50 · broken 0.27 · Pairing 0.42 · CAEN 0.46 · 기타 0.46) · 정책 34.1 TB
+# 지우지 않을 것 : 4291 4293 4318 4372 4416 (aborted 이지만 물리 자료), 4217 4222 등 onlbit NULL 옛 런(역사적 정상), Merged 는 백업 트리에 없음(Data/ 안 16 파일 12 G 뿐)
