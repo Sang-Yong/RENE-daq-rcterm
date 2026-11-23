@@ -47,5 +47,6 @@
 | **RENE-RAW-008** | Z4ZBZE5Q | ST2000DM006-2DM164 |  |  ~ 2026-09-22 | 25 | 13735 | 1865.7 | - | round 8 bay 1 (2026-09-21); auto-labeled 2026-09-21 23:57 from parts_index (raw) |
 | **RENE-RAW-009** | ZK206HAY | ST2000DM008-2FR102 | 06b35b17 | 2026-10-18 ~ 2026-10-18 | 46 | 19271 | 1865.7 | - | auto-labeled 2026-10-18 02:37 from parts_index (raw) |
 | **RENE-RAW-010** | ZK206K3B | ST2000DM008-2FR102 | d0089277 | 2026-10-20 ~ 2026-10-21 | 146 | 12643 | 1865.6 | - | auto-labeled 2026-10-20 15:37 from parts_index (raw) |
+| **RENE-RAW-011** | WFL19BTF | ST2000DM008-2FR102 | a161ecca | 2026-11-13 ~ 2026-11-14 | 108 | 5907 | 1866.7 | - | auto-labeled 2026-11-13 15:37 from parts_index (raw) |
 
-생성 2026-10-21 12:37 · 하드 41
+생성 2026-11-14 02:37 · 하드 42
