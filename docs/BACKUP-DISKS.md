@@ -37,6 +37,7 @@
 | **RENE-PRD-006** | Z4ZBZE30 | ST2000DM006-2DM164 |  |  ~ 2026-09-19 | 34 | 11903 | 1865.6 | - | round 7 bay 2 (2026-09-18); auto-labeled 2026-09-18 21:33 from parts_index (prd) |
 | **RENE-PRD-007** | Z4ZBZE0A | ST2000DM006-2DM164 | e4a4caff | 2026-10-18 ~ 2026-10-18 | 50 | 23191 | 1865.6 | - | auto-labeled 2026-10-18 12:37 from parts_index (prd) |
 | **RENE-PRD-008** | Z4ZCA14T | ST2000DM006-2DM164 | 1f5539e2 | 2026-10-21 ~ 2026-10-21 | 142 | 11550 | 1865.6 | - | auto-labeled 2026-10-21 03:37 from parts_index (prd) |
+| **RENE-PRD-009** | Z4ZCAPYK | ST2000DM006-2DM164 | 8118eec5 | 2026-11-24 ~ 2026-11-24 | 126 | 8399 | 1865.6 | - | auto-labeled 2026-11-24 13:37 from parts_index (prd) |
 | **RENE-RAW-001** | ZK206JXR | ST2000DM008-2FR102 | 6667eb2b | 2026-05-11 ~ 2026-05-11 | 1 | 5816 | 1711.8 | 2026-09-12 |  |
 | **RENE-RAW-002** | ZK2060HX | ST2000DM008-2FR102 | 26f4448e | 2026-08-28 ~ 2026-08-28 | 1 | 9087 | 1867.8 | 2026-09-13 |  |
 | **RENE-RAW-003** | Z4ZBXG5B | ST2000DM006-2DM164 | 97b26e2e | 2026-09-13 ~ 2026-09-13 | 7 | 7006 | 1865.7 | 2026-09-13 |  |
@@ -48,5 +49,6 @@
 | **RENE-RAW-009** | ZK206HAY | ST2000DM008-2FR102 | 06b35b17 | 2026-10-18 ~ 2026-10-18 | 46 | 19271 | 1865.7 | - | auto-labeled 2026-10-18 02:37 from parts_index (raw) |
 | **RENE-RAW-010** | ZK206K3B | ST2000DM008-2FR102 | d0089277 | 2026-10-20 ~ 2026-10-21 | 146 | 12643 | 1865.6 | - | auto-labeled 2026-10-20 15:37 from parts_index (raw) |
 | **RENE-RAW-011** | WFL19BTF | ST2000DM008-2FR102 | a161ecca | 2026-11-13 ~ 2026-11-14 | 108 | 5907 | 1866.7 | - | auto-labeled 2026-11-13 15:37 from parts_index (raw) |
+| **RENE-RAW-012** | Z4ZBZE1E | ST2000DM006-2DM164 | c59407e6 | 2026-11-24 ~ 2026-11-24 | 370 | 15677 | 1865.6 | - | auto-labeled 2026-11-24 01:37 from parts_index (raw) |
 
-생성 2026-11-14 02:37 · 하드 42
+생성 2026-11-24 23:37 · 하드 44
