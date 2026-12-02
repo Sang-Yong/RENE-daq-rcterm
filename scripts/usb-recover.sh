@@ -115,6 +115,7 @@ load_params() {
          recover_check_run)       CHECKRUN=$v ;;
          recover_check_params)    CHECKPARAMS=$v ;;
          recover_min_rate)        MINRATE=$v ;;
+         recover_min_bytes)       MINBYTES=$v ;;   # 2026-12-03 동굴 실험실 ~1.4 Hz : 확인 런 FADC 산출이 1 MB 에 못 미친다
          recover_max_rate)        MAXRATE=$v ;;
          recover_log_age_min)     LOGAGEMIN=$v ;;
          recover_scan_runs)       SCANRUNS=$v ;;
