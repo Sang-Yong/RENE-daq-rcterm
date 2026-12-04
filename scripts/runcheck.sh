@@ -123,6 +123,9 @@ MERGE_MACRO=merge_FADC_SADC_v3_5v.cc
 PROD_MACRO=production_from_merged_v3_5v.cc
 
 C_R='\033[1;31m'; C_G='\033[1;32m'; C_Y='\033[1;33m'; C_C='\033[1;36m'; C_0='\033[0m'
+# carry 를 '믿을 수 있는가' 로 가려 읽는다 (postrun · tailfinish 와 같은 규칙, 2026-12-04)
+# shellcheck source=merge-carry-lib.sh
+. "$(dirname "$0")/merge-carry-lib.sh" || { echo "merge-carry-lib.sh 를 읽지 못했다" >&2; exit 2; }
 say()  { [ "$QUIET" -eq 1 ] || printf '%b\n' "$*"; }
 warn() { printf '%b\n' "$*" >&2; }
 
@@ -238,22 +241,27 @@ ensure_dly_thr() {       # 런 디렉터리 run_pad
 }
 
 # 직전 서브런 merge 로그에서 carry 를 읽는다
-CARRY_SADC=""; CARRY_EVT=""; CARRY_TRG=""
+#  ★ 2026-12-04 : 로그의 final SADC 가 그 merge 의 max 를 넘었으면(부풀림) 쓰지 않고
+#    믿을 수 있는 앞 로그까지 거슬러 간다 (merge-carry-lib.sh). 부풀린 carry 로 다시 돌리면
+#    엉뚱한 SADC 파일에서 시작해 'rc 0 · 0 사건 Merged' 가 완결로 찍힌다 (동굴 런 4470 에서 재현)
+#  빼낸 폴더나 옛 디렉터리에 남아 있을 수 있다. 못 찾으면 손대지 않으므로
+#  (§11.68) 찾는 자리를 늘리는 편이 언제나 안전하다
+#  ★ 옛 런은 로그 이름에 _v3_5v 가 없다 (§11.107). 담긴 carry 는 같다
+find_mlog() {            # run_num subrun -> 경로
+   find_log Merge_log "log_merge_FADC_SADC_v3_5v_run${1}_subrun${2}.txt" \
+     || find_log Merge_log "log_merge_FADC_SADC_run${1}_subrun${2}.txt"
+}
+CARRY_SADC=""; CARRY_EVT=""; CARRY_TRG=""; CARRY_FROM=""
 load_carry() {           # run_num subrun
-   CARRY_SADC=""; CARRY_EVT=""; CARRY_TRG=""
-   local rn=$1 n=$2
+   CARRY_SADC=""; CARRY_EVT=""; CARRY_TRG=""; CARRY_FROM=""
+   local rn=$1 n=$2 rc
    [ "$n" -eq 0 ] && { CARRY_SADC=0; CARRY_EVT=0; CARRY_TRG=0; return 0; }
-   #  빼낸 폴더나 옛 디렉터리에 남아 있을 수 있다. 못 찾으면 손대지 않으므로
-   #  (§11.68) 찾는 자리를 늘리는 편이 언제나 안전하다
-   #  ★ 옛 런은 로그 이름에 _v3_5v 가 없다 (§11.107). 담긴 carry 는 같다
-   local f
-   f=$(find_log Merge_log "log_merge_FADC_SADC_v3_5v_run${rn}_subrun$(( n - 1 )).txt") \
-     || f=$(find_log Merge_log "log_merge_FADC_SADC_run${rn}_subrun$(( n - 1 )).txt") \
-     || return 1
-   [ -r "$f" ] || return 1
-   CARRY_SADC=$(grep -m1 "final SADC "              "$f" 2>/dev/null | awk '{print $4}')
-   CARRY_EVT=$( grep -m1 "final SADC_evt"           "$f" 2>/dev/null | awk '{print $4}')
-   CARRY_TRG=$( grep -m1 "final before_SADC_trgnum" "$f" 2>/dev/null | awk '{print $4}')
+   mc_trusted_carry "$rn" "$n" find_mlog; rc=$?
+   CARRY_FROM=$MC_FROM
+   #  1 = 직전 로그가 아예 없다 -> 예전처럼 손대지 않는다 (§11.68)
+   [ "$rc" -eq 1 ] && return 1
+   #  0 = 믿을 수 있는 로그 · 3 = 믿을 것이 없어 SADC 파일 n-1 처음부터 (뒤처진 쪽이라 안전)
+   CARRY_SADC=$MC_S; CARRY_EVT=$MC_E; CARRY_TRG=$MC_T
    [ -n "$CARRY_SADC" ] && [ -n "$CARRY_EVT" ] && [ -n "$CARRY_TRG" ]
 }
 
@@ -269,7 +277,7 @@ load_carry() {           # run_num subrun
 #
 #    ★ 방금 우리가 성공시킨 그 서브런의 로그만 쓴다. 남의 로그는 건드리지 않는다.
 # ---------------------------------------------------------------------
-write_merge_log() {      # run_num subrun 원본출력파일
+write_merge_log() {      # run_num subrun 원본출력파일 [max S E T (이번 merge 의 입력)]
    local rn=$1 idx=$2 src=$3 base f err
    base="log_merge_FADC_SADC_v3_5v_run${rn}_subrun${idx}.txt"
    f="$MERGEDIR/$base"
@@ -277,6 +285,18 @@ write_merge_log() {      # run_num subrun 원본출력파일
    #  ★ 그룹으로 감싸야 리다이렉션 실패 사유까지 잡힌다 (§11.99 에서 밟았다)
    if err=$( { printf '# runcheck.sh --fix 가 남긴 merge 로그 (%s)\n' "$(date '+%F %T')" > "$f"; } 2>&1 ); then
       cat "$src" >> "$f" 2>/dev/null
+      #  다음 서브런의 carry 를 표지 줄로 못박는다. final SADC > max 이면 부풀린 값이라 쓰지 않고
+      #  이번 입력을 물려준다 (닫힌 런의 꼬리라 받아들이되, 짝 없는 FADC 사건 수를 남긴다)
+      if [ $# -ge 7 ]; then
+         mc_parse "$f"
+         if mc_inflated; then
+            mc_counts "$f"
+            mc_marker end "$4" "$5" "$6" "$7" "runcheck merged=${MC_MERGED:-?} fadc_est=${MC_EST_FADC:-?}" >> "$f"
+            say "      ${C_Y}final SADC $MC_FIN_S > max $4${C_0} : 짝 없는 FADC 사건 약 $(( ${MC_EST_FADC:-0} - ${MC_MERGED:-0} )) 개 (추정). 다음 서브런은 이번 입력 carry 를 물려받는다"
+         elif [ -n "$MC_FIN_S" ]; then
+            mc_marker ok "$4" "$MC_FIN_S" "$MC_FIN_E" "$MC_FIN_T" "runcheck" >> "$f"
+         fi
+      fi
       if grep -q "final before_SADC_trgnum" "$f" 2>/dev/null; then
          say "      ${C_G}merge 로그 기록${C_0} : $f  (다음 서브런의 carry 가 이어진다)"
       else
@@ -363,11 +383,16 @@ check_run() {            # run_num
       carry=no; load_carry "$rn" "$idx" && carry=yes
 
       printf '   %b\n' "${C_C}sub $n${C_0}  $kind   merge로그=$ms  prod로그=$ps  carry=$carry"
+      case "$CARRY_FROM" in *건너뜀*|*없다*) say "      carry : $CARRY_FROM" ;; esac
 
+      #  닫힌 런이므로 max = 마지막 SADC (FADC 보다 하나 더 있을 수 있다)
+      local mxf mxs mx
+      mxf=$((10#$(tail -1 "$tmp/fadc"))); mxs=$(tail -1 "$tmp/sadc"); mxs=$((10#${mxs:-0}))
+      mx=$mxf; [ "$mxs" -gt "$mx" ] && mx=$mxs
       if [ "$kind" = no_prd ]; then
          cmd="root -l -b -q '$PROD_MACRO($rn,$idx,\"$dd\")'"
       elif [ "$carry" = yes ]; then
-         cmd="root -l -b -q '$MERGE_MACRO($rn,$((10#$(tail -1 "$tmp/fadc"))),$idx,$CARRY_SADC,$CARRY_EVT,$CARRY_TRG,\"$dd\")' && \\
+         cmd="root -l -b -q '$MERGE_MACRO($rn,$mx,$idx,$CARRY_SADC,$CARRY_EVT,$CARRY_TRG,\"$dd\")' && \\
         root -l -b -q '$PROD_MACRO($rn,$idx,\"$dd\")'"
       else
          cmd=""
@@ -404,7 +429,7 @@ check_run() {            # run_num
          if [ -s "$dd/PRD/PRD_${rp}.$n.root" ]; then
             say "      ${C_G}복구 완료${C_0}"
             #  merge 를 다시 돌린 경우에만. no_prd 는 merge 로그가 이미 있다.
-            [ "$kind" = no_prd ] || write_merge_log "$rn" "$idx" "$tmp/fixlog"
+            [ "$kind" = no_prd ] || write_merge_log "$rn" "$idx" "$tmp/fixlog" "$mx" "$CARRY_SADC" "$CARRY_EVT" "$CARRY_TRG"
             nfix=$((nfix+1)); NFIXED_TOTAL=$((NFIXED_TOTAL+1))
          else
             say "      ${C_R}매크로는 끝났는데 PRD 가 없다${C_0}"; tail -5 "$tmp/fixlog" | sed 's/^/         /'
