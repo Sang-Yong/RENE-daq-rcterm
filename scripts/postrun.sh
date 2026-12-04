@@ -372,9 +372,13 @@ DASH_RUN=""                     # [Data Dashboard] 를 이미 찍은 런
 CUR_ACTIVE=0                    # 지금 처리하는 런이 수집 중인가 (run_once 가 정한다)
 # 늦은 SADC 를 기다리는 중인 서브런 (수집 중인 런에서만)
 DEFER_KEY=""; DEFER_MAX=-1; DEFER_T0=0; DEFER_N=0
-# 기다림 상한으로 받아들인 서브런이 이어지는 중인가. 그동안은 기다림 시계를 새로 시작하지 않는다 --
-#  SADC DAQ 가 멎어 짝이 영영 안 오는데 서브런마다 60 분씩 기다리면 후처리가 수집을 영영 못 따라간다
-LATE_STREAK=0; LATE_T0=0; LATE_RUN=""
+# ★ 기다림은 서브런 자신의 나이로 잰다 = 지금 − 그 서브런 FADC 파일의 mtime (subrun_age).
+#  예전(d7dec85)에는 상한을 한 번 넘기면 시계를 다음 서브런들과 나눠 써서, 회복 뒤 정상으로 늦게
+#  오는 서브런까지 두 번째 시도에 곧바로 받아들였다 (검토 1 회전, 재현 24/120). 나이로 재면
+#   - SADC 가 멎으면 뒤 서브런도 이미 늙었으므로 저절로 따라잡고 (수집보다 late-wait 만큼 뒤에서 걷는다)
+#   - 회복 뒤 갓 쓰인 서브런은 다시 온전히 기다리며
+#   - postrun 을 다시 띄워도 (--once · 수동 포함) 시계가 이어진다
+#  FADC 파일을 stat 하지 못하면 그 서브런만의 메모리 시계(DEFER_T0)로 물러난다.
 # 열리지 않는 SADC 파일 (닫힌 런). 그 앞까지만 merge 한다
 ZCAP_RUN=""; ZCAP=-1
 
@@ -589,6 +593,21 @@ prod_launch() {          # run_pad subrun data_dir
 }
 prod_drain() { while [ "$NRUNNING" -gt 0 ]; do wait -n 2>/dev/null || break; NRUNNING=$((NRUNNING-1)); done; }
 
+# 서브런 n 의 나이 [초] = now − FADC n 의 mtime. 못 읽으면 그 서브런만의 메모리 시계
+subrun_age() {           # data_dir run_pad subrun now key
+   local f mt
+   f=$(printf '%s/FADC_%s.root.%05d' "$1" "$2" "$3")
+   mt=$(stat -c %Y "$f" 2>/dev/null)
+   if [ -n "$mt" ]; then
+      [ "$mt" -gt "$4" ] && mt=$4
+      echo $(( $4 - mt ))
+   elif [ "$DEFER_KEY" = "$5" ]; then
+      echo $(( $4 - DEFER_T0 ))
+   else
+      echo 0
+   fi
+}
+
 # =====================================================================
 #  한 서브런 처리
 # =====================================================================
@@ -614,7 +633,7 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
    # ---- 늦은 SADC 를 기다리는 중 : max 가 늘지 않았으면 매크로를 다시 돌리지 않는다 ----
    now=$(date +%s)
    if [ "$CUR_ACTIVE" -eq 1 ] && [ "$DEFER_KEY" = "$key" ]; then
-      waited=$(( now - DEFER_T0 ))
+      waited=$(subrun_age "$dd" "$rp" "$n" "$now" "$key")
       if [ "$effmax" -le "$DEFER_MAX" ] && [ "$waited" -lt $(( LATEWAIT * 60 )) ]; then
          return 2
       fi
@@ -647,10 +666,8 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
 
    if [ "$CUR_ACTIVE" -eq 1 ] && [ "$DEFER_KEY" != "$key" ]; then
       DEFER_T0=$now; DEFER_N=0
-      #  바로 앞 서브런을 기다림 상한으로 받아들였으면 같은 시계를 이어 쓴다 (곧바로 받아들여 따라잡는다)
-      [ "$LATE_STREAK" -eq 1 ] && [ "$LATE_RUN" = "$rn" ] && DEFER_T0=$LATE_T0
    fi
-   waited=0; [ "$DEFER_KEY" = "$key" ] && waited=$(( now - DEFER_T0 ))
+   waited=$(subrun_age "$dd" "$rp" "$n" "$now" "$key")
 
    if [ $rc -ne 0 ]; then
       # ---- 수집 중 : 손상으로 보고 건너뛰지 않는다. 믿을 수 있는 carry 에서 다음 주기에 다시 ----
@@ -664,7 +681,8 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
       fi
       # ---- 닫힌 런 (또는 기다림 상한) : 열리지 않는 SADC k 의 앞까지만 맞춘다 ----
       if [ -n "$bad" ] && [ "$n" -le $(( bad - 1 )) ] && [ "$in_s" -le $(( bad - 1 )) ]; then
-         ZCAP_RUN=$rn; ZCAP=$bad
+         #  수집 중인 런(기다림 상한)에서는 이 서브런에만 쓴다 -- 파일 k 가 뒤늦게 생기면 뒤 서브런은 그것을 읽어야 한다
+         [ "$CUR_ACTIVE" -eq 0 ] && { ZCAP_RUN=$rn; ZCAP=$bad; }
          effmax=$(( bad - 1 ))
          log "${C_Y}[좀비 SADC $bad]${C_0} sub=$n : SADC $bad 을 열 수 없다 -> max 를 $effmax 로 낮춰 그 앞까지만 merge"
          rm -f "$mfile"
@@ -718,8 +736,7 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
       fi
       if [ "$CUR_ACTIVE" -eq 1 ]; then
          verdict=late
-         [ "$LATE_STREAK" -eq 1 ] && [ "$LATE_RUN" = "$rn" ] || { LATE_STREAK=1; LATE_RUN=$rn; LATE_T0=$DEFER_T0; }
-         log "${C_R}[기다림 상한]${C_0} sub=$n : ${LATEWAIT} 분을 기다려도 SADC 가 다 오지 않았다 -> max $effmax 로 받아들인다. $lostmsg"
+         log "${C_R}[기다림 상한]${C_0} sub=$n : 서브런이 쓰인 지 $((waited/60)) 분 (상한 ${LATEWAIT} 분), SADC 가 다 오지 않았다 -> max $effmax 로 받아들인다. $lostmsg"
       elif [ "$ZCAP_RUN" = "$rn" ] && [ "$effmax" -eq $(( ZCAP - 1 )) ]; then
          verdict=zombie
          log "${C_Y}[좀비 SADC $ZCAP 앞까지]${C_0} sub=$n : $lostmsg"
@@ -731,8 +748,6 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
       ST_SADC=$in_s; ST_EVT=$in_e; ST_TRG=$in_t
    else
       [ -n "$fs" ] && ST_SADC=$fs; [ -n "$fe" ] && ST_EVT=$fe; [ -n "$ft" ] && ST_TRG=$ft
-      [ "$LATE_STREAK" -eq 1 ] && log "${C_G}[늦은 SADC 회복]${C_0} sub=$n : 다시 온전히 맞는다 -- 기다림 시계를 새로 시작한다"
-      LATE_STREAK=0
       if [ "$DEFER_KEY" = "$key" ] && [ "$DEFER_N" -gt 0 ]; then
          log "${C_G}[늦은 SADC 도착]${C_0} sub=$n : $((waited/60)) 분 ${DEFER_N} 번 미룬 뒤 max $effmax 로 온전히 맞췄다"
       fi

@@ -198,7 +198,7 @@ check "[기다림 상한] 줄"                               'grep -q "\[기다�
 check "verdict=late 의 next 는 그 merge 의 입력"        'f=$(grep -l "^\[POSTRUN\] verdict=late" "$P"/LOG/Merge_log/*.txt | head -1); mc_parse "$f"; [ "$MC_NX_S,$MC_NX_E,$MC_NX_T" = "$MC_IN_S,$MC_IN_E,$MC_IN_T" ]'
 check "부풀린 S 로 부른 호출 없음"                      'awk "\$4 > \$2 {bad=1} END {exit bad}" "$W/calls"'
 
-echo "[6b] SADC 가 멎었다 (서브런 3 부터 짝 없음) + --follow --late-wait 1 -> 첫 서브런만 1 분 기다리고 뒤는 곧바로 따라잡는다"
+echo "[6b] SADC 가 멎었다 (서브런 3 부터 짝 없음) + --follow --late-wait 1 -> 서브런마다 자기 나이로 판정, 이미 늙은 뒤 서브런은 곧바로 따라잡는다"
 W=$T/w_stall; P=$T/p_stall; R=$T/r_stall; mkprod "$P"; mkworld "$W" outdoor 11 6 0 1 "$(seq -s, 19 66)"
 export FAKE_WORLD=$W; mkdir -p "$R/$RP"
 for (( t = 0; t < 11; t++ )); do : > "$R/$RP/FADC_$RP.root.$(printf '%05d' "$t")"; : > "$R/$RP/SADC_$RP.root.$(printf '%05d' "$t")"; done
@@ -211,6 +211,44 @@ check "서브런 0..7 모두 Merged (상한 7 = subrun 10 - lag 3)"   '[ "$(ls "
 check "[기다림 상한] 이 서브런 3..7 다섯 번"                   '[ "$(grep -c "기다림 상한" "$T/out.stall")" = 5 ]'
 t3=$(stat -c %Y "$R/$RP/Merged/MERGED_$RP.root.00003" 2>/dev/null || echo 0); t7=$(stat -c %Y "$R/$RP/Merged/MERGED_$RP.root.00007" 2>/dev/null || echo 999999)
 check "★ 첫 상한 뒤 나머지는 곧바로 (3 -> 7 이 15 초 안 : $((t7 - t3)) 초)" '[ $(( t7 - t3 )) -le 15 ]'
+
+echo "[6c] 상한을 한 번 넘긴 뒤에도 정상으로 늦게 오는 서브런은 다시 기다린다 (검토 1 회전 재현, --follow --late-wait 1)"
+#  서브런 20 · 사건 6. sub 0 은 지연 0, 1..19 는 지연 4 (SADC n+4 · n+5). 파일은 '쓰인 때' 의 mtime 을 갖게
+#  heartbeat 를 따라 하나씩 만든다. sub 0·1 은 2 분 전에 쓰인 것으로 (sub 1 만 상한을 넘는다).
+#  고치기 전 판(공유 시계)은 이 세계에서 24/120 (검토자 재현과 같은 모양)
+W=$T/w_streak; P=$T/p_streak; R=$T/r_streak; mkprod "$P"; mkdir -p "$W/fadc" "$W/sadc" "$R/$RP"
+python3 - "$W" 20 6 <<'PY2'
+import sys
+w, N, K = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+s = {k: [] for k in range(N)}; t = 0
+for n in range(N):
+    trg = list(range(t + 1, t + K + 1)); t += K
+    open("%s/fadc/%d" % (w, n), "w").write("\n".join(map(str, trg)) + "\n")
+    d = 0 if n == 0 else 4
+    for j, x in enumerate(trg):
+        k = min(n + d + (0 if (d == 0 or j < K // 2) else 1), N - 1); s[k].append(x)
+for k in range(N):
+    s[k].sort(); open("%s/sadc/%d" % (w, k), "w").write("\n".join(map(str, s[k])) + ("\n" if s[k] else ""))
+PY2
+export FAKE_WORLD=$W
+mkf() { : > "$R/$RP/FADC_$RP.root.$(printf '%05d' "$1")"; : > "$R/$RP/SADC_$RP.root.$(printf '%05d' "$1")"; }
+for t in 0 1 2 3 4; do mkf "$t"; done
+touch -d "@$(( $(date +%s) - 120 ))" "$R/$RP/FADC_$RP.root.00000" "$R/$RP/FADC_$RP.root.00001"
+hb 4 running
+bash "$NEW" --follow --poll 1 --late-wait 1 --heartbeat "$HB" --rawroot "$R" --prod-dir "$P" --jobs 1 --max-retry 0 > "$T/out.streak" 2>&1 &
+FPID=$!
+#  65 초 묶는다 : 고치기 전 판은 sub 1 의 메모리 시계가 여기서 상한을 넘고, 그 시계를 뒤 서브런이 물려받았다
+for i in $(seq 1 65); do sleep 1; hb 4 running; done
+#  sub 2..4 는 방금 닫힌 것으로 (실물에서 heartbeat 4 일 때 2·3 은 1~2 분 전에 닫혔다. late-wait 1 분 축척에 맞춘다)
+touch "$R/$RP/FADC_$RP.root.00002" "$R/$RP/FADC_$RP.root.00003" "$R/$RP/FADC_$RP.root.00004"
+for s in $(seq 5 19); do mkf "$s"; for i in 1 2 3; do sleep 1; hb "$s" running; done; done
+for i in $(seq 1 10); do sleep 1; hb 19 running; done
+for i in $(seq 1 15); do sleep 1; hb 19 ended; [ "$(nmerged "$R")" = 20 ] && break; done
+kill -TERM "$FPID" 2>/dev/null; wait "$FPID" 2>/dev/null
+check "서브런 20 개 모두 Merged"                           '[ "$(nmerged "$R")" = 20 ]'
+check "[기다림 상한] 은 sub 1 한 번뿐"                     '[ "$(grep -c "기다림 상한" "$T/out.streak")" = 1 ] && grep -q "기다림 상한.* sub=1 " "$T/out.streak"'
+check "★ 사건 114 / 120 (sub 1 의 6 개만 잃는다 : $(merged_sum "$R"))" '[ "$(merged_sum "$R")" = 114 ]'
+check "sub 2 이후 받아들인 merge 는 전부 verdict=ok"       '! grep -l "^\[POSTRUN\] verdict=late" "$P"/LOG/Merge_log/*subrun{2,3,4,5,6,7,8,9,1[0-8]}.txt 2>/dev/null | grep -q .'
 
 echo "[7] 옛 로그(부풀림)가 남은 채 이어서 : 부풀린 carry 를 쓰지 않는다"
 W=$T/w_old; P=$T/p_old; R=$T/r_old; mkprod "$P"; mkworld "$W" cave 12 6 4 1 ""
