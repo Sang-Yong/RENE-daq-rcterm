@@ -117,7 +117,10 @@ build_post_cmd() {
    if [ -n "$POSTRUN_FB" ] && [ -d "$POSTRUN_FB" ] && [ "$POSTRUN_FB" != "$PRODLOG_NOW" ]; then
       FBOPT=" --log-fallback '$POSTRUN_FB'"
    fi
-   POST_CMD="$DIR/scripts/postrun.sh --follow --jobs 3 --lag 3 --rawroot '$POSTRUN_RAW'$FBOPT"
+   #  ★ --jobs · --lag 를 박아 쓰지 않는다 (2026-12-04). postrun 이 config/postrun.params 에서
+   #    jobs · lag · late_wait_min 을 읽으므로 운영에서는 그 파일 한 곳만 고치면 된다. 없으면 기본값
+   #    (jobs 3 · lag 3 · late-wait 60 분). chainwatch 의 pane 자동 재기동도 이 명령을 쓴다
+   POST_CMD="$DIR/scripts/postrun.sh --follow --rawroot '$POSTRUN_RAW'$FBOPT"
 }
 build_flow_cmd() {
    FLOW_CMD="$DIR/scripts/dataflow.sh --params '$DF_PARAMS' --follow"
