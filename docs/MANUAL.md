@@ -191,10 +191,20 @@ awk -F= '/^daq[0-9]+=/{print $2}' /Data/LOG/rcterm.hb
 ```
 1) rcterm PID 에만 SIGTERM        → ENDRUN→EXIT, DB 기록하고 정상 종료 시도
 2) --grace (180s) 안에 안 끝나면  → 프로세스 그룹에 SIGKILL
-3) pkill -f "<bindir>/{tcb,merger,daq}"  → 남은 DAQ 정리
-4) --settle (10s) 대기
-5) --backoff (30s) 대기 후 새 run 번호로 재시작
+3) 옛 daq·tcb·merger 가 스스로 끝나길 기다린다 (죽이지 않는다, 2026-12-04)
+      런이 부팅 유예(--boot-grace)를 넘겨 돌았으면 --settle-max (300s) 까지, 부팅 실패면 15s 까지
+4) pkill -f "<bindir>/{tcb,merger,daq}"  → 그래도 남은 DAQ 정리
+5) --settle (10s) 대기
+6) --backoff (30s) 대기 후 새 run 번호로 재시작
 ```
+
+**정상 로테이션에서도** 다음 런을 띄우기 전에 `<bindir>` 아래 실행 파일(`daq`·`tcb`·`merger`,
+`/proc/<pid>/exe` 로 가린다)로 뜬 프로세스가 사라지길 `--settle-max` 초까지 기다린다. 상한을 넘으면
+`WARN ... still alive ... going on` 을 적고 띄운다(실패하면 위 복구 경로). 야외처럼 DAQ 가 곧바로 닫히면
+추가 지연은 0 초다. 2026-12-04 06:51 에는 이 기다림이 없어 run 4470 의 SADCDAQ 가 아직 7815 를 쥔 채
+run 4471 이 'socket bind failed' 로 죽었고, 복구 경로의 pkill 이 마지막 SADC 파일을 좀비로 만들었다
+(꼬리 1,115 사건, 런 번호 하나 낭비). 감시자 로그의 `waiting for previous DAQ processes` · `exited after N s`
+줄로 확인한다. `--bindir` 이 비어 있으면(ONLDAQ_DIR 도 없으면) 기다리지 않는다.
 
 **중요 : SIGTERM 은 그룹이 아니라 rcterm 단일 PID 에만 보낸다.**
 그룹에 보내면 `daq/tcb/merger` 가 쓰기 도중에 죽어 마지막 파일이 상한다.

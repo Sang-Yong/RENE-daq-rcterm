@@ -230,8 +230,14 @@ subrun 842  ─────> 처리 상한 = subrun - 3
 출력을 로컬 디스크로 옮기는 편이 효과가 크다(§2 참조).
 
 런이 넘어가면(heartbeat 의 run 이 바뀌면) 이전 런을 **끝까지** 처리한 뒤
-새 런으로 넘어간다. heartbeat 가 120초 이상 갱신되지 않으면 수집이 끝난
-것으로 보고 남은 서브런을 마저 처리한다.
+새 런으로 넘어간다. heartbeat 가 120초 이상 갱신되지 않거나 `phase=ended` 이면
+수집이 끝난 것으로 보고 남은 서브런을 마저 처리한다 — **단 `daq`·`tcb`·`merger`
+가 아직 살아 있으면 수집 중으로 본다** (2026-12-04, 저계수율에서는 rcterm 이 끝난 뒤에도
+SADC DAQ 가 2 분 넘게 마지막 파일을 쓴다). 닫힌 런의 merge max 는 마지막 SADC 파일이다.
+
+`--lag` · `--jobs` 의 운영 값은 `config/postrun.params` 한 곳에 둔다
+(`config/postrun.params.example`). `scripts/daq-tmux.sh` 와 chainwatch 의 pane 재기동은
+이 둘을 명령줄로 넘기지 않는다. 늦게 쓰인 SADC 는 §8 의 규칙이 다룬다.
 
 ---
 
@@ -366,6 +372,69 @@ chainwatch 가 5 분마다 부른다 (`config/notify.params` 의 `chain_tailfini
 일꾼이 도중에 죽어도 임시 merge 디렉터리(`/Data_ssd/LOG/tailfinish.tmp/<런>.XXXXXX`)는 trap 이 지우고,
 kill -9 · 재부팅으로 남은 것은 다음 일꾼이 시작할 때 치운다. `--dry-run` 은 잠금 파일도 만들지 않는다.
 
+**2026-12-04 고친 것.** 11-06 배포 뒤 운영에서 일꾼은 **한 번도 돌지 않았다** — `tailfinish.log` 에는
+'뒤에서 처리를 띄운다' 줄만 5 분마다 쌓였다. crontab 의 `PATH=/usr/local/bin:...` 에서는 `root` 가 보여
+`thisroot.sh` 를 건너뛰고, `cupdaq_env.sh` 가 `${LD_LIBRARY_PATH}` 를 기본값 없이 읽어 `set -u` 셸을 그 자리에서
+죽였다. 그 전에 `exec 8>잠금 2>/dev/null` 이 셸의 stderr 를 영영 `/dev/null` 로 돌려 두어 한 글자도 안 남았다.
+이제 환경은 `set +u` 로 읽고, 잠금 리다이렉션은 그 줄에만 걸고, 일꾼 시작·끝과 **FADC > PRD 인데 건너뛴 사유**를
+사유가 바뀔 때만 한 줄씩 남긴다 (`run R 건너뜀 : ...`). carry 는 §8 의 규칙으로 고른다(부풀린 로그를 믿지 않는다).
+
 **아직 자동으로 못 닫는 것.** 직전 merge 의 carry 가 존재하지 않는 다음 SADC 파일을 가리키는 꼬리
 (run 4396 의 모양, CLAUDE.md §11.222). 꼬리 파일은 둘 다 열리고 사건도 있어 badrun 이 격리하지 않고,
 postrun 은 `does not exist` 로 실패한다. 그때는 `tail_finish_failed` 가 오고 사람이 `--quarantine` 한다.
+
+---
+
+## 8. 저계수율 — 늦게 쓰인 SADC 와 부풀린 carry (2026-12-04)
+
+**무슨 일이었나.** 동굴 실험실(12-03 부터, 1.2~1.7 Hz)의 run 4470 은 Merged 868 / 1440 파일, 그 안의 사건은
+FADC 의 24.0 % 였다. 원시 파일은 온전했다 (`/Data_ssd/LOG/harness/20261204_monitor-analyst_cave-merge-failure.md`).
+
+```
+CUPDAQ 의 SADC 읽기 잠에 상한이 없다 -> 1.3 Hz 에서 읽기 간격 55 s -> 410 s (√2t)
+   -> SADC 사건이 트리거 뒤 최대 ~17 분 늦게, FADC 보다 -1~16 서브런 뒤 번호의 SADC 파일에 쓰인다
+postrun 은 수집 중 max = heartbeat subrun - 1 = n+2 로 merge 를 부른다 (--lag 3)
+   -> 짝이 n+3 이후에 쓰인 FADC 사건은 버려지고, 매크로는 SADC 번호가 max 를 넘으면 새 파일을 열지 않은 채
+      남은 FADC 사건마다 포인터만 올려 rc 0 으로 끝나며 final SADC = (max+1)+... 를 찍는다 (부풀림)
+   -> 다음 서브런은 그 번호의 SADC 파일이 없어 rc 1, 세 번 실패하면 'ZOMBIE FILE (Skip)' + carry (n+1,0,0)
+```
+
+야외 423 Hz 에서는 SADC 지연이 0.8~3.6 s 라 드러나지 않았다.
+
+**규칙 (postrun · runcheck --fix · tailfinish 공통, `scripts/merge-carry-lib.sh`)**
+
+| 상황 | 하는 일 |
+|---|---|
+| 수집 중, rc 0, `final SADC` ≤ max | 받아들인다. 다음 carry = final 세 값 (지금까지와 같다) |
+| 수집 중, rc 0, `final SADC` > max | **받아들이지 않는다.** 그 Merged 를 지우고 production 을 안 돌리고 carry 는 입력 그대로 둔 채, max 가 늘면 같은 서브런을 다시 한다 (`[미룸]`) |
+| 수집 중, rc 1 (SADC 파일을 못 엶) | 손상으로 보고 건너뛰지 않는다. 믿을 수 있는 carry 로 다음 주기에 다시 |
+| 위 둘이 `--late-wait`(기본 60 분) 넘게 이어짐 | 그때의 max 로 받아들이고 짝 없는 FADC 사건 수(추정)를 로그에 남긴다 (`[기다림 상한]`) |
+| 닫힌 런 | max = 마지막 SADC 파일. `final SADC > max` 는 꼬리라 받아들이고 수를 남긴다 (`[런 끝]`) |
+| 닫힌 런, SADC k 가 열리지 않음 (좀비) | max 를 k-1 로 낮춰 그 앞까지만 맞춘다 (`[좀비 SADC k]`). k 앞으로 갈 수 없으면 k+1 부터 |
+| 받아들인 merge 가 부풀었다 | **부풀린 final 은 어떤 경우에도 다음 carry 로 쓰지 않는다.** 다음 서브런은 그 merge 의 입력에서 시작한다 |
+
+뒤처진(앞선) 포인터에서 시작하는 것은 안전하다 — 매크로는 트리거 번호로 맞추므로 FADC 보다 앞선 SADC 사건은
+`[CORRECTING]` 으로 하나씩 넘기거나(차이 1000 이하) 이진 탐색으로 건너뛴다(파일 밖이면 다음 SADC 파일).
+위험한 것은 앞지른 포인터뿐이다.
+
+**merge 로그의 표지 줄.** 받아들이거나 미룬 결정마다 merge 로그 끝에 한 줄을 남긴다. 다음 서브런의 carry 는
+이 줄이 정본이다.
+
+```
+[POSTRUN] verdict=ok|late|end|zombie|fail|defer max=<이번 max> next=<S>,<E>,<T> [덧붙임]
+```
+
+표지 없는 옛 로그는 `Processing merge_...cc(run,max,n,S,E,T,"dir")` 줄에서 max 를 읽어 `final SADC ≤ max` 일 때만 믿고,
+부풀었거나 실패한 로그는 건너 더 앞 로그로 거슬러 간다(`MC_WINDOW`, 30). 그래서 **오염된 옛 로그가 남은 닫힌 런을
+`--from` · `runcheck --fix` · tailfinish 로 다시 돌려도 부풀린 carry 를 쓰지 않는다.** 단, 이미 만들어진 부분 Merged
+(0 사건 포함)는 `subrun_done` 이 '끝남' 으로 보므로 건드리지 않는다 — 4470 · 4472 를 살리려면 그 Merged/PRD 를 옆으로
+옮기고 서브런 0 부터 다시 돌리는 별도 재처리(사용자 승인)가 필요하다.
+
+**손잡이** — `config/postrun.params` 의 `late_wait_min`(기본 60, 4470 의 최대 지연 17 분의 3.5 배)과 `lag`(기본 3).
+lag 는 헛도는 재시도를 줄일 뿐이고 사건을 지키는 것은 미룸 규칙이다. 동굴 런이면 `lag = 6~10` 이 재시도를 줄인다.
+
+**남은 것.** 런 시작 누수(run 4472 서브런 0 은 깨끗한 재생에서도 0 사건, FADC 52 사건)와 파일 끝 carry 에서 1 사건이
+빠지는 매크로 버릇은 `final SADC > max` 로 잡히지 않는다. 매크로 · CUPDAQ 수정(SADC 읽기 잠 상한)은 이 저장소 밖이다.
+
+시험 : `tests/postrun-lowrate.test.sh` (가짜 merge 매크로, 동굴형 지연에서 240/240 사건 — 고치기 전 postrun 은 같은 세계에서 42/240).
+
