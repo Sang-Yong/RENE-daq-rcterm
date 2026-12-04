@@ -304,7 +304,7 @@ build_body() {
             echo "  2) /scratch 가 빠졌으면 저장소 서버부터 :  mountpoint /scratch"
             echo "     ping 10.0.0.10 · ssh store · ethtool -S <10G> 의 rx_unicast"
             echo "  3) 마운트한 뒤 pane 에서 다시 띄운다 :"
-            echo "     postrun  : scripts/postrun.sh --follow --jobs 3 --lag 3 --rawroot /Data_ssd/RAW"
+            echo "     postrun  : scripts/daq-tmux.sh --print-cmd postrun 가 찍는 명령 (lag·jobs 는 config/postrun.params)"
             echo "     dataflow : scripts/dataflow.sh --params config/dataflow.params --follow" ;;
          supervisor_down)
             echo "  ★ 감시자(rcsupervisor)가 FATAL 로 끝나 수집이 멎었다. chainwatch 가 pane 에서 다시 띄웠는지는 위 '내용' 의 자동 재기동 줄."
