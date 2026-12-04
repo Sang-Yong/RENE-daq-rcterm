@@ -39,6 +39,8 @@
 #include <string>
 #include <vector>
 
+#include <climits>
+#include <dirent.h>
 #include <libgen.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -65,6 +67,8 @@ struct Sup {
    double staleLimitSec  = 300.0;      // heartbeat 갱신 한계
    double graceSec       = 180.0;      // SIGTERM 후 정상종료 대기
    double settleSec      = 10.0;       // 정리 후 대기
+   double settleMaxSec   = 300.0;      // 다음 런 전에 옛 daq·tcb·merger 가 사라지길 기다리는 상한
+                                       //  (2026-12-04 : 1.3 Hz 런에서 rcterm 이 끝난 뒤 2 분 35 초 더 살았다)
    double bootGraceSec   = 300.0;      // 기동 진행중 진단 유예
    double stallGraceSec  = 1800.0;     // stall 판정 유예 (30분)
    double failBackoffSec = 30.0;
@@ -283,6 +287,82 @@ static void CleanupStale(const Sup& c)
                c.binDir.c_str(), bins[i]);
       if (!c.dryRun) ::system(cmd);
    }
+}
+
+// bindir 아래 실행 파일(daq · tcb · merger)로 뜬 프로세스.
+//  /proc/<pid>/exe 로 가린다 -- 이름 부분 일치(pgrep -f)는 저장소 경로에 rcterm 이 들어 있어
+//  엉뚱한 것을 잡는다 (CLAUDE.md 10). 남의 계정 프로세스는 readlink 가 안 되므로 저절로 빠진다.
+static std::vector<int> DaqProcs(const Sup& c, std::string* desc)
+{
+   std::vector<int> out;
+   if (desc) desc->clear();
+   if (c.binDir.empty()) return out;
+   char rb[PATH_MAX];
+   std::string base = c.binDir;
+   if (::realpath(c.binDir.c_str(), rb)) base = rb;
+   const char* bins[] = {"daq", "tcb", "merger", 0};
+   DIR* d = ::opendir("/proc");
+   if (!d) return out;
+   struct dirent* e;
+   while ((e = ::readdir(d)) != 0) {
+      const char* nm = e->d_name;
+      if (*nm < '1' || *nm > '9') continue;
+      bool num = true;
+      for (const char* q = nm; *q; ++q) if (*q < '0' || *q > '9') { num = false; break; }
+      if (!num) continue;
+      char link[300], buf[PATH_MAX];
+      snprintf(link, sizeof(link), "/proc/%s/exe", nm);
+      const ssize_t n = ::readlink(link, buf, sizeof(buf) - 1);
+      if (n <= 0) continue;
+      buf[n] = 0;
+      std::string exe = buf;
+      const std::string del = " (deleted)";
+      if (exe.size() > del.size() && exe.compare(exe.size() - del.size(), del.size(), del) == 0)
+         exe.erase(exe.size() - del.size());
+      for (int i = 0; bins[i]; ++i) {
+         if (exe == base + "/" + bins[i] || exe == c.binDir + "/" + bins[i]) {
+            out.push_back(atoi(nm));
+            if (desc) { if (!desc->empty()) *desc += " "; *desc += std::string(bins[i]) + ":" + nm; }
+            break;
+         }
+      }
+   }
+   ::closedir(d);
+   return out;
+}
+
+// 다음 런을 띄우기 전에 옛 DAQ 프로세스가 스스로 끝나길 기다린다. ★ 죽이지 않는다.
+//  2026-12-04 06:51 : rcterm 이 끝나고 settle 10 초 뒤 다음 런(4471)을 띄웠는데 run 4470 의
+//  SADCDAQ 가 아직 7815 를 쥐고 있어 새 DAQ 가 'socket bind failed' 로 죽었고, 복구 경로의
+//  pkill 이 옛 SADCDAQ 를 죽여 마지막 SADC 파일이 좀비가 됐다 (꼬리 1,115 사건 유실).
+//  저계수율에서는 SADC 읽기 잠이 길어 DAQ 가 늦게 닫힌다. 야외처럼 곧바로 닫히면 기다림은 0 초.
+//  돌려주는 값 : 기다린 초. 상한을 넘으면 사실을 적고 돌아온다 (지금 동작으로 넘어간다).
+static double WaitDaqGone(const Sup& c, double maxSec, const char* why)
+{
+   if (c.binDir.empty() || c.dryRun || maxSec <= 0) return 0;
+   std::string desc;
+   if (DaqProcs(c, &desc).empty()) return 0;
+   char b[512];
+   snprintf(b, sizeof(b), "waiting for previous DAQ processes to exit (%s; %s) up to %.0f s -- not killing them",
+            desc.c_str(), why, maxSec);
+   Log(b);
+   const time_t t0 = time(0);
+   double w = 0;
+   while (!gStop) {
+      ::usleep(1000000);
+      w = (double)(time(0) - t0);
+      if (DaqProcs(c, &desc).empty()) {
+         snprintf(b, sizeof(b), "previous DAQ processes exited after %.0f s", w);
+         Log(b);
+         return w;
+      }
+      if (w >= maxSec) {
+         snprintf(b, sizeof(b), "WARN previous DAQ processes still alive after %.0f s (%s); going on", w, desc.c_str());
+         Log(b);
+         return w;
+      }
+   }
+   return w;
 }
 
 // ====================================================== 알림 / 자동 복구
@@ -677,6 +757,8 @@ static void Usage(const char* p)
 "   --no-socket-check      do not query the TCB socket directly\n"
 "   --grace SEC            wait after SIGTERM before SIGKILL        (180)\n"
 "   --settle SEC           wait after cleanup                       (10)\n"
+"   --settle-max SEC       before the next run, wait up to SEC for the previous\n"
+"                          daq/tcb/merger (exe under --bindir) to exit; never kills (300)\n"
 "   --backoff SEC          wait after a failed cycle                (30)\n"
 "   --max-consec-fail N    give up after N consecutive failures       (5)\n"
 "\n"
@@ -798,6 +880,7 @@ int main(int argc, char** argv)
       else if (o == "--no-socket-check")     { c.socketCheck = false; }
       else if (o == "--grace")               { VAL c.graceSec = atof(v.c_str()); }
       else if (o == "--settle")              { VAL c.settleSec = atof(v.c_str()); }
+      else if (o == "--settle-max")          { VAL c.settleMaxSec = atof(v.c_str()); }
       else if (o == "--backoff")             { VAL c.failBackoffSec = atof(v.c_str()); }
       else if (o == "--max-consec-fail")     { VAL c.maxConsecFail = atoi(v.c_str()); }
       else if (o == "--heartbeat")           { VAL c.heartbeat = v; }
@@ -842,6 +925,7 @@ int main(int argc, char** argv)
    if (c.rateConsec < 1)      c.rateConsec = 1;
    if (c.rateStopLimit < 1)   c.rateStopLimit = 1;
    if (c.noEventsLimit < 0)   c.noEventsLimit = 0;
+   if (c.settleMaxSec < 0)    c.settleMaxSec = 0;
    if (!c.useDB && c.startRun <= 0) {
       std::cerr << "--no-db requires --run <first run number>" << std::endl;
       return 1;
@@ -883,10 +967,10 @@ int main(int argc, char** argv)
             "rotation=%.4f h  check=%.0f s  stale=%.0f s  grace=%.0f s  maxCycles=%d",
             c.runLengthHour, c.checkPeriodSec, c.staleLimitSec, c.graceSec, c.maxCycles);
    Log(hdr);
-   snprintf(hdr, sizeof(hdr), "heartbeat=%s  bindir=%s  tcb=%s:%d",
+   snprintf(hdr, sizeof(hdr), "heartbeat=%s  bindir=%s  tcb=%s:%d  settle=%.0f s  settle-max=%.0f s",
             c.heartbeat.c_str(),
             c.binDir.empty() ? "(unset)" : c.binDir.c_str(),
-            c.daqIP.c_str(), c.daqPort);
+            c.daqIP.c_str(), c.daqPort, c.settleSec, c.settleMaxSec);
    Log(hdr);
 
    //  알람·복구가 실제로 걸렸는지 기동할 때 눈으로 확인할 수 있어야 한다.
@@ -1215,6 +1299,7 @@ int main(int argc, char** argv)
             snprintf(b, sizeof(b), "after the stop : exit ok=%d, TIMEOUT/OVERFLOW %d (%s)",
                      exitedOK ? 1 : 0, nClose, where.empty() ? "-" : where.c_str());
             Log(b);
+            WaitDaqGone(c, c.settleMaxSec, "after the rate stop");
             CleanupStale(c);
             SleepFor(c.settleSec);
             if (c.autoRecover && !c.recoverCmd.empty()) {
@@ -1262,6 +1347,15 @@ int main(int argc, char** argv)
          ++consecFail;
          ++nRestart;
 
+         //  런이 실제로 돌았으면(부팅 유예를 넘겼으면) 그 마지막 파일을 쓰는 DAQ 가 스스로 닫히길
+         //  먼저 기다린다. 부팅 실패라면 쓸 자료가 없으니 짧게만 (15 초)
+         {
+            const double ran = (double)(time(0) - launch);
+            const double cap = ran >= c.bootGraceSec ? c.settleMaxSec
+                                                     : (c.settleMaxSec < 15 ? c.settleMaxSec : 15);
+            WaitDaqGone(c, cap, ran >= c.bootGraceSec ? "failed run that had been running"
+                                                      : "failed during boot");
+         }
          Log("recovering : cleaning up stale DAQ processes");
          CleanupStale(c);
          SleepFor(c.settleSec);
@@ -1404,6 +1498,7 @@ int main(int argc, char** argv)
          consecFail = 0;
          earlyTried = false;
          if (hs.sawEvents) zeroRuns = 0;
+         WaitDaqGone(c, c.settleMaxSec, "rotation");
          SleepFor(c.settleSec);
       }
    }

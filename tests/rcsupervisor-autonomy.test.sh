@@ -35,6 +35,8 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$ROOT"' EXIT
 #    ZERO=1              사건 0 (totev=0 · n=0 · daqtime=0) -- 2026-11-08 run 4441~4445 의 heartbeat 그대로
 #    ZERO_FOR=<s>        처음 s 초 동안만 사건 0, 그 뒤 정상
 #    FREEZE_AFTER=<s>    s 초 뒤 사건 수가 굳는다 (사건이 있던 런의 stall)
+#    LINGER=<s>          끝날 때 가짜 daq(<bindir>/daq = sleep 사본)를 남겨 s 초 더 산다
+#                        (2026-12-04 : 1.3 Hz 런의 SADCDAQ 가 rcterm 뒤 2 분 35 초 살았다)
 cat > "$ROOT/fake_rcterm.sh" <<'FAKE'
 #!/usr/bin/env bash
 HB=""; RUN=0; DRY=0
@@ -52,7 +54,13 @@ if [ "$DRY" = 1 ]; then
    exit "$(cat "$D/dryrun_rc" 2>/dev/null || echo 0)"
 fi
 echo "$RUN" >> "$D/launches"
-EXIT=""; LIFE=0; ALIGNED=8; FAIL=0; USB=0; SR=100; CLOSE_TIMEOUT=0; REAL_TCB=""; REAL_FADC=""; ZERO=0; ZERO_FOR=0; FREEZE_AFTER=0
+EXIT=""; LIFE=0; ALIGNED=8; FAIL=0; USB=0; SR=100; CLOSE_TIMEOUT=0; REAL_TCB=""; REAL_FADC=""; ZERO=0; ZERO_FOR=0; FREEZE_AFTER=0; LINGER=0
+linger() {
+   [ "$LINGER" -gt 0 ] || return 0
+   [ -x "$D/bin/daq" ] || cp /usr/bin/sleep "$D/bin/daq"
+   setsid "$D/bin/daq" "$LINGER" < /dev/null > /dev/null 2>&1 &
+   echo "$! $(date +%s)" >> "$D/linger.pids"
+}
 [ -r "$D/plan/$RUN" ] && . "$D/plan/$RUN"
 [ "${NOHB:-0}" = 1 ] && exit "${EXIT:-1}"
 R6=$(printf '%06d' "$RUN")
@@ -108,13 +116,14 @@ H
 }
 onterm() {
    [ "$CLOSE_TIMEOUT" = 1 ] && echo "[ERROR] USB3Read: read error:LIBUSB_ERROR_TIMEOUT [sid=3]" >> "$L/FADCDAQ_$R6.log"
+   linger
    hb ended; exit 0
 }
 trap onterm TERM
 hb booting
 while :; do
    hb running
-   if [ -n "$EXIT" ] && [ $(( $(date +%s) - T0 )) -ge "$LIFE" ]; then exit "$EXIT"; fi
+   if [ -n "$EXIT" ] && [ $(( $(date +%s) - T0 )) -ge "$LIFE" ]; then linger; exit "$EXIT"; fi
    sleep 0.5 & wait $!
 done
 FAKE
@@ -338,6 +347,35 @@ chk "둘 다 rotation" '[ "$(grep -c "(rotation)" "$D/sup.log")" = 2 ]'
 chk "알림 없음" '[ ! -s "$D/notify.log" ]'
 chk "recover 없음" '[ "$(ncalls)" = 0 ]'
 
+echo "== [11b] 로테이션 뒤 옛 daq 가 늦게 끝난다 -> 죽이지 않고 기다렸다가 다음 런 (/proc/<pid>/exe)"
+start s11b --run-length 0.0015 --max-cycles 2
+echo "LINGER=4" > "$D/plan/100"
+wait "$SPID"; RC=$?
+chk "exit 0, 런 2 개" '[ "$RC" = 0 ] && [ "$(tr "\n" " " < "$D/launches")" = "100 101 " ]'
+chk "기다림 줄 (daq:PID; rotation)" 'grep -q "waiting for previous DAQ processes to exit (daq:[0-9]*; rotation)" "$D/sup.log"'
+chk "스스로 끝난 뒤 다음 런 (3 초 이상 기다림)" 'w=$(sed -n "s/.*previous DAQ processes exited after \([0-9]*\) s.*/\1/p" "$D/sup.log" | head -1); [ -n "$w" ] && [ "$w" -ge 3 ]'
+chk "기다림 줄이 cycle 2 launch 보다 먼저" '[ "$(grep -n "previous DAQ processes exited" "$D/sup.log" | head -1 | cut -d: -f1)" -lt "$(grep -n "cycle 2 launch" "$D/sup.log" | cut -d: -f1)" ]'
+chk "★ 죽이지 않았다 (cleanup 줄 없음)" '! grep -q "cleanup: pkill" "$D/sup.log"'
+chk "알림 없음" '[ ! -s "$D/notify.log" ]'
+
+echo "== [11c] --settle-max 2 를 넘기면 사실을 적고 다음 런으로 (죽이지 않는다)"
+start s11c --run-length 0.0015 --max-cycles 2 --settle-max 2
+echo "LINGER=40" > "$D/plan/100"
+wait "$SPID"; RC=$?
+chk "exit 0, 런 2 개" '[ "$RC" = 0 ] && [ "$(wc -l < "$D/launches")" = 2 ]'
+chk "WARN still alive after 2 s; going on" 'grep -q "WARN previous DAQ processes still alive after [23] s (daq:[0-9]*); going on" "$D/sup.log"'
+P11C=$(cut -d" " -f1 "$D/linger.pids" | head -1)
+chk "★ 남은 daq 는 여전히 살아 있다 (안 죽였다)" 'kill -0 "$P11C" 2>/dev/null'
+kill "$P11C" 2>/dev/null
+
+echo "== [11d] bindir 에 다른 실행 파일(daq 아닌 이름)만 있으면 기다리지 않는다 · 같은 이름이라도 다른 경로면 무시"
+start s11d --run-length 0.0015 --max-cycles 2
+cp /usr/bin/sleep "$D/bin/daqx"; setsid "$D/bin/daqx" 6 < /dev/null > /dev/null 2>&1 & PX=$!
+mkdir -p "$D/other"; cp /usr/bin/sleep "$D/other/daq"; setsid "$D/other/daq" 6 < /dev/null > /dev/null 2>&1 & PO=$!
+wait "$SPID"; RC=$?
+chk "기다림 줄 없음" '! grep -q "waiting for previous DAQ" "$D/sup.log"'
+kill "$PX" "$PO" 2>/dev/null
+
 echo "== [12] --no-standby : exit 1 -> 감시자 exit 1 / 한도 -> exit 2 (옛 동작)"
 start s12a --run-length 1 --no-standby
 echo "EXIT=1 LIFE=0" > "$D/plan/100"
@@ -465,6 +503,7 @@ stop_sup
 echo "== [17] --help 에 새 옵션"
 chk "--help 에 --max-rate · SIGUSR1 · --standby-retry-min" '"$SUP" --help | grep -q -- "--max-rate" && "$SUP" --help | grep -q SIGUSR1 && "$SUP" --help | grep -q -- "--standby-retry-min"'
 chk "--help 에 --no-events-limit" '"$SUP" --help | grep -q -- "--no-events-limit"'
+chk "--help 에 --settle-max" '"$SUP" --help | grep -q -- "--settle-max"'
 
 echo
 echo "결과 : 통과 $PASS / 실패 $FAIL"
