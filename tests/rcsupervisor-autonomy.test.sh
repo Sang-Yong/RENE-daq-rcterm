@@ -368,6 +368,13 @@ P11C=$(cut -d" " -f1 "$D/linger.pids" | head -1)
 chk "★ 남은 daq 는 여전히 살아 있다 (안 죽였다)" 'kill -0 "$P11C" 2>/dev/null'
 kill "$P11C" 2>/dev/null
 
+echo "== [11e] 감시자를 막 띄웠는데 직전 런의 daq 가 아직 산다 -> 첫 런 전에도 기다린다"
+D=$ROOT/s11e; mkdir -p "$D/bin"; cp /usr/bin/sleep "$D/bin/daq"; setsid "$D/bin/daq" 4 < /dev/null > /dev/null 2>&1 &
+start s11e --run-length 0.0015 --max-cycles 1
+wait "$SPID"; RC=$?
+chk "startup 기다림 줄" 'grep -q "waiting for previous DAQ processes to exit (daq:[0-9]*; startup)" "$D/sup.log"'
+chk "기다림이 cycle 1 launch 보다 먼저" '[ "$(grep -n "previous DAQ processes exited" "$D/sup.log" | head -1 | cut -d: -f1)" -lt "$(grep -n "cycle 1 launch" "$D/sup.log" | cut -d: -f1)" ]'
+
 echo "== [11d] bindir 에 다른 실행 파일(daq 아닌 이름)만 있으면 기다리지 않는다 · 같은 이름이라도 다른 경로면 무시"
 start s11d --run-length 0.0015 --max-cycles 2
 cp /usr/bin/sleep "$D/bin/daqx"; setsid "$D/bin/daqx" 6 < /dev/null > /dev/null 2>&1 & PX=$!

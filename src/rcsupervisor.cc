@@ -1022,6 +1022,10 @@ int main(int argc, char** argv)
       Notify(c, "fatal", run, msg);
    };
 
+   //  감시자를 막 다시 띄웠으면 직전 런의 DAQ 가 아직 마지막 파일을 쓰고 있을 수 있다
+   //  (사람이 감시자를 TERM 하고 곧바로 다시 띄우는 경우). 첫 런 전에도 같은 기다림을 둔다
+   WaitDaqGone(c, c.settleMaxSec, "startup");
+
    while (!gStop) {
       // ---- 대기-재시도 모드 ----------------------------------------------
       if (standby != SB_NONE) {
