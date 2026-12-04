@@ -372,6 +372,9 @@ DASH_RUN=""                     # [Data Dashboard] 를 이미 찍은 런
 CUR_ACTIVE=0                    # 지금 처리하는 런이 수집 중인가 (run_once 가 정한다)
 # 늦은 SADC 를 기다리는 중인 서브런 (수집 중인 런에서만)
 DEFER_KEY=""; DEFER_MAX=-1; DEFER_T0=0; DEFER_N=0
+# 기다림 상한으로 받아들인 서브런이 이어지는 중인가. 그동안은 기다림 시계를 새로 시작하지 않는다 --
+#  SADC DAQ 가 멎어 짝이 영영 안 오는데 서브런마다 60 분씩 기다리면 후처리가 수집을 영영 못 따라간다
+LATE_STREAK=0; LATE_T0=0; LATE_RUN=""
 # 열리지 않는 SADC 파일 (닫힌 런). 그 앞까지만 merge 한다
 ZCAP_RUN=""; ZCAP=-1
 
@@ -644,6 +647,8 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
 
    if [ "$CUR_ACTIVE" -eq 1 ] && [ "$DEFER_KEY" != "$key" ]; then
       DEFER_T0=$now; DEFER_N=0
+      #  바로 앞 서브런을 기다림 상한으로 받아들였으면 같은 시계를 이어 쓴다 (곧바로 받아들여 따라잡는다)
+      [ "$LATE_STREAK" -eq 1 ] && [ "$LATE_RUN" = "$rn" ] && DEFER_T0=$LATE_T0
    fi
    waited=0; [ "$DEFER_KEY" = "$key" ] && waited=$(( now - DEFER_T0 ))
 
@@ -713,6 +718,7 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
       fi
       if [ "$CUR_ACTIVE" -eq 1 ]; then
          verdict=late
+         [ "$LATE_STREAK" -eq 1 ] && [ "$LATE_RUN" = "$rn" ] || { LATE_STREAK=1; LATE_RUN=$rn; LATE_T0=$DEFER_T0; }
          log "${C_R}[기다림 상한]${C_0} sub=$n : ${LATEWAIT} 분을 기다려도 SADC 가 다 오지 않았다 -> max $effmax 로 받아들인다. $lostmsg"
       elif [ "$ZCAP_RUN" = "$rn" ] && [ "$effmax" -eq $(( ZCAP - 1 )) ]; then
          verdict=zombie
@@ -725,6 +731,8 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아�
       ST_SADC=$in_s; ST_EVT=$in_e; ST_TRG=$in_t
    else
       [ -n "$fs" ] && ST_SADC=$fs; [ -n "$fe" ] && ST_EVT=$fe; [ -n "$ft" ] && ST_TRG=$ft
+      [ "$LATE_STREAK" -eq 1 ] && log "${C_G}[늦은 SADC 회복]${C_0} sub=$n : 다시 온전히 맞는다 -- 기다림 시계를 새로 시작한다"
+      LATE_STREAK=0
       if [ "$DEFER_KEY" = "$key" ] && [ "$DEFER_N" -gt 0 ]; then
          log "${C_G}[늦은 SADC 도착]${C_0} sub=$n : $((waited/60)) 분 ${DEFER_N} 번 미룬 뒤 max $effmax 로 온전히 맞췄다"
       fi

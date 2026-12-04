@@ -198,6 +198,20 @@ check "[기다림 상한] 줄"                               'grep -q "\[기다�
 check "verdict=late 의 next 는 그 merge 의 입력"        'f=$(grep -l "^\[POSTRUN\] verdict=late" "$P"/LOG/Merge_log/*.txt | head -1); mc_parse "$f"; [ "$MC_NX_S,$MC_NX_E,$MC_NX_T" = "$MC_IN_S,$MC_IN_E,$MC_IN_T" ]'
 check "부풀린 S 로 부른 호출 없음"                      'awk "\$4 > \$2 {bad=1} END {exit bad}" "$W/calls"'
 
+echo "[6b] SADC 가 멎었다 (서브런 3 부터 짝 없음) + --follow --late-wait 1 -> 첫 서브런만 1 분 기다리고 뒤는 곧바로 따라잡는다"
+W=$T/w_stall; P=$T/p_stall; R=$T/r_stall; mkprod "$P"; mkworld "$W" outdoor 11 6 0 1 "$(seq -s, 19 66)"
+export FAKE_WORLD=$W; mkdir -p "$R/$RP"
+for (( t = 0; t < 11; t++ )); do : > "$R/$RP/FADC_$RP.root.$(printf '%05d' "$t")"; : > "$R/$RP/SADC_$RP.root.$(printf '%05d' "$t")"; done
+hb 10 running
+bash "$NEW" --follow --poll 1 --late-wait 1 --heartbeat "$HB" --rawroot "$R" --prod-dir "$P" --jobs 1 --max-retry 0 > "$T/out.stall" 2>&1 &
+FPID=$!
+for i in $(seq 1 100); do [ -s "$R/$RP/Merged/MERGED_$RP.root.00007" ] && break; sleep 1; hb 10 running; done
+kill -TERM "$FPID" 2>/dev/null; wait "$FPID" 2>/dev/null
+check "서브런 0..7 모두 Merged (상한 7 = subrun 10 - lag 3)"   '[ "$(ls "$R/$RP/Merged" | grep -c MERGED_)" = 8 ]'
+check "[기다림 상한] 이 서브런 3..7 다섯 번"                   '[ "$(grep -c "기다림 상한" "$T/out.stall")" = 5 ]'
+t3=$(stat -c %Y "$R/$RP/Merged/MERGED_$RP.root.00003" 2>/dev/null || echo 0); t7=$(stat -c %Y "$R/$RP/Merged/MERGED_$RP.root.00007" 2>/dev/null || echo 999999)
+check "★ 첫 상한 뒤 나머지는 곧바로 (3 -> 7 이 15 초 안 : $((t7 - t3)) 초)" '[ $(( t7 - t3 )) -le 15 ]'
+
 echo "[7] 옛 로그(부풀림)가 남은 채 이어서 : 부풀린 carry 를 쓰지 않는다"
 W=$T/w_old; P=$T/p_old; R=$T/r_old; mkprod "$P"; mkworld "$W" cave 12 6 4 1 ""
 export FAKE_WORLD=$W; mkdir -p "$R/$RP/Merged" "$R/$RP/PRD"
