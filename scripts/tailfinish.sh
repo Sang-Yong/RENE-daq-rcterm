@@ -138,6 +138,9 @@ done
 LOGDIR=$PRODDIR/LOG
 MERGEDIR=$LOGDIR/Merge_log
 CODEDIR=$PRODDIR/Code
+# carry 를 '믿을 수 있는가' 로 가려 읽는다 (postrun · runcheck 와 같은 규칙, 2026-12-04)
+# shellcheck source=merge-carry-lib.sh
+. "$DIR/scripts/merge-carry-lib.sh" 2>/dev/null || { echo "merge-carry-lib.sh 를 읽지 못했다" >&2; exit 0; }
 
 ts()  { date '+%F %T'; }
 log() { [ "$DRY" -eq 1 ] && return 0; printf '%s %s\n' "$(ts)" "$*" >> "$LOG" 2>/dev/null; return 0; }
@@ -202,6 +205,7 @@ someone_on_run() {       # run_num
 n_fadc() { ls -U "$1" 2>/dev/null | grep -c "^FADC_$2\.root\.[0-9]*$"; }
 n_prd()  { ls -U "$1/PRD" 2>/dev/null | grep -c "^PRD_$2\.[0-9]*\.root$"; }
 max_fadc() { ls -U "$1" 2>/dev/null | sed -n "s/^FADC_$2\.root\.\([0-9]*\)$/\1/p" | sort -n | tail -1; }
+max_sadc() { ls -U "$1" 2>/dev/null | sed -n "s/^SADC_$2\.root\.\([0-9]*\)$/\1/p" | sort -n | tail -1; }
 sub_done() {             # dd rp sub(10진)  -- postrun 의 subrun_done 과 같은 뜻
    local s; s=$(printf '%05d' "$3")
    [ -s "$1/Merged/MERGED_$2.root.$s" ] && [ -s "$1/PRD/PRD_$2.$s.root" ]
@@ -260,13 +264,17 @@ find_mlog() {            # run_num subrun -> 경로
    return 1
 }
 C_S=""; C_E=""; C_T=""
-read_carry() {           # 파일 -> C_S C_E C_T, 셋 다 있으면 0
-   C_S=$(grep -m1 "final SADC "              "$1" 2>/dev/null | awk '{print $4}')
-   C_E=$(grep -m1 "final SADC_evt"           "$1" 2>/dev/null | awk '{print $4}')
-   C_T=$(grep -m1 "final before_SADC_trgnum" "$1" 2>/dev/null | awk '{print $4}')
-   [ -n "$C_S" ] && [ -n "$C_E" ] && [ -n "$C_T" ]
+#  서브런 m 에 쓸 믿을 수 있는 carry 가 로그에 있는가 -> C_S C_E C_T
+#  ★ 2026-12-04 : final SADC > max 인 로그(부풀림)는 믿지 않는다 (merge-carry-lib.sh).
+#    예전에는 그 값을 그대로 넘겨 'rc 0 · 0 사건' Merged 를 완결로 만들 수 있었다
+#  ★ 직전(m-1) 로그 자체가 믿을 수 있어야 한다. 더 앞 로그로 거슬러 가면 carry 는 안전하지만(뒤처짐)
+#    m-1 의 로그를 다시 만들어 두는 편이 다음 손 작업에도 낫다 -- 그래서 그때는 다시 merge 한다
+has_carry_for() {        # rn m
+   mc_trusted_carry "$1" "$2" find_mlog || return 1
+   [ "$2" -le 0 ] || [ "$MC_K" -eq $(( $2 - 1 )) ] || return 1
+   C_S=$MC_S; C_E=$MC_E; C_T=$MC_T
+   return 0
 }
-has_carry() { local f; f=$(find_mlog "$1" "$2") && read_carry "$f"; }
 
 run_merge() {            # rn maxarg sub S E T datadir  (출력은 stdout)
    if [ -n "$MERGE_CMD" ]; then "$MERGE_CMD" "$@"; return $?; fi
@@ -274,15 +282,15 @@ run_merge() {            # rn maxarg sub S E T datadir  (출력은 stdout)
 }
 
 #  서브런 m 의 merge 에 쓸 carry(= m-1 의 merge 로그) 가 없으면 만든다
-ensure_carry() {         # rn rp dd m maxarg   -> 0 이면 m-1 의 로그에 carry 가 있다
+ensure_carry() {         # rn rp dd m maxarg   -> 0 이면 m-1 의 로그에서 믿을 수 있는 carry 가 나온다
    local rn=$1 rp=$2 dd=$3 m=$4 maxarg=$5 j start s e t tdir f out base dst
    [ "$m" -le 0 ] && return 0
-   has_carry "$rn" "$(( m - 1 ))" && return 0
-   #  거슬러 올라가 출발점 j 를 찾는다 : j == 0 이거나 j-1 의 로그에 carry 가 있다
+   has_carry_for "$rn" "$m" && return 0
+   #  거슬러 올라가 출발점 j 를 찾는다 : j == 0 이거나 서브런 j 에 쓸 믿을 수 있는 carry 가 있다
    start=""
    for (( j = m - 1; j >= 0 && j >= m - CARRY_BACK; j-- )); do
       if [ "$j" -eq 0 ]; then start=0; s=0; e=0; t=0; break; fi
-      if has_carry "$rn" "$(( j - 1 ))"; then start=$j; s=$C_S; e=$C_E; t=$C_T; break; fi
+      if has_carry_for "$rn" "$j"; then start=$j; s=$C_S; e=$C_E; t=$C_T; break; fi
    done
    if [ -z "$start" ]; then
       say "  carry : 서브런 $((m-1)) 부터 ${CARRY_BACK} 개 거슬러 올라가도 carry 가 있는 로그가 없다 -- 손대지 않는다 (11.68)"
@@ -296,23 +304,34 @@ ensure_carry() {         # rn rp dd m maxarg   -> 0 이면 m-1 의 로그에 car
    mkdir -p "$tdir/Merged" "$tdir/PNG"         # PNG/ 가 없으면 매크로가 TASImage 오류 줄을 낸다 (무해)
    for f in "$dd"/FADC_"$rp".root.* "$dd"/SADC_"$rp".root.*; do [ -f "$f" ] && ln -s "$f" "$tdir/"; done
    out="$tdir/merge.out"
+   local verdict=ok
    for (( j = start; j <= m - 1; j++ )); do
       : > "$out"
-      if ! run_merge "$rn" "$maxarg" "$j" "$s" "$e" "$t" "$tdir" > "$out" 2>&1 || ! read_carry "$out"; then
+      run_merge "$rn" "$maxarg" "$j" "$s" "$e" "$t" "$tdir" > "$out" 2>&1
+      mc_parse "$out"
+      if [ -z "$MC_FIN_S" ] || [ -z "$MC_FIN_E" ] || [ -z "$MC_FIN_T" ]; then
          say "  carry : 서브런 $j 의 merge 를 다시 돌렸으나 carry 가 안 나온다"
          tail -5 "$out" 2>/dev/null | sed 's/^/      /'
          rm -rf "$tdir"; CUR_TDIR=""; return 1
       fi
-      s=$C_S; e=$C_E; t=$C_T
+      #  final SADC > max 이면 부풀린 값이다. 쓰지 않고 이번 입력을 물려준다 (뒤처진 쪽이라 안전)
+      if [ "$MC_FIN_S" -gt "$maxarg" ] 2>/dev/null; then verdict=end
+      else verdict=ok; s=$MC_FIN_S; e=$MC_FIN_E; t=$MC_FIN_T; fi
       rm -f "$tdir"/Merged/* 2>/dev/null          # 80~440 MB 짜리라 하나씩 지운다
    done
    base="log_merge_FADC_SADC_v3_5v_run${rn}_subrun$(( m - 1 )).txt"
    dst="$MERGEDIR/$base"
    mkdir -p "$MERGEDIR" 2>/dev/null
-   #  carry 없는 로그가 그 자리에 있으면 옆으로 비킨다 (같은 파일시스템 rename). carry 있는 로그는 절대 안 건드린다
-   if [ -f "$dst" ] && ! read_carry "$dst"; then mv -f "$dst" "$dst.nocarry.$(date +%Y%m%d%H%M%S)" 2>/dev/null; fi
-   if { printf '# tailfinish.sh 가 서브런 %s..%s 를 다시 merge 해 남긴 carry (%s)\n' "$start" "$((m-1))" "$(ts)"; cat "$out"; } > "$dst" 2>/dev/null \
-      && read_carry "$dst"; then
+   #  믿을 수 없는 로그(carry 없음 · 부풀림)가 그 자리에 있으면 옆으로 비킨다 (같은 파일시스템 rename,
+   #  지우지 않는다). 믿을 수 있는 로그는 절대 안 건드린다 -- 여기까지 왔으면 그 자리 것은 믿을 수 없다
+   if [ -f "$dst" ]; then
+      mc_parse "$dst"
+      if [ -n "$MC_FIN_S" ]; then mv -f "$dst" "$dst.untrusted.$(date +%Y%m%d%H%M%S)" 2>/dev/null   # 부풀림
+      else mv -f "$dst" "$dst.nocarry.$(date +%Y%m%d%H%M%S)" 2>/dev/null; fi                      # carry 없음
+   fi
+   if { printf '# tailfinish.sh 가 서브런 %s..%s 를 다시 merge 해 남긴 carry (%s)\n' "$start" "$((m-1))" "$(ts)"; cat "$out"
+        mc_marker "$verdict" "$maxarg" "$s" "$e" "$t" "tailfinish"; } > "$dst" 2>/dev/null \
+      && has_carry_for "$rn" "$m"; then
       say "  carry : $dst 에 남겼다 ($C_S,$C_E,$C_T)"
       rm -rf "$tdir"; CUR_TDIR=""; return 0
    fi
@@ -369,12 +388,15 @@ finish_run() {           # run_num  (대상 판정을 통과한 뒤)
    if [ -z "$why" ] && [ -n "$first" ]; then
       say "-- 2) carry (첫 결손 서브런 $first) --"
       #  첫 결손 뒤에 '끝난 서브런 -> 결손' 경계가 또 있으면 그 경계마다 carry 가 필요하다
-      local m prev_done=0 cok=1
+      local m prev_done=0 cok=1 mxm ms
+      #  닫힌 런의 merge max = 마지막 SADC (FADC 보다 하나 더 있을 수 있다)
+      ms=$(max_sadc "$dd" "$rp"); mxm=$mx
+      [ -n "$ms" ] && [ "$((10#$ms))" -gt "$mxm" ] && mxm=$((10#$ms))
       for (( m = first; m <= mx; m++ )); do
          [ -f "$dd/FADC_$rp.root.$(printf '%05d' "$m")" ] || { prev_done=0; continue; }
          if sub_done "$dd" "$rp" "$m"; then prev_done=1; continue; fi
          if [ "$m" -eq "$first" ] || [ "$prev_done" -eq 1 ]; then
-            ensure_carry "$rn" "$rp" "$dd" "$m" "$mx" || { cok=0; break; }
+            ensure_carry "$rn" "$rp" "$dd" "$m" "$mxm" || { cok=0; break; }
          fi
          prev_done=0
       done
@@ -454,12 +476,33 @@ fi
 
 GLOCK="$LOCKDIR/.tailfinish.lock"
 
+#  건너뛴 사유를 한 줄 남긴다. 5 분마다 같은 줄이 쌓이지 않게 사유가 바뀔 때만 (상태 파일 why_<런>)
+note_skip() {            # run_num 사유
+   local k="why_$1" old
+   old=$(st_get "$k")
+   [ "$old" = "$2" ] && return 0
+   log "run $1 건너뜀 : $2"
+   st_set "$k" "$2"
+   return 0
+}
+#  FADC > PRD 인데 대상이 아닌 런만 사유를 남긴다 (완결 · 부팅 실패 잔재는 조용히)
+judge_and_note() {       # run_num -> judge 의 결과
+   judge "$1" && return 0
+   local rp dd nf np
+   rp=$(printf '%06d' "$1"); dd="$RAWROOT/$rp"
+   nf=$(n_fadc "$dd" "$rp"); np=$(n_prd "$dd" "$rp")
+   [ "$nf" -ge 2 ] && [ "$nf" -gt "$np" ] && note_skip "$1" "$WHY"
+   return 1
+}
+
 if [ "$MODE" = launch ] && [ "$DRY" -eq 0 ]; then
    #  일꾼이 이미 돌고 있으면 아무것도 안 한다
-   exec 8>"$GLOCK" 2>/dev/null || exit 0
+   #  ★ { exec ...; } 2>/dev/null 로 감싼다. 'exec 8>F 2>/dev/null' 은 이 셸의 stderr 를
+   #    영영 /dev/null 로 돌려 그 뒤의 모든 오류를 지운다 (일꾼이 말없이 죽은 이유의 절반, 2026-12-04)
+   { exec 8>"$GLOCK"; } 2>/dev/null || exit 0
    flock -n 8 2>/dev/null || exit 0
    found=""
-   for r in $(list_runs); do judge "$r" && { found=$r; break; }; done
+   for r in $(list_runs); do judge_and_note "$r" && { found=$r; break; }; done
    flock -u 8 2>/dev/null; exec 8>&-
    [ -n "$found" ] || exit 0
    log "대상 run $found 발견 -- 뒤에서 처리를 띄운다"
@@ -474,8 +517,9 @@ fi
 #  일꾼 (또는 --dry-run)
 CUR_TDIR=""
 if [ "$DRY" -eq 0 ]; then
-   exec 8>"$GLOCK" 2>/dev/null || exit 0
+   { exec 8>"$GLOCK"; } 2>/dev/null || { log "전역 잠금 파일을 열 수 없다 ($GLOCK). 건너뛴다"; exit 0; }
    flock -n 8 2>/dev/null || { log "다른 일꾼이 돌고 있다. 건너뛴다"; exit 0; }
+   log "일꾼 시작 (pid $$)"
    #  도중에 죽으면 임시 merge 디렉터리(최대 ~440 MB)를 남기지 않는다
    trap '[ -n "$CUR_TDIR" ] && rm -rf "$CUR_TDIR"' EXIT
    trap 'exit 130' TERM INT HUP
@@ -486,16 +530,23 @@ if [ "$DRY" -eq 0 ]; then
 fi
 #  ROOT 환경 (cron 에는 없다 -- CLAUDE.md 10). postrun 은 스스로 잡지만 badrun · runcheck 는 아니다.
 #  --dry-run 의 badrun --dry-run 도 ROOT 로 파일을 열어 봐야 무엇을 격리할지 보인다 (읽기만 한다)
-if ! command -v root >/dev/null 2>&1; then
+#  ★ set -u 를 잠시 끈다. crontab 은 PATH=/usr/local/bin:... 라 root 는 보이는데 LD_LIBRARY_PATH 가
+#    없어 thisroot.sh 를 건너뛰고, cupdaq_env.sh 의 ${LD_LIBRARY_PATH} 가 set -u 셸을 그 자리에서
+#    죽였다. stderr 는 /dev/null 이라 한 글자도 안 남았다 -- 11-06 배포 뒤 일꾼은 한 번도 돈 적이
+#    없다 (tailfinish.log 에 '발견' 말고는 줄이 없었다, 2026-12-04 at 시험으로 재현)
+set +u
+if ! command -v root >/dev/null 2>&1 || [ -z "${ROOTSYS:-}" ]; then
    [ -f /usr/local/bin/thisroot.sh ] && . /usr/local/bin/thisroot.sh >/dev/null 2>&1
 fi
-if [ -z "${ONLDAQ_DIR:-}" ] && [ -f /home/frontend/DAQ/DAQ_cup/cupdaq_env.sh ]; then
+if [ -z "${ONLDAQ_DIR:-}" ] && [ -z "${NKHOME:-}" ] && [ -f /home/frontend/DAQ/DAQ_cup/cupdaq_env.sh ]; then
    . /home/frontend/DAQ/DAQ_cup/cupdaq_env.sh >/dev/null 2>&1
 fi
+set -u
 
 any=0
 for r in $(list_runs); do
-   if judge "$r"; then
+   if { [ "$DRY" -eq 1 ] && judge "$r"; } || { [ "$DRY" -eq 0 ] && judge_and_note "$r"; }; then
+      st_set "why_$r" ""
       any=1
       if [ "$DRY" -eq 1 ]; then
          #  dry-run 은 런 잠금 파일도 만들지 않는다 (무접촉)
@@ -503,12 +554,13 @@ for r in $(list_runs); do
          finish_run "$r"
          continue
       fi
-      exec 7>"$LOCKDIR/.tailfinish.$(printf '%06d' "$r").lock" 2>/dev/null || continue
+      { exec 7>"$LOCKDIR/.tailfinish.$(printf '%06d' "$r").lock"; } 2>/dev/null \
+         || { note_skip "$r" "런 잠금 파일을 열 수 없다 ($LOCKDIR)"; continue; }
       if flock -n 7 2>/dev/null; then
          finish_run "$r"
          flock -u 7 2>/dev/null
       else
-         say "run $r : 다른 tailfinish 가 잡고 있다"
+         note_skip "$r" "다른 tailfinish 가 이 런을 잡고 있다"
       fi
       exec 7>&-
       [ -e "$HOLD" ] && { log "멈춤 파일이 생겼다 -- 남은 런은 다음 회차로"; break; }
@@ -517,4 +569,5 @@ for r in $(list_runs); do
    fi
 done
 [ "$DRY" -eq 1 ] && [ "$any" -eq 0 ] && say "대상 런 없음"
+[ "$DRY" -eq 0 ] && [ "$any" -eq 0 ] && log "일꾼 끝 : 대상 런 없음 (사유는 위 '건너뜀' 줄)"
 exit 0
