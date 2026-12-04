@@ -1,0 +1,67 @@
+2026. 12. 03. (목) 16:52:16 KST
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,600,598,598,0,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 598, SADC subrun = 598
+[START] Subrun (FADC, SADC) = (598, 598), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50949
+
+[Missing] Subrun (FADC, SADC) = (598, 598)
+FADC: Prev TRG num = 0, Current TRG num = 51371
+SADC: Prev TRG num = 0, Current TRG num = 50949
+[CORRECTING] * FADC 50949th triggered event is missing
+[START] Subrun (FADC, SADC) = (598, 598), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50950
+
+[Missing] Subrun (FADC, SADC) = (598, 598)
+FADC: Prev TRG num = 1, Current TRG num = 51371
+[CORRECTING] * FADC 50950th triggered event is missing
+[START] Subrun (FADC, SADC) = (598, 598), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50951
+
+[Missing] Subrun (FADC, SADC) = (598, 598)
+FADC: Prev TRG num = 2, Current TRG num = 51371
+[CORRECTING] * FADC 50951th triggered event is missing
+[START] Subrun (FADC, SADC) = (598, 598), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50952
+
+[Missing] Subrun (FADC, SADC) = (598, 598)
+FADC: Prev TRG num = 3, Current TRG num = 51371
+[CORRECTING] * FADC 50952th triggered event is missing
+[END] sadc trg #= 50952
+FADC subrun = 598, SADC subrun = 599
+[START] Subrun (FADC, SADC) = (598, 599), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50953
+
+[Missing] Subrun (FADC, SADC) = (598, 599)
+FADC: Prev TRG num = 4, Current TRG num = 51371
+[CORRECTING] * FADC 50953th triggered event is missing
+[START] Subrun (FADC, SADC) = (598, 599), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50954
+
+[Missing] Subrun (FADC, SADC) = (598, 599)
+FADC: Prev TRG num = 5, Current TRG num = 51371
+[CORRECTING] * FADC 50954th triggered event is missing
+[START] Subrun (FADC, SADC) = (598, 599), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50955
+
+[Missing] Subrun (FADC, SADC) = (598, 599)
+# ... (postrun-lowrate 픽스처 : 가운데 [CORRECTING]/[Missing] 줄 생략) ...
+[Missing] Subrun (FADC, SADC) = (598, 600)
+FADC: Prev TRG num = 317, Current TRG num = 51371
+[CORRECTING] * FADC 51266th triggered event is missing
+[END] sadc trg #= 51266
+FADC subrun = 598, SADC subrun = 601
+[START] Subrun (FADC, SADC) = (598, 601), Before trgNum = 0, FADC trg # = 51371, SADC trg # = 50959
+[END] fadc trg #= 51426
+
+********************************************
+Below log will be used for the next subrun!
+  Trigger number range: [0 ~ 4,294,967,295]
+********************************************
+final FADC = 599
+final FADC_evt = 0
+final before_FADC_trgnum = 51426
+final SADC = 601
+final SADC_evt = 56
+final before_SADC_trgnum = 50959
+********************************************
+
+********************************************
+Merged Info. of run #4470 - subrun #598
+********************************************
+Total merged events = 0
+--------------------------------------------
+Info in <TCanvas::Print>: png file /Data_ssd/RAW/004470/PNG/merge_FADC_SADC_v3_5v_run4470_subrun598.png has been created

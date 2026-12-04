@@ -1,0 +1,16 @@
+2026. 12. 03. (목) 16:56:21 KST
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,604,602,683,1,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 602, SADC subrun = 683
+Error in <TFile::TFile>: file /Data_ssd/RAW/004470/SADC_004470.root.00683 does not exist
+[ERROR] Cannot open SADC file or ZOMBIE: SADC_004470.root.00683
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,604,602,683,1,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 602, SADC subrun = 683
+Error in <TFile::TFile>: file /Data_ssd/RAW/004470/SADC_004470.root.00683 does not exist
+[ERROR] Cannot open SADC file or ZOMBIE: SADC_004470.root.00683
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,604,602,683,1,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 602, SADC subrun = 683
+Error in <TFile::TFile>: file /Data_ssd/RAW/004470/SADC_004470.root.00683 does not exist
+[ERROR] Cannot open SADC file or ZOMBIE: SADC_004470.root.00683

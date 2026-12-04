@@ -58,6 +58,35 @@ RETRY_WAIT=10
 #  끝나고 검증된 런은 RAW 트리(NFS)로 되돌린다.
 KEEPLOCAL=0
 RUNARG=""; FOLLOW=0; FROM=-1; TO=-1; DRYRUN=0; ONCE=0; ARCHNOW=0; NORSYNC=0
+# 늦게 쓰인 SADC 를 얼마나 기다릴지 [분] (2026-12-04).
+#  동굴 1.3 Hz 런에서는 CUPDAQ 의 SADC 읽기 잠이 상한 없이 늘어 SADC 사건이 트리거 뒤
+#  최대 약 17 분(서브런 16 개) 늦게 파일에 쓰였다 (run 4470, 24 h 째 읽기 간격 410 s).
+#  수집 중인 런에서 merge 가 'final SADC > max' 로 끝나면 그 결과를 버리고 기다렸다 다시 한다.
+#  이만큼 기다려도 안 오면 그때의 max 로 받아들이고 빠진 사건 수를 로그에 남긴다.
+#  60 분 = 24 h 런의 최대 실측 지연 17 분의 3.5 배. 런이 길어지면 지연은 √t 로 는다.
+LATEWAIT=60
+PGREP=${POSTRUN_PGREP:-pgrep}   # 수집이 끝났는지(daq·tcb·merger) -- pgrep -x 만 쓴다
+DIR=$(cd "$(dirname "$0")/.." && pwd)
+# 운영에서 lag · late-wait 를 한 자리에서 바꾸는 곳. CLI 가 이긴다. 없으면 기본값
+PARAMS=${POSTRUN_PARAMS:-$DIR/config/postrun.params}
+for (( _i = 1; _i <= $#; _i++ )); do
+   if [ "${!_i}" = "--params" ]; then _j=$(( _i + 1 )); PARAMS=${!_j:-$PARAMS}; fi
+done
+if [ -r "$PARAMS" ]; then
+   while IFS= read -r _line || [ -n "$_line" ]; do
+      _line=${_line%%#*}
+      case "$_line" in *=*) ;; *) continue ;; esac
+      _k=$(printf '%s' "${_line%%=*}" | tr -d ' \t' | tr 'A-Z-' 'a-z_')
+      _v=$(printf '%s' "${_line#*=}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+      case "$_v" in ''|*[!0-9]*) continue ;; esac        # 숫자만 받는다
+      case "$_k" in
+         lag)            LAG=$_v ;;
+         late_wait_min)  LATEWAIT=$_v ;;
+         jobs)           JOBS=$_v ;;
+         poll)           POLL=$_v ;;
+      esac
+   done < "$PARAMS"
+fi
 
 usage() {
    cat <<EOF
@@ -83,6 +112,11 @@ postrun.sh - DAQ 수집 뒤에 붙는 merge + production 파이프라인 드라�
   --nice N            처리 프로세스 nice 값               (${NICE})
   --from N --to N     서브런 범위 지정 (일회 처리용)
   --max-retry N       좀비 파일 재시도 횟수               (${MAXRETRY})
+  --late-wait MIN     수집 중인 런에서 늦게 쓰인 SADC 를 기다리는 상한 [분] (${LATEWAIT})
+                      merge 가 'final SADC > max' 로 끝나면 그 결과를 버리고 기다렸다
+                      다시 한다. 상한을 넘으면 그때의 max 로 받아들이고 빠진 수를 남긴다
+  --params FILE       lag · late_wait_min · jobs · poll 을 읽는다 (CLI 가 이긴다)
+                      (기본 : <저장소>/config/postrun.params, 없으면 기본값)
   --prod-dir DIR      production 트리                     (${PRODDIR})
   --log-fallback DIR  carry 를 못 찾으면 여기도 본다. 로그 디렉터리를 갈아끼운
                       뒤 그 이전 런을 재처리할 때 쓴다 (기본 : 안 봄)
@@ -115,6 +149,8 @@ while [ $# -gt 0 ]; do
       --from)       FROM=$2; shift 2 ;;
       --to)         TO=$2; shift 2 ;;
       --max-retry)  MAXRETRY=$2; shift 2 ;;
+      --late-wait)  LATEWAIT=$2; shift 2 ;;
+      --params)     shift 2 ;;
       --prod-dir)   PRODDIR=$2; shift 2 ;;
       --log-fallback) LOGFALLBACK=$2; shift 2 ;;
       --rawroot)    RAWROOT=$2; shift 2 ;;
@@ -165,6 +201,9 @@ find_tcblog() {          # run_pad  ->  경로를 낸다. 못 찾으면 rc=1
    return 1
 }
 LOGROTATE=${POSTRUN_LOGROTATE:-$(dirname "$0")/logrotate-daq.sh}
+# carry 를 '믿을 수 있는가' 로 가려 읽는 공통 함수 (runcheck · tailfinish 와 같은 규칙)
+# shellcheck source=merge-carry-lib.sh
+. "$(dirname "$0")/merge-carry-lib.sh" || { echo "merge-carry-lib.sh 를 읽지 못했다" >&2; exit 1; }
 
 #  직전 서브런의 merge 로그를 찾는다.
 #  ★ 못 찾으면 호출자가 carry 를 0 으로 초기화하는데, 그러면 개수는 맞아도
@@ -280,16 +319,23 @@ mkdir -p "$LOGDIR" "$MERGEDIR" 2>/dev/null || true
 [ -d "$MERGEDIR" ] || die "merge 로그 디렉터리를 만들 수 없다 : $MERGEDIR"
 
 # ROOT 환경. 이미 잡혀 있으면 건드리지 않는다.
-if ! command -v root >/dev/null 2>&1; then
+#  ★ set -u 를 잠시 끈다. cupdaq_env.sh 는 ${LD_LIBRARY_PATH} 를 기본값 없이 읽어,
+#    PATH 에 root 가 있는데 LD_LIBRARY_PATH 가 없는 환경(crontab 의 PATH=/usr/local/bin:...)에서
+#    set -u 셸을 그 자리에서 죽인다. tailfinish 일꾼이 그렇게 한 달 동안 말없이 죽었다 (2026-12-04)
+set +u
+if ! command -v root >/dev/null 2>&1 || [ -z "${ROOTSYS:-}" ]; then
    [ -f /usr/local/bin/thisroot.sh ] && . /usr/local/bin/thisroot.sh
 fi
-if [ -z "${ONLDAQ_DIR:-}" ] && [ -f /home/frontend/DAQ/DAQ_cup/cupdaq_env.sh ]; then
+if [ -z "${ONLDAQ_DIR:-}" ] && [ -z "${NKHOME:-}" ] && [ -f /home/frontend/DAQ/DAQ_cup/cupdaq_env.sh ]; then
    . /home/frontend/DAQ/DAQ_cup/cupdaq_env.sh
 fi
+set -u
 command -v root >/dev/null 2>&1 || die "root 를 찾을 수 없다. thisroot.sh 를 source 할 것"
 
 # ---- heartbeat ------------------------------------------------------
 hb_field() { [ -r "$HB" ] && grep -m1 "^$1=" "$HB" 2>/dev/null | cut -d= -f2- ; }
+#  DAQ 실행 파일이 아직 살아 있는가. ★ pgrep -f 금지 -- 저장소 경로에 rcterm 이 들어 있다 (§10)
+daq_alive() { local p; for p in daq tcb merger; do "$PGREP" -x "$p" >/dev/null 2>&1 && return 0; done; return 1; }
 hb_age()   { local t; t=$(hb_field time); [ -n "$t" ] && echo $(( $(date +%s) - t )) || echo 999999; }
 
 # ---- 서브런 상태 ----------------------------------------------------
@@ -323,18 +369,30 @@ subrun_done() {          # run_num subrun
 ST_SADC=0; ST_EVT=0; ST_TRG=0
 NEXT_RUN=""; NEXT_SUB=-1        # 추적 모드에서 재스캔을 피하기 위한 진행 지점
 DASH_RUN=""                     # [Data Dashboard] 를 이미 찍은 런
-load_state() {           # merge 로그 파일
-   local f=$1 a b c
-   a=$(grep -m1 "final SADC "              "$f" 2>/dev/null | awk '{print $4}')
-   b=$(grep -m1 "final SADC_evt"           "$f" 2>/dev/null | awk '{print $4}')
-   c=$(grep -m1 "final before_SADC_trgnum" "$f" 2>/dev/null | awk '{print $4}')
-   [ -n "$a" ] && ST_SADC=$a; [ -n "$b" ] && ST_EVT=$b; [ -n "$c" ] && ST_TRG=$c
+CUR_ACTIVE=0                    # 지금 처리하는 런이 수집 중인가 (run_once 가 정한다)
+# 늦은 SADC 를 기다리는 중인 서브런 (수집 중인 런에서만)
+DEFER_KEY=""; DEFER_MAX=-1; DEFER_T0=0; DEFER_N=0
+# 열리지 않는 SADC 파일 (닫힌 런). 그 앞까지만 merge 한다
+ZCAP_RUN=""; ZCAP=-1
+
+#  서브런 n 에 쓸 carry 를 ST_* 에 넣는다. 부풀린 final 은 절대 쓰지 않는다 (merge-carry-lib.sh)
+carry_for() {            # run_num subrun
+   local rn=$1 n=$2 rc
+   mc_trusted_carry "$rn" "$n" find_prevlog; rc=$?
+   case $rc in
+      0) ST_SADC=$MC_S; ST_EVT=$MC_E; ST_TRG=$MC_T
+         case "$MC_FROM" in *건너뜀*) log "  ${C_Y}carry${C_0} sub=$n : $MC_FROM -> ($ST_SADC,$ST_EVT,$ST_TRG)" ;; esac ;;
+      3) ST_SADC=$MC_S; ST_EVT=$MC_E; ST_TRG=$MC_T
+         log "  ${C_Y}carry${C_0} sub=$n : $MC_FROM" ;;
+      *) ST_SADC=$n; ST_EVT=0; ST_TRG=0
+         log "  ${C_Y}직전 로그 없음 -> SADC 상태를 $n 부터 새로 시작${C_0}" ;;
+   esac
 }
 
 # 현재 파일 개수 기준 마지막 서브런 번호
-max_file_index() {       # run_pad
+max_file_index() {       # run_pad [FADC|SADC]
    local d="$RAWROOT/$1" last
-   last=$(find "$d" -maxdepth 1 -name 'FADC_*.root.*' -printf '%f\n' 2>/dev/null \
+   last=$(find "$d" -maxdepth 1 -name "${2:-FADC}_*.root.*" -printf '%f\n' 2>/dev/null \
           | sed 's/.*\.//' | sort -n | tail -1)
    [ -n "$last" ] && echo $((10#$last)) || echo -1
 }
@@ -531,13 +589,36 @@ prod_drain() { while [ "$NRUNNING" -gt 0 ]; do wait -n 2>/dev/null || break; NRU
 # =====================================================================
 #  한 서브런 처리
 # =====================================================================
-do_subrun() {            # run_pad run_num subrun maxarg data_dir
+do_subrun() {            # run_pad run_num subrun maxarg data_dir  ->  0 받아들임 / 1 실패 / 2 미룸
    local rp=$1 rn=$2 n=$3 maxarg=$4 dd=$5
    local ml="$MERGEDIR/log_merge_FADC_SADC_v3_5v_run${rn}_subrun${n}.txt"
    local rl="$MERGEDIR/log_merge_prod_v3_5v_run${rn}_subrun${n}.txt"
+   local mfile; mfile=$(printf '%s/Merged/MERGED_%s.root.%05d' "$dd" "$rp" "$n")
+   local key="$rn:$n" now waited effmax in_s in_e in_t
+
+   # ---- 열리지 않는 SADC 가 있는 닫힌 런 : 그 앞까지만 (좀비 SADC k) ----
+   effmax=$maxarg
+   if [ "$ZCAP_RUN" = "$rn" ] && [ "$ZCAP" -ge 0 ] && [ "$ST_SADC" -lt "$ZCAP" ]; then
+      if [ "$n" -le $(( ZCAP - 1 )) ]; then
+         effmax=$(( ZCAP - 1 ))
+      elif [ $(( ZCAP + 1 )) -le "$maxarg" ]; then
+         log "  ${C_Y}좀비 SADC $ZCAP${C_0} : sub=$n 은 그 뒤 SADC $((ZCAP+1)) 부터 맞춘다"
+         ST_SADC=$(( ZCAP + 1 )); ST_EVT=0; ST_TRG=0
+      fi
+   fi
+   in_s=$ST_SADC; in_e=$ST_EVT; in_t=$ST_TRG
+
+   # ---- 늦은 SADC 를 기다리는 중 : max 가 늘지 않았으면 매크로를 다시 돌리지 않는다 ----
+   now=$(date +%s)
+   if [ "$CUR_ACTIVE" -eq 1 ] && [ "$DEFER_KEY" = "$key" ]; then
+      waited=$(( now - DEFER_T0 ))
+      if [ "$effmax" -le "$DEFER_MAX" ] && [ "$waited" -lt $(( LATEWAIT * 60 )) ]; then
+         return 2
+      fi
+   fi
 
    if [ "$DRYRUN" -eq 1 ]; then
-      log "${C_C}[DRY]${C_0} merge run=$rn sub=$n max=$maxarg state=($ST_SADC,$ST_EVT,$ST_TRG)"
+      log "${C_C}[DRY]${C_0} merge run=$rn sub=$n max=$effmax state=($ST_SADC,$ST_EVT,$ST_TRG)"
       return 0
    fi
 
@@ -548,26 +629,108 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir
 
    sayt "${C_C}Merging FADC Subrun ${n} ...${C_0}"
 
-   local try=0 rc=1
+   local try=0 rc=1 bad=""
    while [ $try -le "$MAXRETRY" ]; do
       ( cd "$CODEDIR" && nice -n "$NICE" root -l -b -q \
-          "$MERGE_MACRO($rn,$maxarg,$n,$ST_SADC,$ST_EVT,$ST_TRG,\"$dd\")" ) >> "$ml" 2>&1
+          "$MERGE_MACRO($rn,$effmax,$n,$ST_SADC,$ST_EVT,$ST_TRG,\"$dd\")" ) >> "$ml" 2>&1
       rc=$?
       [ $rc -eq 0 ] && break
+      bad=$(mc_bad_sadc "$ml")
+      #  SADC 파일을 못 연 것은 곧바로 다시 해도 같다. 기다리거나(수집 중) 좀비 규칙으로(닫힌 런) 간다
+      [ -n "$bad" ] && break
       try=$((try+1))
       [ $try -le "$MAXRETRY" ] && { log "${C_Y}[RETRY]${C_0} sub=$n merge 실패(rc=$rc) ${try}/${MAXRETRY}"; sleep "$RETRY_WAIT"; }
    done
 
+   if [ "$CUR_ACTIVE" -eq 1 ] && [ "$DEFER_KEY" != "$key" ]; then
+      DEFER_T0=$now; DEFER_N=0
+   fi
+   waited=0; [ "$DEFER_KEY" = "$key" ] && waited=$(( now - DEFER_T0 ))
+
+   if [ $rc -ne 0 ]; then
+      # ---- 수집 중 : 손상으로 보고 건너뛰지 않는다. 믿을 수 있는 carry 에서 다음 주기에 다시 ----
+      if [ "$CUR_ACTIVE" -eq 1 ] && [ "$waited" -lt $(( LATEWAIT * 60 )) ]; then
+         DEFER_KEY=$key; DEFER_MAX=$effmax; DEFER_N=$((DEFER_N+1))
+         rm -f "$mfile"
+         mc_marker defer "$effmax" "" "" "" "rc=$rc sadc_open_fail=${bad:--}" >> "$ml"
+         carry_for "$rn" "$n"
+         log "${C_Y}[미룸]${C_0} sub=$n merge rc=$rc${bad:+ (SADC $bad 을 열지 못함)} -- 건너뛰지 않고 다음 주기에 carry ($ST_SADC,$ST_EVT,$ST_TRG) 로 다시 (기다림 $((waited/60))/${LATEWAIT} 분)"
+         return 2
+      fi
+      # ---- 닫힌 런 (또는 기다림 상한) : 열리지 않는 SADC k 의 앞까지만 맞춘다 ----
+      if [ -n "$bad" ] && [ "$n" -le $(( bad - 1 )) ] && [ "$in_s" -le $(( bad - 1 )) ]; then
+         ZCAP_RUN=$rn; ZCAP=$bad
+         effmax=$(( bad - 1 ))
+         log "${C_Y}[좀비 SADC $bad]${C_0} sub=$n : SADC $bad 을 열 수 없다 -> max 를 $effmax 로 낮춰 그 앞까지만 merge"
+         rm -f "$mfile"
+         ST_SADC=$in_s; ST_EVT=$in_e; ST_TRG=$in_t
+         ( cd "$CODEDIR" && nice -n "$NICE" root -l -b -q \
+             "$MERGE_MACRO($rn,$effmax,$n,$ST_SADC,$ST_EVT,$ST_TRG,\"$dd\")" ) >> "$ml" 2>&1
+         rc=$?
+      elif [ -n "$bad" ] && [ $(( bad + 1 )) -le "$maxarg" ] && [ "$in_s" -le "$bad" ]; then
+         log "${C_Y}[좀비 SADC $bad]${C_0} sub=$n : SADC $bad 을 열 수 없다 -> SADC $((bad+1)) 부터 맞춘다"
+         rm -f "$mfile"
+         ST_SADC=$(( bad + 1 )); ST_EVT=0; ST_TRG=0
+         in_s=$ST_SADC; in_e=0; in_t=0
+         ( cd "$CODEDIR" && nice -n "$NICE" root -l -b -q \
+             "$MERGE_MACRO($rn,$effmax,$n,$ST_SADC,$ST_EVT,$ST_TRG,\"$dd\")" ) >> "$ml" 2>&1
+         rc=$?
+      fi
+   fi
+
    if [ $rc -ne 0 ]; then
       say "${C_R} [CORRUPTION DETECTED] ZOMBIE FILE AT SUBRUN ${n} (Skip)${C_0}"
       echo " Skipped subrun $n due to corruption." >> "$rl"
-      # 상태를 이 서브런 기준으로 리셋한다. 원본이 비연속 점프에서 하는 것과 같다.
-      ST_SADC=$((n+1)); ST_EVT=0; ST_TRG=0
+      rm -f "$mfile"
+      #  다음 서브런의 carry : 열지 못한 SADC 가 있으면 그 다음 파일부터, 아니면 이 서브런의 입력 그대로.
+      #  ★ 예전에는 (n+1,0,0) 으로 건너뛰었다 -- 늦게 쓰인 SADC 를 영영 버리는 길이었다 (2026-12-04)
+      bad=$(mc_bad_sadc "$ml")
+      if [ -n "$bad" ] && [ "$in_s" -le "$bad" ]; then ST_SADC=$(( bad + 1 )); ST_EVT=0; ST_TRG=0
+      else ST_SADC=$in_s; ST_EVT=$in_e; ST_TRG=$in_t; fi
+      mc_marker fail "$effmax" "$ST_SADC" "$ST_EVT" "$ST_TRG" "rc=$rc sadc_open_fail=${bad:--}" >> "$ml"
+      [ "$DEFER_KEY" = "$key" ] && DEFER_KEY=""
       return 1
    fi
 
-   # merge 가 남긴 SADC 위치를 다음 서브런으로 넘긴다
-   load_state "$ml"
+   # ---- rc 0 : final SADC 가 max 를 넘었으면 FADC 사건이 짝 없이 버려졌다 ----
+   mc_parse "$ml"
+   local fs=$MC_FIN_S fe=$MC_FIN_E ft=$MC_FIN_T verdict=ok lostmsg=""
+   if [ -n "$fs" ] && [ "$fs" -gt "$effmax" ] 2>/dev/null; then
+      mc_counts "$ml"
+      local lost="?"
+      [ -n "$MC_EST_FADC" ] && [ -n "$MC_MERGED" ] && lost=$(( MC_EST_FADC - MC_MERGED ))
+      lostmsg="merged ${MC_MERGED:-?} / FADC 약 ${MC_EST_FADC:-?} (짝 없음 약 $lost, 추정)"
+      if [ "$CUR_ACTIVE" -eq 1 ] && [ "$waited" -lt $(( LATEWAIT * 60 )) ]; then
+         #  받아들이지 않는다. Merged 는 재생 가능한 산출물이라 지우고, carry 는 입력 그대로
+         rm -f "$mfile"
+         DEFER_KEY=$key; DEFER_MAX=$effmax; DEFER_N=$((DEFER_N+1))
+         mc_marker defer "$effmax" "" "" "" "final_sadc=$fs" >> "$ml"
+         ST_SADC=$in_s; ST_EVT=$in_e; ST_TRG=$in_t
+         if [ "$DEFER_N" -eq 1 ] || [ $(( DEFER_N % 10 )) -eq 0 ]; then
+            log "${C_Y}[미룸]${C_0} sub=$n : final SADC $fs > max $effmax -- SADC 가 아직 안 왔다 ($lostmsg). 다음 주기에 다시 (기다림 $((waited/60))/${LATEWAIT} 분, ${DEFER_N} 번째)"
+         fi
+         return 2
+      fi
+      if [ "$CUR_ACTIVE" -eq 1 ]; then
+         verdict=late
+         log "${C_R}[기다림 상한]${C_0} sub=$n : ${LATEWAIT} 분을 기다려도 SADC 가 다 오지 않았다 -> max $effmax 로 받아들인다. $lostmsg"
+      elif [ "$ZCAP_RUN" = "$rn" ] && [ "$effmax" -eq $(( ZCAP - 1 )) ]; then
+         verdict=zombie
+         log "${C_Y}[좀비 SADC $ZCAP 앞까지]${C_0} sub=$n : $lostmsg"
+      else
+         verdict=end
+         log "${C_Y}[런 끝]${C_0} sub=$n : final SADC $fs > max $effmax (마지막 SADC 뒤의 짝 없는 꼬리). $lostmsg"
+      fi
+      #  부풀린 final 은 쓰지 않는다. 다음 서브런은 이 서브런의 입력에서 시작한다 (뒤처진 쪽이라 안전)
+      ST_SADC=$in_s; ST_EVT=$in_e; ST_TRG=$in_t
+   else
+      [ -n "$fs" ] && ST_SADC=$fs; [ -n "$fe" ] && ST_EVT=$fe; [ -n "$ft" ] && ST_TRG=$ft
+      if [ "$DEFER_KEY" = "$key" ] && [ "$DEFER_N" -gt 0 ]; then
+         log "${C_G}[늦은 SADC 도착]${C_0} sub=$n : $((waited/60)) 분 ${DEFER_N} 번 미룬 뒤 max $effmax 로 온전히 맞췄다"
+      fi
+   fi
+   mc_marker "$verdict" "$effmax" "$ST_SADC" "$ST_EVT" "$ST_TRG" >> "$ml"
+   [ "$DEFER_KEY" = "$key" ] && DEFER_KEY=""
    echo " Merging Done : Run${rn}.${n}" >> "$rl"
 
    prod_launch "$rp" "$n" "$dd"
@@ -580,7 +743,7 @@ do_subrun() {            # run_pad run_num subrun maxarg data_dir
 process_range() {        # run_pad run_num from to maxarg
    local rp=$1 rn=$2 from=$3 to=$4 maxarg=$5
    local dd="$RAWROOT/$rp"
-   local n done_cnt=0 skip_cnt=0 fail_cnt=0 t0 el
+   local n done_cnt=0 skip_cnt=0 fail_cnt=0 t0 el defer_at=-1
 
    [ "$from" -gt "$to" ] && return 0
 
@@ -614,26 +777,24 @@ process_range() {        # run_pad run_num from to maxarg
       fi
       if [ "$need_state" -eq 1 ]; then
          need_state=0
-         if [ "$n" -gt 0 ]; then
-            local prevlog
-            if prevlog=$(find_prevlog "$rn" "$(( n - 1 ))"); then load_state "$prevlog"
-            else ST_SADC=$n; ST_EVT=0; ST_TRG=0; fi
-         fi
+         [ "$n" -gt 0 ] && carry_for "$rn" "$n"
       fi
-      if do_subrun "$rp" "$rn" "$n" "$maxarg" "$dd"; then
-         done_cnt=$((done_cnt+1))
-      else
-         fail_cnt=$((fail_cnt+1))
-      fi
+      do_subrun "$rp" "$rn" "$n" "$maxarg" "$dd"
+      case $? in
+         0) done_cnt=$((done_cnt+1)) ;;
+         2) defer_at=$n; break ;;      # 늦은 SADC : 뒤 서브런은 이 서브런의 carry 가 있어야 한다
+         *) fail_cnt=$((fail_cnt+1)) ;;
+      esac
    done
    el=$(( $(date +%s) - t0 ))
 
    # 다음 주기에 처음부터 다시 훑지 않도록 진행 지점을 기억한다.
    NEXT_RUN=$rn; NEXT_SUB=$((to+1))
+   [ "$defer_at" -ge 0 ] && NEXT_SUB=$defer_at
 
    if [ $((done_cnt+fail_cnt)) -gt 0 ]; then
       say "${C_G}==========================================================${C_0}"
-      say "${C_G} [완료] run ${rn} [${from}..${to}] : merge ${done_cnt} / 건너뜀 ${skip_cnt} / 실패 ${fail_cnt}  (${el}초)${C_0}"
+      say "${C_G} [완료] run ${rn} [${from}..${to}] : merge ${done_cnt} / 건너뜀 ${skip_cnt} / 실패 ${fail_cnt}$([ "$defer_at" -ge 0 ] && echo " / 미룸 sub ${defer_at} 부터")  (${el}초)${C_0}"
       say "${C_G}==========================================================${C_0}"
    fi
    return 0
@@ -655,6 +816,7 @@ resume_point() {         # run_num upto  -> 첫 미완료 서브런
 # =====================================================================
 run_once() {             # run_num
    local rn=$1
+   CUR_ACTIVE=0
    local rp; rp=$(pad6 "$rn")
    local dd="$RAWROOT/$rp"
    # 추적 모드에서는 die 하지 않는다. scripts/dataflow.sh 가 끝난 런을 다른
@@ -676,9 +838,12 @@ run_once() {             # run_num
    [ "$nf" -ne "$ns" ] && log "${C_Y}[WARN]${C_0} FADC($nf) 와 SADC($ns) 개수가 다르다"
 
    # 이 런이 지금 수집 중인가?
-   local hbrun hbsub age active=0 lastc targetmax
-   hbrun=$(hb_field run); hbsub=$(hb_field subrun); age=$(hb_age)
-   if [ -n "$hbrun" ] && [ "$hbrun" = "$rn" ] && [ "$age" -lt 120 ]; then
+   #  ★ phase=ended 라도 daq·tcb·merger 가 아직 살아 있으면 수집 중으로 본다. 저계수율 런에서는
+   #    rcterm 이 끝난 뒤에도 SADC DAQ 가 2 분 넘게 마지막 파일을 쓴다 (2026-12-04 12:49, 2 분 35 초)
+   local hbrun hbsub hbphase age active=0 lastc targetmax maxs
+   hbrun=$(hb_field run); hbsub=$(hb_field subrun); hbphase=$(hb_field phase); age=$(hb_age)
+   if [ -n "$hbrun" ] && [ "$hbrun" = "$rn" ] \
+      && { { [ "$age" -lt 120 ] && [ "$hbphase" != ended ]; } || daq_alive; }; then
       active=1
       # heartbeat 의 subrun 은 '지금 기록 중인' 파일 번호다(실측 확인).
       #   완료된 마지막 서브런  lastc     = subrun - 1
@@ -686,12 +851,17 @@ run_once() {             # run_num
       # LAG=3 이면 기록 중인 것보다 3개(=약 3분) 뒤까지만 처리한다.
       lastc=$(( hbsub - 1 ))
       targetmax=$(( lastc - LAG + 1 ))
+      [ "$lastc" -gt "$maxidx" ] && lastc=$maxidx
    else
+      #  닫힌 런 : max = 마지막 SADC (FADC 보다 SADC 가 하나 더 있을 수 있다)
+      maxs=$(max_file_index "$rp" SADC)
       lastc=$maxidx
+      [ "$maxs" -gt "$lastc" ] && lastc=$maxs
       targetmax=$maxidx
    fi
    [ "$targetmax" -gt "$maxidx" ] && targetmax=$maxidx
-   [ "$lastc" -gt "$maxidx" ] && lastc=$maxidx
+   CUR_ACTIVE=$active
+   if [ "$ZCAP_RUN" != "$rn" ]; then ZCAP_RUN=""; ZCAP=-1; fi
 
    # 재개 지점. 추적 모드에서 매 주기마다 전체를 다시 훑으면 NFS 에 수천 번
    # grep 하게 되므로, 같은 런을 계속 보는 동안에는 진행 지점을 이어 쓴다.
@@ -718,13 +888,9 @@ run_once() {             # run_num
    say "${C_C} [Resume Check] Subrun ${from} 부터 이어서 처리합니다."\
 "  (수집 $([ $active -eq 1 ] && echo '진행 중' || echo '종료') / 상한 ${to} / lag ${LAG} / jobs ${JOBS})${C_0}"
 
-   # 재개일 때는 직전 서브런의 상태를 이어받는다
+   # 재개일 때는 직전 서브런의 상태를 이어받는다 (부풀린 final 은 거른다, merge-carry-lib.sh)
    if [ "$from" -gt 0 ]; then
-      local prev
-      if prev=$(find_prevlog "$rn" "$(( from - 1 ))"); then load_state "$prev"
-      else ST_SADC=$from; ST_EVT=0; ST_TRG=0
-           log "  ${C_Y}직전 로그 없음 -> SADC 상태를 $from 부터 새로 시작${C_0}"
-      fi
+      carry_for "$rn" "$from"
    else
       ST_SADC=0; ST_EVT=0; ST_TRG=0
    fi
@@ -745,8 +911,10 @@ follow_loop() {
       if [ -z "$hbrun" ] || [ "$age" -ge 120 ]; then
          # DAQ 가 안 돌고 있다. 마지막으로 보던 런의 남은 것만 마저 끝낸다.
          if [ -n "$cur" ]; then
-            log "heartbeat 정지(age=${age}s). run=$cur 잔여분 마무리"
-            FROM=-1; TO=-1; run_once "$cur"; prod_drain; cur=""
+            [ "$CUR_ACTIVE" -eq 1 ] && log "heartbeat 정지(age=${age}s). run=$cur 잔여분 마무리"
+            FROM=-1; TO=-1; run_once "$cur"; prod_drain
+            #  DAQ 가 아직 마지막 파일을 쓰고 있으면(run_once 가 수집 중으로 봤으면) 다음 주기에 또 본다
+            [ "$CUR_ACTIVE" -eq 0 ] && cur=""
          fi
          sleep "$POLL"; continue
       fi

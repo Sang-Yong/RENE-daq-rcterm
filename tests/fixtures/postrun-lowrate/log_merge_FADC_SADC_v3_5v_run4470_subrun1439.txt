@@ -1,0 +1,19 @@
+2026. 12. 04. (금) 06:52:26 KST
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,1439,1439,1439,0,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 1439, SADC subrun = 1439
+Warning in <TFile::Init>: file /Data_ssd/RAW/004470/SADC_004470.root.01439 probably not closed, trying to recover
+Warning in <TFile::Init>: no keys recovered, file has been made a Zombie
+[ERROR] Cannot open SADC file or ZOMBIE: SADC_004470.root.01439
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,1439,1439,1439,0,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 1439, SADC subrun = 1439
+Warning in <TFile::Init>: file /Data_ssd/RAW/004470/SADC_004470.root.01439 probably not closed, trying to recover
+Warning in <TFile::Init>: no keys recovered, file has been made a Zombie
+[ERROR] Cannot open SADC file or ZOMBIE: SADC_004470.root.01439
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,1439,1439,1439,0,0,"/Data_ssd/RAW/004470")...
+FADC subrun = 1439, SADC subrun = 1439
+Warning in <TFile::Init>: file /Data_ssd/RAW/004470/SADC_004470.root.01439 probably not closed, trying to recover
+Warning in <TFile::Init>: no keys recovered, file has been made a Zombie
+[ERROR] Cannot open SADC file or ZOMBIE: SADC_004470.root.01439

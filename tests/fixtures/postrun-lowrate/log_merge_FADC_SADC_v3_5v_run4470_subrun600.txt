@@ -1,0 +1,25 @@
+2026. 12. 03. (목) 16:54:19 KST
+
+Processing merge_FADC_SADC_v3_5v.cc(4470,602,600,601,216,51482,"/Data_ssd/RAW/004470")...
+FADC subrun = 600, SADC subrun = 601
+[START] Subrun (FADC, SADC) = (600, 601), Before trgNum = 51482, FADC trg # = 51483, SADC trg # = 51483
+[END] fadc trg #= 51539
+
+********************************************
+Below log will be used for the next subrun!
+  Trigger number range: [0 ~ 4,294,967,295]
+********************************************
+final FADC = 601
+final FADC_evt = 0
+final before_FADC_trgnum = 51539
+final SADC = 601
+final SADC_evt = 273
+final before_SADC_trgnum = 51539
+********************************************
+
+********************************************
+Merged Info. of run #4470 - subrun #600
+********************************************
+Total merged events = 57
+--------------------------------------------
+Info in <TCanvas::Print>: png file /Data_ssd/RAW/004470/PNG/merge_FADC_SADC_v3_5v_run4470_subrun600.png has been created
