@@ -1057,6 +1057,7 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
 **⑨ 곁들여 : `PostToolUse:Bash hook failed` 가 자꾸 뜨는 이유.** understand-anything 플러그인(user scope)의 PostToolUse(Bash) 훅이 `node …/post-tool-use-auto-update.mjs` 를 부르는데 이 PC 에 node 가 없다(exit 127). DAQ 와 무관. 사용자가 조치 질문을 닫아 **설정은 바꾸지 않았다**(끄려면 플러그인 비활성 또는 node 설치, 사용자 결정).
 
 **남은 것 (사용자 결정 대기).** ① 배포 시점(postrun pane 재기동 + 감시자 교체 같은 때; **배포 전이면 다음 로테이션 12-05 12:53 경에 run 4471 같은 부팅 실패 + 꼬리 손실이 날 수 있다(추정)**; 되돌리기 rcterm.params.bak-20261204a) ② 4470·4472(·4473) 런 디렉터리의 Merged/PRD 를 재생본으로 바꿀지(런 디렉터리 변경이라 승인 필요, 그 전 분석은 replay/ 산출물로, chainwatch.hold 와 함께) ③ CUPDAQ SADC 읽기 잠 상한 여부 ④ `chain_tailfinish` 재활성 시점(4470·4472 방침 먼저) ⑤ ch10↔ch20 케이블, PMT 10(·Type B PMT 21·23 등) 점검, 동굴 스택 판 간격·정렬 기록 ⑥ Gmail 앱 비밀번호(§11.243) ⑦ GitHub push (work-web 이 origin 보다 앞선 커밋 수는 §11.142 참조) ⑧ 외장하드 14 회차 PRD 이어가기(§11.244 그대로).
+상황 메일(전문가 목록 + 책임자, 원인·조치·현재 상태·남은 것) 12-04 발송 시도 : SMTP rc=5 (Gmail 연결 끊김, §11.243) → 큐 적재 `/Data_ssd/LOG/MAILQ/20261204163349-1017047-18510.mail` (to: both, mailq-send 가 로그인이 풀리면 내보냄). 배포 결과 메일은 나중에 책임자에게만.
 
 ### 2026-09-09 (저녁) — 크레이트 전원 재투입 뒤 수집 재개 : run 4340. usbreset 은 두 번이 필요했다
 
