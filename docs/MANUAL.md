@@ -205,6 +205,7 @@ awk -F= '/^daq[0-9]+=/{print $2}' /Data/LOG/rcterm.hb
 run 4471 이 'socket bind failed' 로 죽었고, 복구 경로의 pkill 이 마지막 SADC 파일을 좀비로 만들었다
 (꼬리 1,115 사건, 런 번호 하나 낭비). 감시자 로그의 `waiting for previous DAQ processes` · `exited after N s`
 줄로 확인한다. `--bindir` 이 비어 있으면(ONLDAQ_DIR 도 없으면) 기다리지 않는다.
+감시자를 막 다시 띄웠을 때(사람이 TERM 하고 곧바로 기동)도 첫 런 전에 같은 기다림을 둔다 (`startup`).
 
 **중요 : SIGTERM 은 그룹이 아니라 rcterm 단일 PID 에만 보낸다.**
 그룹에 보내면 `daq/tcb/merger` 가 쓰기 도중에 죽어 마지막 파일이 상한다.
