@@ -245,6 +245,30 @@ env -i PATH=/usr/bin:/bin HOME="$HOME" TFT="$T" TAILFINISH_PGREP="$TAILFINISH_PG
    TAILFINISH_HOLD="$T/hold" TAILFINISH_PRODDIR="$T/prod" bash -c "cd / && '$TF' --params '$P' --foreground" > "$T/out" 2>&1
 check "cd / · env -i 에서도 마감"                          'grep -q "tail_finish --run 4434" "$T/notify.calls"'
 
+echo "[10b] crontab 의 PATH (/usr/local/bin 에 root 가 있고 LD_LIBRARY_PATH 는 없다) 에서 뒤의 일꾼이 산다"
+#  2026-12-04 : 이 환경에서 일꾼이 cupdaq_env.sh 의 ${LD_LIBRARY_PATH} (set -u) 로 말없이 죽었다.
+#  launcher -> setsid 일꾼 사슬 그대로 (chainwatch 가 부르는 꼴)
+reset; mkrun 4434 6 3; mklog 4434 2
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" TFT="$T" TAILFINISH_PGREP="$TAILFINISH_PGREP" TAILFINISH_POSTRUN="$TAILFINISH_POSTRUN" TAILFINISH_RUNCHECK="$TAILFINISH_RUNCHECK" \
+   TAILFINISH_BADRUN="$TAILFINISH_BADRUN" TAILFINISH_NOTIFY="$TAILFINISH_NOTIFY" TAILFINISH_MERGE="$TAILFINISH_MERGE" \
+   TAILFINISH_PS="$T/ps.txt" TAILFINISH_STATE="$T/state" TAILFINISH_LOG="$T/tf.log" TAILFINISH_RUNLOGDIR="$T/runlogs" \
+   TAILFINISH_TMPROOT="$T/tmp" TAILFINISH_LOCKDIR="$T" TAILFINISH_RAWROOT="$T/RAW" TAILFINISH_HB="$T/rcterm.hb" \
+   TAILFINISH_HOLD="$T/hold" TAILFINISH_PRODDIR="$T/prod" bash -c "cd / && '$TF' --params '$P'" > "$T/out" 2>&1
+for i in $(seq 1 75); do grep -q "tail_finish --run 4434" "$T/notify.calls" 2>/dev/null && break; sleep 0.2; done
+check "일꾼 시작 줄이 남는다"                              'grep -q "일꾼 시작" "$T/tf.log"'
+check "★ 일꾼이 끝까지 돌아 마감했다"                        'grep -q "tail_finish --run 4434" "$T/notify.calls"'
+
+echo "[10c] 건너뛴 사유는 바뀔 때만 한 줄"
+reset; mkrun 4434 6 3; mklog 4434 2
+touch "$T/RAW/004434/FADC_004434.root.00005"            # 최근에 바뀐 파일 -> quiet 에 걸린다
+"$TF" --params "$P" > "$T/out" 2>&1; "$TF" --params "$P" > "$T/out" 2>&1
+check "사유 한 줄 (두 번 불러도)"                          '[ "$(grep -c "run 4434 건너뜀 : 최근" "$T/tf.log")" = 1 ]'
+find "$T/RAW/004434" -type f -exec touch -d "1 hour ago" {} +
+printf '%s\n' "777 bash /x/scripts/postrun.sh 4434 --from 3" > "$T/ps.txt"
+"$TF" --params "$P" > "$T/out" 2>&1
+check "사유가 바뀌면 새 줄"                                'grep -q "run 4434 건너뜀 : 이 런을 처리하는 프로세스" "$T/tf.log"'
+: > "$T/ps.txt"
+
 echo "[11] chainwatch 연동"
 CW=$DIR/scripts/chainwatch.sh
 printf '#!/bin/bash\necho "$*" >> "%s/tfkick.calls"\n[ -e /proc/self/fd/9 ] && echo fd9 >> "%s/tfkick.fd"\nexit 0\n' "$T" "$T" > "$T/bin/tfkick"; chmod +x "$T/bin/tfkick"
