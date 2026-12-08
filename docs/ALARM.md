@@ -129,6 +129,9 @@ pane 은 번호가 아니라 **제목의 열쇠말**(supervisor · postrun · da
           mail_auth_retry_min(기본 30 분)에 한 번만 다시 로그인한다. 성공하면 '인증 복구 (N 시간 M 분, 밀린 K 통)'
           mailq-send --status · chainwatch --status · rcmon 화면에 ★ '메일 인증 실패 N 시간째' 한 줄.
           mail_auth_alarm = 1 이면 그 구간에 알람 한 번 (기본 꺼짐)
+          ★ config/notify.params 를 고치면(mtime 이 마지막 시도보다 새로우면) 간격을 기다리지 않고 다음 회차가 바로 시도한다.
+            지금 당장 시도하려면 : MAILQ_AUTH_RETRY_MIN=0 scripts/mailq-send.sh  (손으로 돌려 물러날 때 stderr 에도 같은 안내)
+          서버 응답이 4xx (454 Too many login attempts 등) 면 '일시 거부' 로 따로 찍는다 -- 비밀번호 문제가 아닐 수 있다
         큐 상한 500 통 (넘치면 오래된 것부터 failed/)
         도배 방지 표식은 보냈거나 쌓은 뒤에만 남긴다
 netsync cron */5 :  dns · smtp:587 · sheets:443 · ssh khu 를 재고 /Data_ssd/LOG/netsync.state 에 net=up|down
