@@ -36,6 +36,7 @@ exit \$rc
 FAKE
 	chmod +x "$T/fake_send.py"
 	: > "$T/params"          # 존재하고 읽히기만 하면 된다
+	touch -d '1 hour ago' "$T/params"   # 마지막 시도보다 새로우면 인증 재시도 간격을 건너뛴다 (15e)
 	: > "$T/calls.txt"
 }
 teardown() { [ -n "${T:-}" ] && rm -rf "$T"; }
@@ -275,6 +276,7 @@ teardown
 echo ""; echo "[15b] mail_auth_alarm = 1 이면 인증 실패 구간에 알람 한 번 · mail_auth_retry_min 은 params 에서"
 setup 4
 printf 'mail_auth_alarm = 1   # 시험\nmail_auth_retry_min = 5\n' > "$T/params"
+touch -d '1 hour ago' "$T/params"          # 설정 변경으로 간격을 건너뛰는 규칙(15e)이 끼지 않게
 mkmail a "인증" routine "본문"
 run_sut
 chk "알람 한 번"                                "$(grep -c '^ALARM --params .* --raise mail_auth' "$T/alarm.calls" 2>/dev/null)" "1"
@@ -284,6 +286,82 @@ sed -i "s/^last=.*/last=$(( $(date +%s) - 360 ))/" "$MAILQ_AUTH_STATE"; run_sut
 chk "6 분 뒤 : 다시 시도"                       "$(ncall)" "2"
 chk "그래도 알람은 한 번뿐"                     "$(wc -l < "$T/alarm.calls")" "1"
 chk "상태 alarmed=1"                            "$(sed -n 's/^alarmed=//p' "$MAILQ_AUTH_STATE")" "1"
+teardown
+
+echo ""; echo "[15d] 알람이 백그라운드 자식을 남겨도 mailq-send 잠금을 쥐지 않는다 (실물 daq-alarm.sh 는 setsid --loop & 를 띄운다)"
+setup 4
+printf 'mail_auth_alarm = 1\n' > "$T/params"
+touch -d '1 hour ago' "$T/params"
+cat > "$T/fake_alarm.sh" <<FA
+#!/bin/bash
+echo "ALARM \$*" >> "$T/alarm.calls"
+setsid sleep 20 >/dev/null 2>&1 &
+echo \$! > "$T/alarm.child"
+exit 0
+FA
+chmod +x "$T/fake_alarm.sh"
+mkmail a "인증" routine "본문"
+run_sut
+chk "알람 불림" "$(wc -l < "$T/alarm.calls" 2>/dev/null)" "1"
+cp "$T/fake_send.py" "$T/fs4"; sed -i 's/^rc=4$/rc=0/' "$T/fake_send.py"
+rm -f "$MAILQ_AUTH_STATE"
+run_sut
+chk "알람 자식이 살아 있는 동안에도 다음 회차가 잠금을 얻어 보냈다" "$(nsent)" "1"
+chk "그때 알람 자식은 아직 살아 있었다" "$(kill -0 "$(cat "$T/alarm.child" 2>/dev/null)" 2>/dev/null && echo 산다 || echo 죽음)" "산다"
+kill "$(cat "$T/alarm.child" 2>/dev/null)" 2>/dev/null
+teardown
+
+echo ""; echo "[15e] 설정 파일을 고치면 간격을 기다리지 않는다 · 손으로 돌리면 물러나는 이유를 stderr 에 · --status 에 다음 재시도"
+setup 4
+mkmail a "인증" routine "본문"
+touch -d '1 hour ago' "$T/params"
+run_sut
+chk "첫 시도" "$(ncall)" "1"
+run_sut
+chk "간격 안 : 다시 안 한다" "$(ncall)" "1"
+out=$(MAILQ_DIR="$Q" MAILQ_LOG="$T/mailq.log" bash "$SUT" --status 2>&1)
+nx=$(date -d @$(( $(sed -n 's/^last=//p' "$MAILQ_AUTH_STATE") + 1800 )) '+%m-%d %H:%M')
+if printf '%s' "$out" | grep -F '★ 메일 인증 실패' | grep -qF "· 다음 자동 재시도 $nx"; then ok "--status ★ 줄에 다음 재시도 $nx"; else bad "--status 다음 재시도" "$out"; fi
+if printf '%s' "$out" | grep -q 'MAILQ_AUTH_RETRY_MIN=0 scripts/mailq-send.sh'; then ok "--status 에 지금 시도하는 법"; else bad "지금 시도 안내 없음"; fi
+#  tty 에서 손으로 : stderr 에 한 줄 (script 로 가짜 tty)
+tt=$(MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.mailq.lock" \
+     MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" script -qec "bash $SUT" /dev/null 2>&1)
+if printf '%s' "$tt" | grep -q '인증 실패 대기 중 — 다음 시도 [0-9][0-9]:[0-9][0-9]. 지금 시도하려면 MAILQ_AUTH_RETRY_MIN=0'; then ok "tty : 대기 이유 한 줄"; else bad "tty 안내 없음" "$tt"; fi
+chk "그래도 보내지는 않았다" "$(ncall)" "1"
+#  cron(tty 아님) 은 조용
+run_sut
+chk "tty 아니면 출력 없음" "$(wc -c < "$T/out.txt")" "0"
+#  비밀번호를 고쳤다 (params mtime 이 마지막 시도보다 새롭다)
+sleep 1; touch "$T/params"; sed -i 's/^rc=4$/rc=0/' "$T/fake_send.py"
+run_sut
+chk "설정을 고치면 바로 다시 시도해 보냈다" "$(nsent)" "1"
+chk "상태 파일 지워짐" "$([ -e "$MAILQ_AUTH_STATE" ] && echo 있음 || echo 없음)" "없음"
+if grep -q '설정 파일이 마지막 시도 뒤에 바뀌었다' "$T/mailq.log"; then ok "로그 : 설정 변경으로 바로 시도"; else bad "설정 변경 로그 없음"; fi
+teardown
+
+echo ""; echo "[15f] 4xx(454) 는 일시 거부로 가른다 · 깨진 시각은 새로 쓴다"
+setup 0
+cat > "$T/fake_send.py" <<FAKE
+#!/bin/bash
+echo "CALL 454" >> "$T/calls.txt"
+echo "SMTP 인증 실패 (로그인 거부, rc 4) : 서버 응답 '454 4.7.0 Too many login attempts, please try again later'." >&2
+exit 4
+FAKE
+chmod +x "$T/fake_send.py"
+mkmail a "인증" routine "본문"
+run_sut
+if grep -F '★ 인증 실패 시작' "$T/mailq.log" | grep -F '454 4.7.0' | grep -qF '일시 거부'; then ok "로그 : 454 는 일시 거부"; else bad "454 로그" "$(tail -2 "$T/mailq.log")"; fi
+if grep -q '454.*smtp_pass' "$T/mailq.log"; then bad "454 인데 smtp_pass 확인 문구"; else ok "454 에는 smtp_pass 확인 문구가 없다"; fi
+out=$(MAILQ_DIR="$Q" MAILQ_LOG="$T/mailq.log" bash "$SUT" --status 2>&1)
+if printf '%s' "$out" | grep -q '★ 메일 로그인 일시 거부 0 시간 0 분째 — 서버가 잠시 받지 않는다'; then ok "--status : 일시 거부"; else bad "--status 454" "$out"; fi
+#  깨진 시각 : first 가 1970, last 가 미래
+printf 'first=5\nlast=%s\ncount=9\nalarmed=0\nreply=535 x\n' "$(( $(date +%s) + 86400 ))" > "$MAILQ_AUTH_STATE"
+out=$(MAILQ_DIR="$Q" MAILQ_LOG="$T/mailq.log" bash "$SUT" --status 2>&1)
+if printf '%s' "$out" | grep -q '시작 시각 기록이 깨졌다'; then ok "--status : 깨진 시각을 수십 년으로 찍지 않는다"; else bad "깨진 시각 status" "$out"; fi
+run_sut
+chk "미래 last 에 막히지 않고 시도했다" "$(ncall)" "2"
+chk "새로 썼다 count=1" "$(sed -n 's/^count=//p' "$MAILQ_AUTH_STATE")" "1"
+f=$(sed -n 's/^first=//p' "$MAILQ_AUTH_STATE"); chk "first 가 지금 근처" "$(( $(date +%s) - f < 60 ))" "1"
 teardown
 
 echo ""; echo "[15c] cron 환경 (env -i, cd /) 에서 --status · --dry-run"

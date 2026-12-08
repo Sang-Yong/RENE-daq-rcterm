@@ -82,7 +82,7 @@ done
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; }
 # shellcheck source=/dev/null
-. "$REPO/scripts/mailauth-lib.sh" 2>/dev/null || { MAILAUTH_STATE="${MAILQ_AUTH_STATE:-/Data_ssd/LOG/mailq-send.authfail}"; mailauth_status_line() { return 1; }; mailauth_get() { :; }; }
+. "$REPO/scripts/mailauth-lib.sh" 2>/dev/null || { MAILAUTH_STATE="${MAILQ_AUTH_STATE:-/Data_ssd/LOG/mailq-send.authfail}"; mailauth_status_line() { return 1; }; mailauth_get() { :; }; mailauth_sane() { case "$1" in ""|*[!0-9]*) return 1 ;; esac; }; }
 pget() {                  # $1=key $2=기본값  -- notify.params 에서 ('#' 뒤는 주석, 셸·send_mail.py 와 같은 해석)
 	local v
 	v=$(sed -e 's/#.*//' "$PARAMS" 2>/dev/null | awk -F= -v k="$1" '{ key=$1; gsub(/[ \t]/, "", key) } key==k { sub(/^[^=]*=[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }')
@@ -121,9 +121,12 @@ status_one() {
 	echo ""
 }
 if [ "$STATUS" -eq 1 ]; then
-	if mailauth_status_line "인증    : "; then
+	last=$(mailauth_get last); mailauth_sane "$last" || last=$(date +%s)
+	AUTH_RETRY_MIN="${MAILQ_AUTH_RETRY_MIN:-$(pget mail_auth_retry_min 30)}"; case "$AUTH_RETRY_MIN" in ''|*[!0-9]*) AUTH_RETRY_MIN=30 ;; esac
+	if mailauth_status_line "인증    : " " · 다음 자동 재시도 $(date -d @$(( last + AUTH_RETRY_MIN * 60 )) '+%m-%d %H:%M')"; then
 		echo "          서버 응답 : $(mailauth_get reply)"
 		echo "          실패 $(mailauth_get count) 회 · 마지막 시도 $(date -d @"$(mailauth_get last)" '+%m-%d %H:%M' 2>/dev/null) · 메일은 큐에 그대로 (세지 않는다)"
+		echo "          지금 시도하려면 : MAILQ_AUTH_RETRY_MIN=0 scripts/mailq-send.sh   (config/notify.params 를 고치면 다음 회차가 바로 시도한다)"
 		echo ""
 	fi
 	for q in $QUEUES; do status_one "$q"; done
@@ -144,7 +147,7 @@ mkdir -p "$(dirname "$LOG")" "$(dirname "$LOCK")" 2>/dev/null
 
 #  ★ cron 이 5분마다 부르는데 한 회차가 5분을 넘길 수 있다 (망이 느릴 때).
 #    겹쳐 돌면 같은 메일을 두 번 보낸다. 잠금으로 막는다.
-exec 9>"$LOCK" 2>/dev/null || exit 0
+{ exec 9>"$LOCK"; } 2>/dev/null || exit 0     # ★ { } 로 감싼다 : 맨 exec 의 2>/dev/null 은 스크립트 전체의 stderr 를 지운다
 flock -n 9 2>/dev/null || exit 0
 
 #  ★ 인증 실패가 이어지는 중이면 mail_auth_retry_min 분에 한 번만 다시 로그인한다.
@@ -152,9 +155,20 @@ flock -n 9 2>/dev/null || exit 0
 AUTH_RETRY_MIN="${MAILQ_AUTH_RETRY_MIN:-$(pget mail_auth_retry_min 30)}"
 case "$AUTH_RETRY_MIN" in ''|*[!0-9]*) AUTH_RETRY_MIN=30 ;; esac
 AUTH_ALARM="${MAILQ_AUTH_ALARM:-$(pget mail_auth_alarm 0)}"
+#    ★ 설정 파일(smtp_pass)이 마지막 시도 뒤에 바뀌었으면 기다리지 않는다 -- 비밀번호를 고친 직후다.
+#    손으로 돌렸을 때(stderr 가 tty)만 물러나는 이유를 한 줄 알린다. cron 에서는 조용하다.
 if [ "$DRYRUN" -eq 0 ] && [ -f "$MAILAUTH_STATE" ]; then
-	last=$(mailauth_get last); case "$last" in ''|*[!0-9]*) last=0 ;; esac
-	[ $(( $(date +%s) - last )) -lt $(( AUTH_RETRY_MIN * 60 )) ] && exit 0
+	last=$(mailauth_get last); nowg=$(date +%s)
+	mailauth_sane "$last" || last=0           # 깨진 값(미래·2026 이전)이면 막지 않는다
+	pm=$(stat -c %Y "$PARAMS" 2>/dev/null || echo 0)
+	if [ "$pm" -gt "$last" ]; then
+		log "설정 파일이 마지막 시도 뒤에 바뀌었다 -- 인증 재시도 간격을 기다리지 않고 바로 시도한다"
+	elif [ $(( nowg - last )) -lt $(( AUTH_RETRY_MIN * 60 )) ]; then
+		if [ -t 2 ]; then
+			echo "mailq-send : 인증 실패 대기 중 — 다음 시도 $(date -d @$(( last + AUTH_RETRY_MIN * 60 )) '+%H:%M'). 지금 시도하려면 MAILQ_AUTH_RETRY_MIN=0 $0" >&2
+		fi
+		exit 0
+	fi
 fi
 
 auth_set() {             # 상태 파일을 통째로 다시 쓴다 (임시 파일 + mv)
@@ -163,26 +177,32 @@ auth_set() {             # 상태 파일을 통째로 다시 쓴다 (임시 파�
 		&& mv -f "$tmp" "$MAILAUTH_STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
 }
 auth_fail() {            # $1 = send_mail.py 의 출력 파일
-	local now first count alarmed reply h m
+	local now first count alarmed reply h m kind
 	now=$(date +%s)
 	#  서버 응답 한 줄 ('535 5.7.8 ...'). 없으면 send_mail 의 첫 줄
 	reply=$(grep -o "서버 응답 '[^']*'" "$1" 2>/dev/null | head -1 | sed "s/^서버 응답 '//; s/'\$//")
 	[ -n "$reply" ] || reply=$(grep -m1 . "$1" 2>/dev/null)
 	reply=$(printf '%s' "$reply" | tr -d '\r\n' | cut -c1-200)
-	if [ -f "$MAILAUTH_STATE" ]; then
+	#  4xx (454 Too many login attempts 등) 는 일시 거부다 -- 'smtp_pass 확인' 은 5xx 일 때만
+	case "$reply" in 4[0-9][0-9]*) kind="메일 로그인 일시 거부 (서버가 잠시 받지 않는다, 비밀번호 문제가 아닐 수 있다)" ;;
+	                 *) kind="메일 로그인 거부 -- config/notify.params 의 smtp_pass(앱 비밀번호) 확인" ;; esac
+	if [ -f "$MAILAUTH_STATE" ] && mailauth_sane "$(mailauth_get first)" && mailauth_sane "$(mailauth_get last)"; then
 		first=$(mailauth_get first); count=$(mailauth_get count); alarmed=$(mailauth_get alarmed)
 		case "$first" in ''|*[!0-9]*) first=$now ;; esac
 		case "$count" in ''|*[!0-9]*) count=0 ;; esac
 		count=$((count+1))
 		h=$(( (now - first) / 3600 )); m=$(( (now - first) % 3600 / 60 ))
-		log "인증 실패 계속 (${count}회째, ${h} 시간 ${m} 분째) : $reply -- 다음 시도는 ${AUTH_RETRY_MIN} 분 뒤"
+		log "인증 실패 계속 (${count}회째, ${h} 시간 ${m} 분째) : $reply -- $kind. 다음 시도는 ${AUTH_RETRY_MIN} 분 뒤"
 	else
+		[ -f "$MAILAUTH_STATE" ] && log "상태 파일의 시각이 깨져 있어 새로 쓴다 ($MAILAUTH_STATE)"
 		first=$now; count=1; alarmed=0
-		log "★ 인증 실패 시작 (rc=$AUTHRC, 횟수에 세지 않음) : $reply -- 메일은 큐에 둔다. config/notify.params 의 smtp_pass(앱 비밀번호) 확인. 다음 시도는 ${AUTH_RETRY_MIN} 분 뒤"
+		log "★ 인증 실패 시작 (rc=$AUTHRC, 횟수에 세지 않음) : $reply -- $kind. 메일은 큐에 둔다. 다음 시도는 ${AUTH_RETRY_MIN} 분 뒤"
 	fi
 	#  메일이 아닌 길로 한 번 알린다 (기본 꺼짐). 실패해도 이 스크립트는 계속한다
 	if [ "$AUTH_ALARM" = 1 ] && [ "$alarmed" != 1 ]; then
-		if "$ALARM" --params "$PARAMS" --raise "mail_auth : 메일 로그인 거부 ($reply) -- smtp_pass(앱 비밀번호) 확인" >/dev/null 2>&1; then
+		#  ★ 9>&- : 실물 daq-alarm.sh 는 setsid --loop & 로 사람이 끌 때까지 사는 루프를 띄운다.
+		#    잠금 fd 9 를 물려주면 그 루프가 mailq-send 잠금을 쥐어 두 큐가 조용히 멈춘다 (§11.228 의 고아 rsync 와 같다)
+		if "$ALARM" --params "$PARAMS" --raise "mail_auth : $kind ($reply)" </dev/null >/dev/null 2>&1 9>&-; then
 			log "알람을 켰다 (mail_auth_alarm=1, 이 인증 실패 구간에 한 번)"
 		else
 			log "WARN 알람을 켜지 못했다 ($ALARM)"
@@ -249,10 +269,10 @@ process_queue() {
 		[ -n "$subj" ] || subj="스토리지 백업 알림"
 
 		if [ "$DRYRUN" -eq 1 ]; then
-			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" --dry-run
+			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" --dry-run 9>&-
 			rc=$?
 		else
-			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" >"$snd.out" 2>&1
+			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" </dev/null >"$snd.out" 2>&1 9>&-
 			rc=$?
 			cat "$snd.out" >> "$LOG" 2>/dev/null
 		fi
