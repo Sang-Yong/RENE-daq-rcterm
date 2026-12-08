@@ -6394,6 +6394,12 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 
 **세션을 새로 열면 §0.0 다음에 이 절만 읽으면 된다.**
 
+**★ 2026-12-08 12:5x 세션 종료 시점** (사용자가 터미널을 닫았다. 같은 대화는 저장소 디렉터리에서 `claude --continue` 또는 `claude --resume 6351e126-d44e-468b-8830-aa9b91891b5d` 로 이어진다. 상세는 §11.246)
+- 수집 : run 4478 (12-08 00:01:50~, `_all30_thr100_m4` = MTHRSM 4 · SADC THR 100x30, ~14.5 Hz, DRAM 8/8, 다음 교체 12-09 00:01 경). run 4477 은 12-07 00:01:14 ~ 12-08 00:01:03, onlbit 1, nfadc 1,217,868, 14.1 Hz, 로테이션 exit 0. 12-08 12:5x run 4478 sub 700~759 : n<4 0 Hz · n4~5 12.89 · n6 0.58 · n≥7 1.07 Hz (n = 켜진 SADC 채널 수) → 12-05 같은 트리거 고장 징후 없음.
+- 사용자 답을 기다리는 것 : ① fault-watch.sh 정기 실행·알람 여부 ② run 4474 재병합 (sub 998~1133, 94,209 사건) ③ MTHRSM 4 분석에 쓸 수직 스택 판과 '판 켜짐' 정의 ④ PMT 10·23·21 (ch15·22·25) 케이블·경로 현장 확인 — 동굴에서만 ~210 ns 늦다 ⑤ GitHub push (`git -C ~/DAQ/work-web push origin main`) ⑥ Gmail 앱 비밀번호 (메일은 /Data_ssd/LOG/MAILQ 에 쌓이는 중).
+- ★ 저장소 서버 외장하드 독 : 12-06 21:21 부터 약 35 초마다 USB 끊김·재연결을 되풀이한다 (dmesg 'Device offlined - not ready after error recovery', 12-08 12:52:34 에도 계속). 두 하드 미마운트, 백업은 12-06 22:14·22:15 code=1 로 멎은 채 (원본 무손실). 현장에서 독 전원·케이블 확인 → 하드별 smartctl → e2fsck -f 뒤 재마운트 (root, 사람).
+- 세션 임시 파일 사본 : `/Data_ssd/LOG/harness/scratch-20261208/` (rise · swap 매크로와 출력, 기록 페이지 편집 원본 rene-page.html). understand-anything 플러그인은 꺼 두었다 — 새 세션에서는 Bash 훅 오류가 뜨지 않아야 한다.
+
 **돌고 있는 것 (건드리지 말 것)**
 
 ```
