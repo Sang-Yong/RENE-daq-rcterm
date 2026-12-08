@@ -21,7 +21,9 @@ cp "$FIX/004478.config" "$T/cfg/004478.config"
 cp "$FIX/004476.config" "$T/cfg/004476.config"
 cp "$FIX/004476.config" "$T/cfg/009006.config"
 cp "$FIX/TCB_004478.log.part" "$T/tcb/TCB_009004.log"
-for r in 004478 004476 004475 009006 009004 009007; do mkdir -p "$T/raw/$r"; done
+cp "$FIX/004476.config" "$T/cfg/009009.config"
+sed 's/^\(  MTHRSM  \)4/\118/' "$FIX/004478.config" > "$T/cfg/009007.config"
+for r in 004478 004476 004475 009006 009004 009007 009009; do mkdir -p "$T/raw/$r"; done
 for k in $(seq 0 95); do : > "$T/raw/004476/SADC_004476.root.$(printf %05d $k)"; done
 
 cat > "$T/bin/fake-extract.sh" <<'EOF'
@@ -36,6 +38,7 @@ for ((k=a; k<=b; k++)); do
       4478|4476|4475) src "$run" "$k" "$k" ;;
       9006) if [ $k -lt 30 ]; then src 4476 $k $k; elif [ $k -lt 70 ]; then src 4475 $k $k; else src 4476 $((k-60)) $k; fi ;;
       9004|9007) src 4478 "$k" "$k" ;;
+      9009) if [ $k -lt 10 ] || [ $k -ge 20 ]; then src 4475 $k $k; else src 4476 95 $k; fi ;;   # 4476 sub 95 = 실물의 빈 서브런 줄
    esac
 done
 EOF
@@ -186,11 +189,68 @@ chk "잠금 중이면 건너뜀" '[ ! -s "$FW_ARGS" ]'
 exec 8>&-
 
 # [13] --install-cron (가짜 crontab)
-export FW_CRON=$T/cron; printf '7 * * * * something\n' > "$FW_CRON"
-PATH="$T/bin:$PATH" HOME="$T" "$FW" --install-cron > /dev/null
+export FW_CRON=$T/cron; printf '7 * * * * something\n# old note scripts/faultwatch.sh\n' > "$FW_CRON"
+PATH="$T/bin:$PATH" HOME="$T" FAULTWATCH_OPS_DIR=/somewhere/else "$FW" --install-cron > /dev/null 2> "$T/c0.err"
+chk "운영 디렉터리 아니면 거부" 'grep -q "거부" "$T/c0.err" && ! grep -q "^\*/10" "$FW_CRON"'
+PATH="$T/bin:$PATH" HOME="$T" FAULTWATCH_OPS_DIR="$REPO" "$FW" --install-cron > /dev/null
+chk "주석 줄은 중복으로 안 봄 (운영 경로면 등록)" 'grep -q "^\*/10 .*scripts/faultwatch.sh" "$FW_CRON"'
+: > "$FW_CRON"; printf '7 * * * * something\n' > "$FW_CRON"
+PATH="$T/bin:$PATH" HOME="$T" FAULTWATCH_OPS_DIR=/somewhere/else "$FW" --install-cron --force-dir > /dev/null
 chk "cron 한 줄 추가 · 기존 유지" 'grep -q "^\*/10 .*scripts/faultwatch.sh" "$FW_CRON" && grep -q something "$FW_CRON"'
-PATH="$T/bin:$PATH" HOME="$T" "$FW" --install-cron > "$T/c2.out"
+PATH="$T/bin:$PATH" HOME="$T" "$FW" --install-cron --force-dir > "$T/c2.out"
 chk "두 번째는 이미 등록" 'grep -q "이미" "$T/c2.out" && [ "$(grep -c "^\*/10 " "$FW_CRON")" = 1 ]'
+
+# [16] B1 : 상태를 지우고 다시 돌려도 / 런이 왕복해도 같은 서브런이 두 번 쌓이지 않는다
+newdir 16; hb 4478 52 running; "$FW"; G1=$(grep -v '^#' "$FAULTWATCH_DIR/groups.tsv" | cut -f1-17,18 | md5sum)
+rm -f "$FAULTWATCH_DIR/state"; "$FW"
+chk "state 삭제 뒤 서브런 줄 50 (중복 없음)" '[ "$(awk -F"\t" "\$1==4478" "$FAULTWATCH_DIR/subruns.tsv" | wc -l)" = 50 ]'
+chk "state 삭제 뒤 묶음 값·수준 불변" '[ "$G1" = "$(grep -v "^#" "$FAULTWATCH_DIR/groups.tsv" | cut -f1-17,18 | md5sum)" ]'
+for i in 1 2 3; do hb 4476 52 running; "$FW"; hb 4478 52 running; "$FW"; done
+chk "런 왕복 3 회 뒤 알림 0" '[ ! -s "$FW_NOTES" ]'
+chk "런 왕복 뒤 4478 줄 50" '[ "$(awk -F"\t" "\$1==4478" "$FAULTWATCH_DIR/subruns.tsv" | wc -l)" = 50 ]'
+chk "런 왕복 뒤 묶음 불변" '[ "$G1" = "$(awk -F"\t" "!/^#/ && \$1==4478" "$FAULTWATCH_DIR/groups.tsv" | cut -f1-17,18 | md5sum)" ]'
+printf '4478\t5\t1000\t300\t360\t0\t900\t900\t60\t0\t0\t0\t900\t40\t60\t4\n' >> "$FAULTWATCH_DIR/subruns.tsv"
+sed -i 's/^last_group=.*/last_group=-1/' "$FAULTWATCH_DIR/state"; hb 4478 53 running; "$FW"
+N0=$(awk -F"\t" '$1==4478 && $2==0' "$FAULTWATCH_DIR/groups.tsv" | head -1 | cut -f7)
+chk "group_rows 는 (run,sub) 마지막 줄만 (nev = 이전 - 1024 + 1000)" '[ "$(awk -F"\t" "\$1==4478 && \$2==0" "$FAULTWATCH_DIR/groups.tsv" | tail -1 | cut -f7)" = $(( N0 - 24 )) ]'
+
+# [17] 추출기가 죽으면 : --status 경고 · 6 회차 뒤 faultwatch_stuck 한 번 · 풀리면 지움
+newdir 17; hb 4478 12 running; "$FW"
+EX=$FAULTWATCH_EXTRACT; export FAULTWATCH_EXTRACT=/bin/true
+hb 4478 52 running
+for i in 1 2 3 4 5; do "$FW"; done
+chk "5 회차는 아직 stuck 없음" '[ "$(nnotes faultwatch_stuck)" = 0 ]'
+"$FW"
+chk "6 회차 stuck 1 통" '[ "$(nnotes faultwatch_stuck)" = 1 ]'
+"$FW"; "$FW"
+chk "stuck 은 한 번만" '[ "$(nnotes faultwatch_stuck)" = 1 ]'
+"$FW" --status > "$T/st17.out"
+chk "--status 뒤처짐 경고" 'grep -q "뒤처졌다" "$T/st17.out" && grep -q "faultwatch_stuck 를 보냈다" "$T/st17.out"'
+export FAULTWATCH_EXTRACT=$EX; "$FW"
+chk "진전 회복 뒤 표식 지움" '[ "$(stv stuck_sent)" = 0 ] && [ "$(stv noprog)" = 0 ] && grep -q "진전 회복" "$FAULTWATCH_DIR/faultwatch.log"'
+
+# [18] 값 없는 옵션은 멈춘다 (무한 루프 아님)
+timeout 5 "$FW" --run > /dev/null 2>&1; rc=$?
+chk "--run 값 없음 즉시 종료" '[ $rc -eq 0 ]'
+timeout 5 "$FW" --status --groups > /dev/null 2>&1; rc=$?
+chk "--groups 값 없음 즉시 종료" '[ $rc -eq 0 ]'
+
+# [19] 뮤온 최소 수 경계 : low·early 표에 m6 를 빼서 late 만 판정. min_muons 10000 -> NA, 200 -> ALARM
+printf 'faultwatch_low_hz = 4:0.02:0.1\nfaultwatch_early_hz = 4:2.5:5\nfaultwatch_min_muons = 10000\n' > "$T/mm.params"
+FAULTWATCH_PARAMS=$T/mm.params "$FW" --run 4475 --from 0 --to 19 > "$T/mm1.out" 2>&1
+chk "뮤온 < min : late 판정 안 함 (NA)" '[ "$(grep -c " NA " "$T/mm1.out")" = 2 ] && ! grep -q ALARM "$T/mm1.out"'
+sed -i 's/10000/200/' "$T/mm.params"
+FAULTWATCH_PARAMS=$T/mm.params "$FW" --run 4475 --from 0 --to 19 > "$T/mm2.out" 2>&1
+chk "뮤온 >= min : late 만으로 ALARM" '[ "$(grep -c " ALARM " "$T/mm2.out")" = 2 ] && grep -q "late 2" "$T/mm2.out" && ! grep -q "low " "$T/mm2.out"'
+
+# [20] NA 묶음은 연속 셈을 되돌리지 않는다 : ALARM, NA(빈 서브런), ALARM -> 알림
+newdir 20; hb 9009 32 running; "$FW"
+chk "가운데 묶음 NA" '[ "$(awk -F"\t" "\$2==1" "$FAULTWATCH_DIR/groups.tsv" | cut -f18)" = NA ]'
+chk "ALARM·NA·ALARM 이면 알림 1 통" '[ "$(nnotes trigger_fault)" = 1 ]'
+
+# [21] MTHRSM 이 표에 없으면 --status 가 알린다
+newdir 21; hb 9007 22 running; "$FW"; "$FW" --status > "$T/st21.out"
+chk "MTHRSM 18 : low·early 판정 안 함 표시" 'grep -q "low·early 판정 안 함 (MTHRSM=18" "$T/st21.out"'
 
 # [14] daq-notify : trigger_fault 는 알람+전문가 메일, resolved 는 메일 (dry-run, 운영 로그 무접촉)
 export NOTIFY_LOG=$T/notify.log NOTIFY_ALARM_STATE=$T/alarm.state NOTIFY_MAILQ=$T/mailq
@@ -203,6 +263,8 @@ chk "resolved 메일만" '! grep -q "알람 :" "$T/dn2.out" && grep -q "메일 -
 printf 'mail_expert_events = restart fatal trigger_fault trigger_fault_resolved\n' > "$T/p.params"
 "$REPO/scripts/daq-notify.sh" --params "$T/p.params" trigger_fault --run 1 --dry-run > "$T/dn3.out" 2>&1
 chk "params 목록에 있으면 both" 'grep -q "메일 -> both : trigger_fault" "$T/dn3.out"'
+"$REPO/scripts/daq-notify.sh" --params "$T/p.params" faultwatch_stuck --run 1 --dry-run > "$T/dn4.out" 2>&1
+chk "faultwatch_stuck 는 책임자만 · 알람 없음" 'grep -q "메일 -> routine : faultwatch_stuck" "$T/dn4.out" && ! grep -q "알람 :" "$T/dn4.out"'
 
 # [15] 운영 자리 불변
 chk "운영 /Data_ssd/LOG/faultwatch · daq-notify.log 불변" '[ "$OPS_BEFORE" = "$(ops_sig)" ]'

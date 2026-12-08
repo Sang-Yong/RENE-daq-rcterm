@@ -56,7 +56,7 @@ NOW_OVERRIDE=${FAULTWATCH_NOW:-}
 
 FWDIR=/Data_ssd/LOG/faultwatch
 GROUP=10; LAG=2; SKIP=1; WARMUP=300; MAXPER=300; MINLIVE=300; MINMU=200; CONSEC=2; REALERT_H=6
-STALL_MAX=6; HB_FRESH=300
+STALL_MAX=6; HB_FRESH=300; NOPROG_MAX=6
 LOW_TAB="4:0.02:0.1 6:0.1:0.4"
 EARLY_TAB="4:2.5:5 6:0.05:0.2"
 LATE_WARN=0.02; LATE_ALARM=0.04
@@ -92,6 +92,7 @@ load_params() {
          faultwatch_early_ns)       EARLY_NS=$v ;;
          faultwatch_late_ns)        LATE_NS=$v ;;
          faultwatch_skip_channels)  SKIPCH=$v ;;
+         faultwatch_noprog_max)     NOPROG_MAX=$v ;;
          faultwatch_config_dirs)    CONFIG_DIRS=$v ;;
          faultwatch_raw_roots)      RAW_ROOTS=$v ;;
          *) : ;;
@@ -109,31 +110,44 @@ M_RUN=""; M_RAW=""; M_START=""; M_FROM=""; M_TO=""; M_MTHRSM=""
 if [ $# -ge 3 ] && printf '%s' "$1" | grep -qE '^[0-9]+$'; then      # 옛 fault-watch.sh 꼴
    MODE=manual; M_RUN=$1; M_RAW=$2; M_START=$3; [ -n "${4:-}" ] && GROUP=$4; shift $#
 fi
+need() {   # 값이 필요한 옵션 : 값이 없거나 다음 옵션이면 멈춘다 (shift 2 실패로 도는 일을 막는다)
+   if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#--}" != "$2" ]; then echo "옵션 $1 에 값이 필요하다" >&2; exit 0; fi
+}
+INSTALL=0; FORCE_DIR=0
+OPS_DIR=${FAULTWATCH_OPS_DIR:-/home/frontend/DAQ/RENE-daq-rcterm}
 while [ $# -gt 0 ]; do
    case "$1" in
       --status)    MODE=status; shift ;;
-      --groups)    NGROUPS=${2:-12}; shift 2 ;;
+      --groups)    need "$@"; NGROUPS=$2; shift 2 ;;
       --dry-run)   DRY=1; shift ;;
       --no-notify) NONOTIFY=1; shift ;;
-      --run)       MODE=manual; M_RUN=${2:-}; shift 2 ;;
-      --rawdir)    M_RAW=${2:-}; shift 2 ;;
-      --start)     M_START=${2:-}; shift 2 ;;
-      --from)      M_FROM=${2:-}; shift 2 ;;
-      --to)        M_TO=${2:-}; shift 2 ;;
-      --group)     GROUP=${2:-10}; shift 2 ;;
-      --mthrsm)    M_MTHRSM=${2:-}; shift 2 ;;
-      --install-cron)
-         cur=$(crontab -l 2>/dev/null)
-         printf '%s\n' "$cur" | grep -q 'scripts/faultwatch\.sh' && { echo "이미 등록돼 있다"; exit 0; }
-         printf '%s\n' "$cur" > "$HOME/crontab.bak-$(date +%Y%m%d%H%M%S)" 2>/dev/null
-         { [ -n "$cur" ] && printf '%s\n' "$cur"
-           printf '# 트리거 다중도 고장 재발 감시 (11.246). 상태 : scripts/faultwatch.sh --status\n'
-           printf '*/10 * * * * %s/scripts/faultwatch.sh >/dev/null 2>&1\n' "$DIR"; } | crontab - && echo "등록했다 (*/10)"
-         exit 0 ;;
+      --run)       need "$@"; MODE=manual; M_RUN=$2; shift 2 ;;
+      --rawdir)    need "$@"; M_RAW=$2; shift 2 ;;
+      --start)     need "$@"; M_START=$2; shift 2 ;;
+      --from)      need "$@"; M_FROM=$2; shift 2 ;;
+      --to)        need "$@"; M_TO=$2; shift 2 ;;
+      --group)     need "$@"; GROUP=$2; shift 2 ;;
+      --mthrsm)    need "$@"; M_MTHRSM=$2; shift 2 ;;
+      --install-cron) INSTALL=1; shift ;;
+      --force-dir) FORCE_DIR=1; shift ;;
       -h|--help)   sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *)           echo "모르는 옵션 : $1" >&2; exit 0 ;;
    esac
 done
+if [ "$INSTALL" -eq 1 ]; then
+   #  ★ cron 은 운영 디렉터리의 판을 불러야 한다. 작업 클론(work-web 등)에서 돌리면 그 경로가 들어간다
+   if [ "$DIR" != "$OPS_DIR" ] && [ "$FORCE_DIR" -ne 1 ]; then
+      echo "거부 : 이 판은 $DIR 이다. cron 은 운영 디렉터리($OPS_DIR)에서 등록한다 (다른 곳에 일부러 걸려면 --force-dir)" >&2
+      exit 0
+   fi
+   cur=$(crontab -l 2>/dev/null)
+   printf '%s\n' "$cur" | grep -v '^[[:space:]]*#' | grep -q 'scripts/faultwatch\.sh' && { echo "이미 등록돼 있다"; exit 0; }
+   printf '%s\n' "$cur" > "$HOME/crontab.bak-$(date +%Y%m%d%H%M%S)" 2>/dev/null
+   { [ -n "$cur" ] && printf '%s\n' "$cur"
+     printf '# 트리거 다중도 고장 재발 감시 (11.246). 상태 : scripts/faultwatch.sh --status\n'
+     printf '*/10 * * * * %s/scripts/faultwatch.sh >/dev/null 2>&1\n' "$DIR"; } | crontab - && echo "등록했다 (*/10, $DIR)"
+   exit 0
+fi
 
 now() { if [ -n "$NOW_OVERRIDE" ]; then echo "$NOW_OVERRIDE"; else date +%s; fi; }
 WORK=$FWDIR
@@ -205,14 +219,14 @@ root_env() {
 }
 extract() {     # run first last rawdir pids mthrsm   -> SUB/MISSING/ZOMBIE 줄
    if [ -n "$EXTRACT" ]; then
-      $EXTRACT "$@" 2>/dev/null; return 0
+      mkdir -p "$WORK/build" 2>/dev/null; $EXTRACT "$@" 2> "$WORK/build/extract.log"; return 0
    fi
    local b=$WORK/build
    mkdir -p "$b" 2>/dev/null || return 0
    cmp -s "$MACRO" "$b/FwExtract.C" || cp -f "$MACRO" "$b/FwExtract.C" 2>/dev/null
    ( root_env; cd "$b" || exit 0
      nice -n 15 ionice -c2 -n7 root -l -b -q \
-        "FwExtract.C+($1,$2,$3,\"$4\",\"$5\",$6,$EARLY_NS,$LATE_NS,\"$SKIPCH\")" 2>/dev/null ) \
+        "FwExtract.C+($1,$2,$3,\"$4\",\"$5\",$6,$EARLY_NS,$LATE_NS,\"$SKIPCH\")" 2> "$b/extract.log" ) \
      | grep -E '^(SUB|MISSING|ZOMBIE|NOTREE|BADPID)'
    return 0
 }
@@ -236,17 +250,20 @@ group_rows() {  # $1=subruns 파일 $2=run $3=g0 $4=g1 $5=start epoch  -> groups
       return ""
    }
    function lev(x, w, al) { if (w == "" || al == "") return 0; if (x >= al + 0) return 3; if (x >= w + 0) return 2; return 1 }
-   $1 == R && $2 + 0 >= SK + 0 {
-      g = int($2 / N); if (g < G0 || g > G1) next
-      if (!(g in seen)) { seen[g] = 1; s0[g] = $2; t0[g] = 1e18; t1[g] = -1 }
-      s1[g] = $2; m[g] = $16
-      if ($3 + 0 <= 0) next
-      if ($4 + 0 < t0[g]) t0[g] = $4 + 0
-      if ($5 + 0 > t1[g]) t1[g] = $5 + 0
-      nev[g] += $3; lo[g] += $6; ea[g] += $8; mu[g] += $9; la[g] += $10
-      h1[g] += $11; h2[g] += $12; h3[g] += $13; h4[g] += $14; h5[g] += $15
-   }
+   $1 == R && $2 + 0 >= SK + 0 && int($2 / N) >= G0 && int($2 / N) <= G1 { row[$2 + 0] = $0 }
    END {
+      for (k in row) {
+         split(row[k], f, "\t"); g = int(k / N)
+         if (!(g in seen)) { seen[g] = 1; s0[g] = k; s1[g] = k; t0[g] = 1e18; t1[g] = -1 }
+         if (k < s0[g]) s0[g] = k
+         if (k > s1[g]) s1[g] = k
+         m[g] = f[16]
+         if (f[3] + 0 <= 0) continue
+         if (f[4] + 0 < t0[g]) t0[g] = f[4] + 0
+         if (f[5] + 0 > t1[g]) t1[g] = f[5] + 0
+         nev[g] += f[3]; lo[g] += f[6]; ea[g] += f[8]; mu[g] += f[9]; la[g] += f[10]
+         h1[g] += f[11]; h2[g] += f[12]; h3[g] += f[13]; h4[g] += f[14]; h5[g] += f[15]
+      }
       for (g = G0; g <= G1; g++) {
          if (!(g in seen)) continue
          d = (t1[g] > t0[g]) ? t1[g] - t0[g] : 0
@@ -313,6 +330,18 @@ if [ "$MODE" = status ]; then
       echo "  알림 없음 (연속 ALARM $(st_get consec_alarm)/$CONSEC)"
    fi
    echo "  문턱  low $LOW_TAB · early $EARLY_TAB · late $LATE_WARN:$LATE_ALARM (뮤온 $MINMU 이상) · 묶음 ${GROUP} 서브런"
+   m=$(st_get mthrsm)
+   if [ -n "$(st_get run)" ]; then
+      lk_low=$(lookup "$LOW_TAB" "${m:-0}"); lk_early=$(lookup "$EARLY_TAB" "${m:-0}")
+      [ -z "$lk_low" ] && [ -z "$lk_early" ] && echo "  ★ low·early 판정 안 함 (MTHRSM=${m:-?} 가 문턱 표에 없다) -- late 만 본다"
+      [ -n "$lk_low" ] && [ -z "$lk_early" ] && echo "  ★ early 판정 안 함 (MTHRSM=$m 가 early 표에 없다)"
+      [ -z "$lk_low" ] && [ -n "$lk_early" ] && echo "  ★ low 판정 안 함 (MTHRSM=${m:-?} 가 low 표에 없다)"
+   fi
+   hs=$(hb_get subrun); ls_=$(st_get last_sub)
+   if [ "$(hb_get phase)" = running ] && [ "$(hb_get run)" = "$(st_get run)" ] && is_int "$hs" && is_int "$ls_" && [ $(( hs - ls_ )) -ge 30 ]; then
+      echo "  ★ 읽은 서브런이 heartbeat 보다 $(( hs - ls_ )) 개 뒤처졌다 (진전 없는 회차 $(st_get noprog)) -- $FWDIR/faultwatch.log · build/extract.log 를 볼 것"
+   fi
+   [ "$(st_get stuck_sent)" = 1 ] && echo "  ★ faultwatch_stuck 를 보냈다 (진전이 없어 감시가 멎어 있다)"
    [ -n "$c" ] && [ "$(hb_get phase)" = running ] && [ $(( $(date +%s) - c )) -gt 1800 ] && echo "  ★ 30 분 넘게 회차가 없다 -- cron 이 사는지 볼 것 (crontab -l)"
    if [ -r "$FWDIR/groups.tsv" ]; then
       echo; grep -v '^#' "$FWDIR/groups.tsv" | tail -n "$NGROUPS" | pretty
@@ -348,7 +377,14 @@ CLOSED=$(( HSUB - LAG ))
 if [ "$(st_get run)" != "$RUN" ]; then
    MT=$(run_mthrsm "$RUN"); PIDS=$(run_pids "$RUN"); RAWD=$(run_rawdir "$RUN" || true); ST=$(run_start "$RUN")
    st_set run "$RUN"; st_set last_sub $(( SKIP - 1 )); st_set last_group -1; st_set mthrsm "$MT"
-   st_set pids "$PIDS"; st_set rawdir "$RAWD"; st_set start "$ST"; st_set stall 0
+   st_set pids "$PIDS"; st_set rawdir "$RAWD"; st_set start "$ST"; st_set stall 0; st_set noprog 0
+   #  ★ 이 런을 처음부터 다시 읽으므로 전에 쌓인 그 런의 줄을 먼저 지운다 (상태를 지웠거나 런이 왕복하면
+   #    같은 서브런이 두 번 쌓여 율이 배가 된다 -- 2 라운드 리뷰 B1). 임시 파일 + mv
+   for f in subruns.tsv groups.tsv; do
+      [ -r "$WORK/$f" ] || continue
+      awk -F'\t' -v R="$RUN" '$1 != R' "$WORK/$f" > "$WORK/$f.tmp.$$" 2>/dev/null && mv -f "$WORK/$f.tmp.$$" "$WORK/$f" 2>/dev/null
+      rm -f "$WORK/$f.tmp.$$" 2>/dev/null
+   done
    log "새 런 $RUN : MTHRSM $MT · 원시 ${RAWD:-?} · 시작 $( [ "${ST:-0}" -gt 0 ] && date -d @"$ST" '+%F %T')"
 fi
 MT=$(st_get mthrsm); PIDS=$(st_get pids); RAWD=$(st_get rawdir); ST=$(st_get start)
@@ -386,6 +422,30 @@ while IFS=$'\t' read -r kind sub rest; do
    esac
 done <<< "$OUT"
 [ "$NEWLAST" -gt "$LAST" ] && st_set last_sub "$NEWLAST"
+
+#  진전 없음 : 읽을 서브런이 있는데 하나도 못 나갔다 (추출기 죽음 · ROOT 환경 · 파일 없음).
+#  NOPROG_MAX 회차 연속이면 책임자에게 한 번 (faultwatch_stuck, 전문가 목록 아님). 풀리면 표식을 지운다
+NP=$(st_get noprog); is_int "$NP" || NP=0
+if [ "$NEWLAST" -gt "$LAST" ]; then
+   if [ "$(st_get stuck_sent)" = 1 ]; then log "진전 회복 (run $RUN sub ..$NEWLAST)"; st_set stuck_sent 0; fi
+   NP=0
+else
+   NP=$(( NP + 1 ))
+   if [ "$NP" -ge "$NOPROG_MAX" ] && [ "$(st_get stuck_sent)" != 1 ]; then
+      STUCKMSG="faultwatch 가 $NP 회차 연속 서브런을 못 읽었다 (run $RUN, 마지막 $LAST, 닫힌 $CLOSED) -- 감시가 멎어 있다"
+      if [ "$DRY" -eq 1 ]; then echo "[DRY] 알림 faultwatch_stuck : $STUCKMSG"
+      elif [ "$NONOTIFY" -eq 1 ]; then log "알림 생략(--no-notify) faultwatch_stuck : $STUCKMSG"
+      elif [ -x "$NOTIFY" ]; then
+         det="$WORK/detail.$$"
+         { echo "$STUCKMSG"; echo; echo "추출기 stderr 끝 ($WORK/build/extract.log) :"; tail -20 "$WORK/build/extract.log" 2>/dev/null
+           echo; echo "로그 끝 :"; tail -10 "$LOG" 2>/dev/null; } > "$det" 2>/dev/null
+         "$NOTIFY" faultwatch_stuck --run "$RUN" --msg "$STUCKMSG" --detail-file "$det" >/dev/null 2>&1
+         log "알림 faultwatch_stuck (rc=$?)"; rm -f "$det"
+      fi
+      st_set stuck_sent 1
+   fi
+fi
+st_set noprog "$NP"
 
 #  다 찬 묶음
 LG=$(st_get last_group); is_int "$LG" || LG=-1
