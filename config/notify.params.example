@@ -92,6 +92,8 @@ on_net_down         = mail      # 바깥 망 단절 (netsync). 큐에 들어가 
 on_net_restored     = mail      # 바깥 망 복귀 -- 밀린 메일·시트를 내보낸 결과
 on_tail_finish      = mail      # 비정상 런 꼬리 자동 마감 완료 (tailfinish). 책임자만 (아래 목록에 넣지 말 것)
 on_tail_finish_failed = mail    # 꼬리 자동 마감 실패 (시도 상한). 책임자만
+on_trigger_fault    = both      # 트리거 다중도 고장 의심 (scripts/faultwatch.sh, 11.246). 알람 + 메일
+on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일 한 번
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
 
 #  자율 복구 드릴 플래그 (scripts/autonomy-drill.sh 가 만들고 지운다, 2026-11-06).
@@ -104,7 +106,7 @@ drill_flag          = /Data_ssd/LOG/drill.active
 
 #  누구에게 가나 (2026-09-09 사용자 지시).  여기 적힌 사건은 전문가 목록 + 책임자,
 #  나머지는 책임자만.  비워 두면 예전 규칙(recovery_failed · fatal 만 전문가).
-mail_expert_events  = restart stale recovered recovery_failed fatal chain_down rate_low resumed supervisor_down disk_low mid_disk_low no_events
+mail_expert_events  = restart stale recovered recovery_failed fatal chain_down rate_low resumed supervisor_down disk_low mid_disk_low no_events trigger_fault trigger_fault_resolved
 
 #  같은 이벤트를 이 간격 안에 여러 번 보내지 않는다 [초]. 도배 방지.
 #  recovery_failed 와 fatal 은 이 제한을 받지 않는다 (놓치면 안 되는 것들이다).
@@ -194,3 +196,27 @@ tail_jobs           = 2       # postrun production 병렬 (수집과 겹치므�
 tail_rawroot        = /Data_ssd/RAW
 tail_log_fallback   = /scratch/LOG
 tail_carry_back     = 30      # carry 를 찾으러 거슬러 올라갈 서브런 상한 (그 안에 없으면 postrun 을 부르지 않는다)
+
+# ---- 트리거 다중도 고장 재발 감시 (scripts/faultwatch.sh, cron */10, 2026-12-08) ----
+#  2026-12-05 동굴 사건(11.246)의 재발 감시. SADC 원시 파일에서 묶음(서브런 N 개)마다 셋을 본다 :
+#    low   켜진 SADC 채널 수 n < MTHRSM 인 사건율 [Hz]  (트리거 조건상 0 이어야 한다)
+#    early n<=5 이면서 켜진 채널 피크가 early_ns 앞인 사건율 [Hz]  (트리거가 펄스보다 늦게 남)
+#    late  n>=8 사건 중 켜진 채널 피크 중앙값 >= late_ns 비율  (뮤온 트리거 시각 밀림)
+#  표 'M:경고:알람' 를 빈칸으로. 표에 없는 MTHRSM 은 그 지표를 판정하지 않는다. 근거 (실측, 10 서브런 묶음) :
+#    m4 정상 run 4477·4478 237 묶음 : low 0 (최대 0) · early 1.36~1.62 Hz · late 0~1.9 % (중앙 0.75 %)
+#    m6 정상 run 4476 : low <= 0.009 · early <= 0.005 · late 0.2~1.1 %
+#    m6 고장 흔적 4474 오전 : low 0.03~0.30 · early 0.01~0.18 · late 1~4 %    고장 4475 : low 9~54 · early 4.5~25 · late 17~28 %
+faultwatch_low_hz        = 4:0.02:0.1 6:0.1:0.4
+faultwatch_early_hz      = 4:2.5:5 6:0.05:0.2
+faultwatch_late_frac     = 0.02:0.04   # 경고:알람 (뮤온 min_muons 이상인 묶음만)
+faultwatch_min_muons     = 200
+faultwatch_min_live_s    = 300         # 묶음 시간이 이보다 짧으면 판정 안 함 (NA)
+faultwatch_group_subruns = 10          # 묶음 = 서브런 10 개 (약 10 분)
+faultwatch_lag_subruns   = 2           # heartbeat subrun - 2 까지만 (기록 중인 파일 제외)
+faultwatch_skip_subruns  = 1           # 런 첫 서브런은 건너뛴다 (런 시작 누수)
+faultwatch_warmup_s      = 300         # daqtime 이보다 작으면 회차를 쉰다
+faultwatch_consec        = 2           # ALARM 이 이만큼 연속이면 trigger_fault, OK 가 이만큼 연속이면 resolved
+faultwatch_realert_h     = 6           # 알림이 이어지는 동안 다시 알리는 간격 [시간]
+faultwatch_max_subruns   = 300         # 한 회차에 읽는 서브런 상한 (따라잡기)
+faultwatch_dir           = /Data_ssd/LOG/faultwatch
+#  faultwatch_early_ns = 450 · faultwatch_late_ns = 648 · faultwatch_skip_channels = 15,22,25 (동굴 지연 채널, 뮤온 중앙값에서 뺀다)
