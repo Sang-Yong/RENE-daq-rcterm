@@ -740,7 +740,7 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
   포기하고, 그때는 '원격 개수를 확인하지 못했다' 로 따로 낸다.
 - **비정상 종료 런의 꼬리 서브런은 tailfinish 가 5 분 안에 자동 마감한다** (`chain_tailfinish = 1` — 2026-12-04 부터 0, §11.245 — chainwatch 회차에서). 상태는 `scripts/tailfinish.sh --status` (§11.229). 드릴 중에는 `/Data_ssd/LOG/drill.active` 플래그가 있어 메일은 책임자만, 시트·websummary 는 건너뛴다.
 - **★ 동굴에서 계수율이 수십 배 오르고 n=2 같은 판 짝이 넘치면 보드 재초기화로 풀렸다** (12-06 : NOTICE_CODE_RUN.sh + usbreset, 확인 런에서 `is aligned` 8 줄 확인 -- 이번엔 usbreset 3 회째에 DRAM 정렬, PDU 전원 재투입 불필요) -- **런 교체(설정 재기록 · pedestal 재측정)만으로는 안 풀렸다** (§11.246).
-- **★ 트리거 고장 재발은 `scripts/faultwatch.sh` 가 10 분 묶음으로 본다** (`--status`). `trigger_fault` 메일이 오면 재초기화 전에 TCB·SADC 레지스터와 `--status` 를 남기고 usbreset 만 → NOTICE 만 순으로 좁힌다. m4 에서 early ~1.5 Hz 는 정상이다 (n=4,5 의 약 12 %).
+- **★ 트리거 고장 재발은 `scripts/faultwatch.sh` 가 10 분 묶음으로 본다** (`--status`). `trigger_fault` 메일이 오면 재초기화 전에 TCB·SADC 레지스터와 `--status` 를 남기고 usbreset 만 → NOTICE 만 순으로 좁힌다. m4 에서 early ~1.5 Hz 는 정상이다 (n=4,5 의 약 12 %). ★ late 지표의 지연 채널 15·22·25 제외와 648 ns 는 지금 동굴 배선에 묶인 값이다 -- PMT 10·23·21 케이블을 고치면 `faultwatch_skip_channels` · `faultwatch_late_ns` 를 다시 정할 것. cron 은 운영 디렉터리에서 `--install-cron` (작업 클론에서는 거부).
 - **★ 저계수율(동굴)에서 postrun 의 [미룸] 은 정상** — SADC 가 늦게 쓰여 final SADC > max 인 merge 를 버리고 max 가 늘면 다시 한다. [기다림 상한] 은 그 서브런이 쓰인 지(FADC mtime) late_wait_min(60 분)을 넘도록 SADC 가 안 온 것(SADC DAQ 확인) (§11.245).
 - **★ postrun pane 재기동과 감시자 교체는 같은 때** — 옛 감시자 아래에서는 옛 SADC 가 쓰는 중에 꼬리를 런 끝으로 받아들일 수 있다 (§11.245).
 - **★ 감시자는 다음 런 전에 옛 daq·tcb·merger 가 스스로 끝나길 기다린다** (`--settle-max` 300 s, 죽이지 않음, 기동 직후에도). 로그 'waiting for previous DAQ processes' · 'exited after N s' — **2026-12-04 23:37 배포** (새 감시자 run 4474 부터, 되돌리기 rollback/rcsupervisor.pre-lowrate.bin, §11.245).

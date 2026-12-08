@@ -94,6 +94,7 @@ on_tail_finish      = mail      # 비정상 런 꼬리 자동 마감 완료 (tai
 on_tail_finish_failed = mail    # 꼬리 자동 마감 실패 (시도 상한). 책임자만
 on_trigger_fault    = both      # 트리거 다중도 고장 의심 (scripts/faultwatch.sh, 11.246). 알람 + 메일
 on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일 한 번
+on_faultwatch_stuck = mail      # faultwatch 가 여러 회차 진전 없음 (감시가 멎음). 책임자만 (아래 목록에 넣지 말 것)
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
 
 #  자율 복구 드릴 플래그 (scripts/autonomy-drill.sh 가 만들고 지운다, 2026-11-06).
@@ -219,4 +220,5 @@ faultwatch_consec        = 2           # ALARM 이 이만큼 연속이면 trigge
 faultwatch_realert_h     = 6           # 알림이 이어지는 동안 다시 알리는 간격 [시간]
 faultwatch_max_subruns   = 300         # 한 회차에 읽는 서브런 상한 (따라잡기)
 faultwatch_dir           = /Data_ssd/LOG/faultwatch
+faultwatch_noprog_max    = 6           # 읽을 서브런이 있는데 진전 없는 회차가 이만큼 연속이면 faultwatch_stuck 한 번
 #  faultwatch_early_ns = 450 · faultwatch_late_ns = 648 · faultwatch_skip_channels = 15,22,25 (동굴 지연 채널, 뮤온 중앙값에서 뺀다)
