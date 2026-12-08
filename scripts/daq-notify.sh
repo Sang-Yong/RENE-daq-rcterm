@@ -37,6 +37,7 @@
 #     trigger_fault    ★ 트리거 다중도 판단 고장 의심 (scripts/faultwatch.sh, 2026-12-05 동굴 사건 11.246 의 재발 감시).
 #                      알람 + 메일, 기본 전문가 목록 (params 에 mail_expert_events 가 있으면 거기에 넣을 것)
 #     trigger_fault_resolved  위 지표가 정상으로 돌아왔다. 메일 한 번
+#     faultwatch_stuck faultwatch 가 여러 회차 연속 서브런을 못 읽어 감시가 멎었다. 책임자만 (전문가 목록에 넣지 말 것)
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -89,7 +90,7 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [rotate]=mail [resumed]=mail [backup_session]=mail [websummary]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
-                [trigger_fault]=both [trigger_fault_resolved]=mail )
+                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -132,6 +133,7 @@ load_params() {
          on_no_events)       ON[no_events]=$v ;;
          on_trigger_fault)   ON[trigger_fault]=$v ;;
          on_trigger_fault_resolved) ON[trigger_fault_resolved]=$v ;;
+         on_faultwatch_stuck) ON[faultwatch_stuck]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -262,7 +264,7 @@ build_body() {
          echo
          case "$EVENT" in
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
-            trigger_fault|trigger_fault_resolved) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
+            trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -357,6 +359,10 @@ build_body() {
          trigger_fault_resolved)
             echo "  트리거 고장 지표가 OK 로 연속 돌아왔다. 할 일은 없다."
             echo "  알람이 아직 울리면 :  scripts/daq-alarm.sh --silence ;  표 :  scripts/faultwatch.sh --status" ;;
+         faultwatch_stuck)
+            echo "  트리거 고장 감시(scripts/faultwatch.sh)가 서브런을 못 읽고 있다. 수집과는 별개지만 그동안 고장을 못 본다."
+            echo "  1) scripts/faultwatch.sh --status   2) /Data_ssd/LOG/faultwatch/build/extract.log (ROOT·매크로 컴파일)"
+            echo "  3) SADC 원시 파일이 늦게 쓰이는지 (ls -t /Data_ssd/RAW/<런>/SADC_* | head) -- 진전이 생기면 저절로 풀린다" ;;
          rotate)
             echo "  정상적인 런 교체다. 할 일은 없다."
             echo "  계수율이 이전 런과 크게 다르면 그때만 볼 것 (위 '런 교체 상세')." ;;
