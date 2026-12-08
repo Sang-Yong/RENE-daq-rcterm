@@ -19,6 +19,7 @@ class Fake:
     def __enter__(self): return self
     def __exit__(self, *a): return False
     def ehlo(self): pass
+    def has_extn(self, n): return False
     def starttls(self, **k): pass
     def login(self, u, p): pass
     def send_message(self, m):
@@ -44,5 +45,74 @@ case_rc "SMTPSenderRefused"            6 send    'smtplib.SMTPSenderRefused(553,
 echo "[그 밖]"
 case_rc "인증 실패 = 4"                4 send    'smtplib.SMTPAuthenticationError(535, b"bad creds")'
 case_rc "보냄 = 0"                     0 none    'None'
+
+# ---------------------------------------------------------------------
+#  가짜 SMTP 서버(127.0.0.1, TLS 없음)와 실제로 대화한다. 응답 문구는 12-08 Gmail 실측.
+#  ★ Gmail 은 틀린 비밀번호에 535 를 주고, 같은 연결의 두 번째 AUTH 에서 끊는다.
+#    smtplib.login() 은 PLAIN 535 뒤 LOGIN 을 또 시도해 535 가 '연결 끊김(rc 5)' 으로 가려졌다 (11-27~12-08).
+# ---------------------------------------------------------------------
+PW='S3cr3t-pw-zz9q'
+PWB64=$(printf '%s' "$PW" | base64)
+PLB64=$(printf '\0u@example.org\0%s' "$PW" | base64 -w0)
+srv_case() {   # $1=이름 $2=모드 $3=기대 rc $4=출력에 있어야 할 정규식 $5=없어야 할 정규식(선택)
+   local d="$T/srv-$2" port i out rc
+   mkdir -p "$d"
+   python3 "$DIR/tests/fixtures/fake_smtp.py" "$2" "$d/port" "$d/log" &
+   local spid=$!
+   for i in $(seq 1 50); do [ -s "$d/port" ] && break; sleep 0.1; done
+   port=$(cat "$d/port" 2>/dev/null)
+   printf 'smtp_host = 127.0.0.1\nsmtp_port = %s\nsmtp_security = plain\nsmtp_user = u@example.org\nsmtp_pass = %s\nmail_to = boss@example.org\n' "$port" "$PW" > "$d/p"
+   out=$(timeout 40 python3 "$DIR/tools/notify/send_mail.py" --params "$d/p" --to routine --subject s 2>&1); rc=$?
+   kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+   local why=""
+   [ "$rc" = "$3" ] || why="rc $rc (기대 $3)"
+   printf '%s' "$out" | grep -Eq -- "$4" || why="$why / 문구에 '$4' 없음"
+   [ -n "${5:-}" ] && printf '%s' "$out" | grep -Eq -- "$5" && why="$why / 문구에 '$5' 가 있다"
+   case "$out" in *"$PW"*|*"$PWB64"*|*"$PLB64"*) why="$why / ★ 비밀번호가 출력에 보인다" ;; esac
+   if [ -z "$why" ]; then PASS=$((PASS+1)); echo "  ok   $1 -> $rc"
+   else FAIL=$((FAIL+1)); echo "  FAIL $1 :$why"; echo "       출력 : $out"; echo "       서버 : $(tr '\n' ' ' < "$d/log" 2>/dev/null)"; fi
+}
+echo "[가짜 SMTP 서버와 실제 대화]"
+srv_case "① Gmail 형 (535 뒤 두 번째 AUTH 에서 끊음) = 인증 4"  gmail    4 '인증.*535 5\.7\.8 Username and Password not accepted'
+srv_case "② 어느 AUTH 든 535 = 인증 4"                          deny     4 '인증.*535 5\.7\.8'
+srv_case "③ 정상 수락 = 0"                                      ok       0 '^보냄'
+srv_case "④a 접속 직후 끊김 = 연결 5 (로그인 단계 아님)"         dropconn 5 '연결'  '로그인 단계'
+srv_case "④b EHLO 에서 끊김 = 연결 5 (로그인 단계 아님)"         dropehlo 5 '연결'  '로그인 단계'
+srv_case "⑤ 535 없이 AUTH 도중 끊김 = 5, 로그인 단계라고 밝힌다" authdrop 5 '로그인 단계'
+#  ①에서 AUTH 를 한 번만 보냈는가 (Gmail 이 두 번째에서 끊으므로)
+n=$(grep -c '^AUTH' "$T/srv-gmail/log" 2>/dev/null || echo 0)
+if [ "$n" = 1 ]; then PASS=$((PASS+1)); echo "  ok   ① AUTH 를 한 번만 보냈다"; else FAIL=$((FAIL+1)); echo "  FAIL ① AUTH $n 번"; fi
+#  ③ 에서 실제로 DATA 까지 갔는가
+if grep -q '^DATA-END' "$T/srv-ok/log" 2>/dev/null; then PASS=$((PASS+1)); echo "  ok   ③ 메일 본문까지 받았다"; else FAIL=$((FAIL+1)); echo "  FAIL ③ DATA 없음"; fi
+#  --dry-run 은 접속하지 않는다
+d="$T/srv-dry"; mkdir -p "$d"
+python3 "$DIR/tests/fixtures/fake_smtp.py" ok "$d/port" "$d/log" & spid=$!
+for i in $(seq 1 50); do [ -s "$d/port" ] && break; sleep 0.1; done
+sed "s/^smtp_port = .*/smtp_port = $(cat "$d/port")/" "$T/srv-ok/p" > "$d/p"
+python3 "$DIR/tools/notify/send_mail.py" --params "$d/p" --to both --subject s --dry-run >/dev/null 2>&1; rc=$?
+sleep 0.3; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+if [ "$rc" = 0 ] && [ ! -s "$d/log" ]; then PASS=$((PASS+1)); echo "  ok   --dry-run 은 서버에 붙지 않는다"; else FAIL=$((FAIL+1)); echo "  FAIL --dry-run rc=$rc 서버 로그 : $(cat "$d/log" 2>/dev/null)"; fi
+#  서버 응답에 비밀번호가 섞여 와도 지워서 찍는다
+printf 'smtp_host = h.invalid\nsmtp_user = u@example.org\nsmtp_pass = %s\nmail_to = b@example.org\n' "$PW" > "$T/pw.p"
+out=$(python3 - "$DIR/tools/notify" "$T/pw.p" "$PW" 2>&1 <<'PY2'
+import sys, smtplib
+sys.path.insert(0, sys.argv[1]); import send_mail
+pw = sys.argv[3]
+class Fake:
+    def __init__(self, *a, **k): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def ehlo(self): pass
+    def starttls(self, **k): pass
+    def has_extn(self, n): return False
+    def login(self, u, p): raise smtplib.SMTPAuthenticationError(535, ("bad " + pw).encode())
+smtplib.SMTP = Fake
+sys.argv = ["send_mail.py", "--params", sys.argv[2], "--subject", "s"]
+sys.exit(send_mail.main())
+PY2
+); rc=$?
+case "$out" in *"$PW"*) FAIL=$((FAIL+1)); echo "  FAIL 비밀번호가 문구에 남았다 : $out" ;;
+   *) if [ "$rc" = 4 ]; then PASS=$((PASS+1)); echo "  ok   서버 응답 속 비밀번호를 *** 로 지운다 (rc 4)"; else FAIL=$((FAIL+1)); echo "  FAIL rc=$rc"; fi ;; esac
+
 echo; echo "PASS $PASS  FAIL $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -13,8 +13,57 @@ config/notify.params 를 읽어 SMTP 로 메일 한 통을 보낸다.
 종료코드 : 0 보냄(또는 mail_enable=0) · 2 설정 파일 못 읽음 · 3 필수값 없음 · 4 인증 실패
           5 연결 단계 실패 (망·DNS·타임아웃·연결 끊김) -- 메일 탓이 아니므로 mailq-send 가 세지 않는다
           6 서버가 이 메일을 거부 (550·수신자/발신자 거부 등) -- 다시 보내도 같으므로 센다
+
+★ 로그인은 서버가 광고한 방식 중 하나(PLAIN > LOGIN > CRAM-MD5)로 한 번만 시도한다 (2026-12-08).
+  smtplib.login() 은 PLAIN 이 535 로 거부되면 같은 연결에서 LOGIN 을 또 시도하는데, Gmail 은
+  그 두 번째 AUTH 에서 연결을 끊는다. 그래서 비밀번호 거부(535)가 SMTPServerDisconnected 로 가려져
+  rc 5(망)로 나갔고, 11-27 ~ 12-08 의 11 일 동안 원인을 망·계정 차단으로 잘못 읽었다.
+  로그인 단계에서 535 없이 끊기면 rc 5 이되 문구에 '로그인 단계' 를 적는다.
 """
 import argparse, os, smtplib, socket, ssl, sys
+import base64
+
+
+AUTH_PREF = ("PLAIN", "LOGIN", "CRAM-MD5")
+
+
+def login_once(srv, user, pwd):
+    """서버가 광고한 AUTH 방식 중 하나로 한 번만 로그인한다 (위 머리글의 ★).
+    AUTH 를 광고하지 않으면 smtplib 의 login() 에 맡긴다 (SMTPNotSupportedError 가 난다)."""
+    if not srv.has_extn("auth"):
+        srv.login(user, pwd)
+        return
+    offered = srv.esmtp_features.get("auth", "").upper().split()
+    mech = next((m for m in AUTH_PREF if m in offered), None)
+    if mech is None:
+        srv.login(user, pwd)              # 아는 방식이 없다 -- smtplib 이 판단해 예외를 낸다
+        return
+    srv.user, srv.password = user, pwd    # auth_plain/auth_login/auth_cram_md5 가 이것을 읽는다
+    obj = getattr(srv, "auth_" + mech.lower().replace("-", "_"))
+    srv.auth(mech, obj, initial_response_ok=True)
+
+
+def scrub(text, user, pwd):
+    """오류 문구에서 비밀번호(와 그 base64 꼴)를 지운다. 서버가 되돌려 줄 일은 없지만 만일을 위해."""
+    if len(pwd) < 6:                      # 너무 짧으면 평문 낱자를 망가뜨린다 (시험 params 의 'p' 등)
+        return text
+    forms = {pwd,
+             base64.b64encode(pwd.encode()).decode(),
+             base64.b64encode(f"\0{user}\0{pwd}".encode()).decode()}
+    for f in forms:
+        if f:
+            text = text.replace(f, "***")
+    return text
+
+
+def reply_text(e):
+    """SMTPResponseException 에서 서버 응답 한 줄 ('535 5.7.8 ...')."""
+    code = getattr(e, "smtp_code", None)
+    err = getattr(e, "smtp_error", b"")
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    err = " ".join(str(err).split())
+    return f"{code} {err}".strip() if code is not None else str(e)
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
@@ -109,6 +158,7 @@ def main():
 
     port = int(cfg.get("smtp_port", "587") or 587)
     sec = cfg.get("smtp_security", "starttls").strip().lower()
+    stage = "connect"            # connect -> login -> send  (끊김이 어느 단계였는지 문구에 남긴다)
     try:
         if sec == "ssl":
             srv = smtplib.SMTP_SSL(host, port, timeout=30,
@@ -120,29 +170,39 @@ def main():
             if sec == "starttls":
                 srv.starttls(context=ssl.create_default_context())
                 srv.ehlo()
-            srv.login(user, pwd)
+            stage = "login"
+            login_once(srv, user, pwd)
+            stage = "send"
             srv.send_message(msg)
-    except smtplib.SMTPAuthenticationError:
-        print("SMTP 인증 실패. Gmail 이라면 계정 비밀번호가 아니라 "
-              "'앱 비밀번호'여야 한다.", file=sys.stderr)
+    except smtplib.SMTPAuthenticationError as e:
+        print(scrub(f"SMTP 인증 실패 (로그인 거부, rc 4) : 서버 응답 '{reply_text(e)}'. "
+                    "config/notify.params 의 smtp_user · smtp_pass 를 확인할 것 -- "
+                    "Gmail 이라면 계정 비밀번호가 아니라 '앱 비밀번호'여야 한다.", user, pwd),
+              file=sys.stderr)
         return 4
     except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected) as e:
         #  연결 단계. ★ SMTPConnectError 는 SMTPResponseException 의 자식이라 아래보다 먼저 잡는다
-        print(f"SMTP 발송 실패 (연결) : {type(e).__name__}: {e}", file=sys.stderr)
+        if stage == "login":
+            print(scrub(f"SMTP 발송 실패 (연결, 로그인 단계에서 끊김 -- 서버가 535 를 주지 않았다) : "
+                        f"{type(e).__name__}: {e}  (망 문제일 수도, 서버가 로그인을 거부하며 끊은 것일 수도 있다)",
+                        user, pwd), file=sys.stderr)
+        else:
+            print(scrub(f"SMTP 발송 실패 (연결) : {type(e).__name__}: {e}", user, pwd), file=sys.stderr)
         return 5
     except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused, smtplib.SMTPException) as e:
         #  서버가 이 메일을 받지 않았다 (550 · 수신자/발신자 거부 · DATA 거부 등). 다시 보내도 같다 -> 6.
         #  ★ SMTPException 은 OSError 의 자식이다 -- OSError 보다 먼저 잡아야 한다 (안 그러면 전부 5 가 된다).
         #  예전에는 이것도 5 라 mailq-send 가 세지 않아, 거부되는 메일 한 통이 큐를 영원히 막았다.
-        print(f"SMTP 발송 거부 (서버 응답) : {type(e).__name__}: {e}", file=sys.stderr)
+        print(scrub(f"SMTP 발송 거부 (서버 응답) : {type(e).__name__}: {e}", user, pwd), file=sys.stderr)
         return 6
     except OSError as e:
         #  연결 단계 (망 장애·DNS·타임아웃·연결 거부·TLS). 메일 탓이 아니다 -> 5.
         #  mailq-send.sh 는 5 를 시도 횟수에 세지 않는다 (socket.timeout · ssl.SSLError 도 OSError 다)
-        print(f"SMTP 발송 실패 (연결) : {type(e).__name__}: {e}", file=sys.stderr)
+        where = "연결, 로그인 단계" if stage == "login" else "연결"
+        print(scrub(f"SMTP 발송 실패 ({where}) : {type(e).__name__}: {e}", user, pwd), file=sys.stderr)
         return 5
     except Exception as e:                      # 그 밖. 세는 쪽으로
-        print(f"SMTP 발송 실패 : {type(e).__name__}: {e}", file=sys.stderr)
+        print(scrub(f"SMTP 발송 실패 : {type(e).__name__}: {e}", user, pwd), file=sys.stderr)
         return 6
 
     print(f"보냄 : {msg['Subject']}  ->  {msg['To']}")
