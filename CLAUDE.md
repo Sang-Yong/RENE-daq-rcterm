@@ -63,6 +63,7 @@ tools/monitor/ibd-summary.sh --dry-run
 경로가 다르면          RENE_ANA_HELPERS=/새경로/essential/helper_functions.cc
                        RENE_COND=/새경로/essential/AnalysisCondition.h
 ```
+★ 2026-12-08 에 실제로 났다 : 분석 쪽 폴더가 `Essential/`, 파일이 `HelperFunctions.cc` 로 바뀌고 상수도 달라졌다. 경로만 바꾸지 말고 헤더 내용부터 대조할 것 (§11.247).
 
 **rcterm · rcsupervisor · postrun · dataflow 는 이 의존이 없다.** 수집과 이동은
 분석 트리가 없어도 그대로 돈다. 못 도는 것은 모니터링 2·3단계뿐이므로, 새 서버에
@@ -594,7 +595,10 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 - **시트 원장 후속 (11-09 리뷰 참고, 막지 않음, §11.231)** : ① pending 행은 사람이 시트에서 지워도 다시 붙는다 ③ 되대조 정규화가 못 맞추는 USER_ENTERED 값이면 rc 3 무한 반복 ⑤ KHNP sheet_only 가 reactor 래퍼 flock 밖(중복 가능, 추정) ⑥ ELIGIBLE 에 removed 런이 들어가 thr 접두어 비교가 어긋날 수 있음
 - **rcterm.log 회전 없음** — 11-06 현재 948 MB (§11.229)
 - **CUPDAQ SADC 읽기 잠(PID 적분항 windup)이 실제 손실을 냈다 (2026-12-06, §11.246)** : 동굴에서 계수율이 1.4 -> 30~50 Hz 로 오르자 SADC 처리량이 ~3.4~4.6 Hz 에 묶여 run 4474 PRD sub 999~1439 가 비었다. `CupDAQManager::ThreadSleep`(`_utils.cc`) · `_read.cc:94` 의 상한/anti-windup 이 필요(바이너리 변경 + 시험 런, 사용자 결정)
-- **동굴용 계수율 급증 감시 없음 (2026-12-06, §11.246)** : chainwatch 하한 0.3 Hz · 상한 20 kHz 경고라 1 -> 50 Hz 급증이 32 시간 무경보였다. 동굴 기준(상대 증가율 등) 필요
+- **동굴용 계수율 급증 일반 감시 없음 (2026-12-06, §11.246)** : chainwatch 하한 0.3 Hz · 상한 20 kHz 경고라 1 -> 50 Hz 급증이 32 시간 무경보였다. 트리거 고장 쪽은 12-08 faultwatch 로 덮였으나(§11.247) 상대 증가율 일반 감시는 여전히 없다
+- **faultwatch 후속 (12-08 리뷰 참고, 막지 않음, §11.247)** : ① `subruns.tsv` · `groups.tsv` 회전 없음(1 년 약 50 MB) ② 따라잡기 회차에 여러 묶음이 한꺼번에 판정될 때의 다중 알림·throttle ③ SADC 가 크게 뒤처지면 MISSING 건너뛰기가 서브런당 6 회차라 따라잡지 못함, '뒤처짐' 자체 알림 없음 ④ 묶음 크기가 10 이 아니면 `--status` 의 sub 범위 표시가 틀림(판정은 맞음) ⑤ state 를 지우면 그 런 과거 묶음을 다시 판정 ⑥ late 설정(지연 채널 15·22·25, 648 ns)이 동굴 배선에 묶임 -- PMT 10·23·21 케이블을 고치면 다시 ⑦ `mail_expert_events` 없는 옛 규칙에서 resolved 는 expert 로만
+- **모니터링 분석 헤더 경로/내용 변경 대응 (2026-12-08, §11.247)** : ojk 의 `essential/` -> `Essential/` · `helper_functions.cc` -> `HelperFunctions.cc`, 상수·환산 변경. 사용자 결정(가/나/다) 대기, 결정 전까지 dst-build·metrics·rate-trend·ibd-summary 불가
+- **4474 DST·metrics 재계산 · 시트 Y2026B 4474 PRD(GB) 0.1 -> 약 0.25 (2026-12-08, §11.247)** : 재병합 뒤 캐시는 치웠으나 재계산이 위 결정에 막혀 있다
 - **저계수율(동굴) 후처리 후속 (2026-12-04, §11.245)** : postrun 의 수집 중 게이트는 2026-12-04 부터 phase=ended + daq/tcb/merger 생존을 본다(runcheck 는 그대로 run= 만). `runcheck --fix` 는 믿을 carry 가 없으면(rc 3) (n−1,0,0) 으로 merge 한다(§11.68 의 '모르면 손대지 않는다' 에서 바뀜, 뒤처진 포인터라 안전). 런 시작 누수(4472 sub 0 의 52 사건)·파일 끝 carry 1 사건 누락은 매크로 쪽, CUPDAQ SADC 읽기 잠 상한은 사용자 결정. 4470·4472·4473 은 12-04 폐기(케이블 문제)라 재생본 교체는 무의미. 관찰(12-04 23:5x) : ① 런이 끝난 뒤에 띄운 `postrun --follow` 는 그 런을 처리하지 않는다(follow_loop 의 cur 가 비어 heartbeat 정지 분기에서 무처리) ② lag 동안 20 초마다 '재개 지점 탐색 완료 -> subrun -N' 음수 표시 ③ 서브런 0 merge 매크로 문제(4474 sub 0 PRD 0 / FADC 76, 4472 sub 0 의 52 사건과 같은 계열)
 - **12-01 정지 때 찾은 작은 것 넷 (§11.244)** : ① dataflow 잠금 `/tmp/.dataflow.1001.lock` 을 systemd-tmpfiles(10 일)가 지워 두 번째 dataflow 를 못 막는다(추정) -> `/run/user/<uid>` 나 `/Data_ssd/LOG` 로 ② `backup_raw_then_prd.sh` 의 `rc=$?` 가 `$(date)` 뒤라 늘 0 -> rc 를 변수에 먼저 받기 ③ 저장소 서버 시계 +3 분 29 초 (NTP 없음 추정) ④ chainwatch `--status` 의 '감시자 없음' 줄이 gate off 때 'chain_sup_restart_manual=0' 이라 찍는다 (값 1, 문구만)
 - **메일 발송 실패가 4 일간 조용했다 (§11.243 이어서)** — `netsync` smtp 검사를 EHLO·STARTTLS·AUTH(보내지 않음)까지로, 큐의 가장 오래된 메일이 N 시간을 넘으면 메일 말고 다른 길(알람·chainwatch `--status` ★)로 알리기
@@ -741,6 +745,7 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 - **비정상 종료 런의 꼬리 서브런은 tailfinish 가 5 분 안에 자동 마감한다** (`chain_tailfinish = 1` — 2026-12-04 부터 0, §11.245 — chainwatch 회차에서). 상태는 `scripts/tailfinish.sh --status` (§11.229). 드릴 중에는 `/Data_ssd/LOG/drill.active` 플래그가 있어 메일은 책임자만, 시트·websummary 는 건너뛴다.
 - **★ 동굴에서 계수율이 수십 배 오르고 n=2 같은 판 짝이 넘치면 보드 재초기화로 풀렸다** (12-06 : NOTICE_CODE_RUN.sh + usbreset, 확인 런에서 `is aligned` 8 줄 확인 -- 이번엔 usbreset 3 회째에 DRAM 정렬, PDU 전원 재투입 불필요) -- **런 교체(설정 재기록 · pedestal 재측정)만으로는 안 풀렸다** (§11.246).
 - **★ 트리거 고장 재발은 `scripts/faultwatch.sh` 가 10 분 묶음으로 본다** (`--status`). `trigger_fault` 메일이 오면 재초기화 전에 TCB·SADC 레지스터와 `--status` 를 남기고 usbreset 만 → NOTICE 만 순으로 좁힌다. m4 에서 early ~1.5 Hz 는 정상이다 (n=4,5 의 약 12 %). ★ late 지표의 지연 채널 15·22·25 제외와 648 ns 는 지금 동굴 배선에 묶인 값이다 -- PMT 10·23·21 케이블을 고치면 `faultwatch_skip_channels` · `faultwatch_late_ns` 를 다시 정할 것. cron 은 운영 디렉터리에서 `--install-cron` (작업 클론에서는 거부).
+- **★ 모니터링 dst-build·metrics 가 'file not found … essential/helper_functions.cc' 로 rc 1 이면 분석 트리 이름 변경이다** (12-08 13:41 `essential` -> `Essential`, `HelperFunctions.cc`). 경로만 바꾸지 말고 `AnalysisCondition.h` 의 상수(`S1_E_MAX_MEV` 등)부터 옛 판과 대조할 것 -- 컷이 조용히 달라진다 (§11.247).
 - **★ 저계수율(동굴)에서 postrun 의 [미룸] 은 정상** — SADC 가 늦게 쓰여 final SADC > max 인 merge 를 버리고 max 가 늘면 다시 한다. [기다림 상한] 은 그 서브런이 쓰인 지(FADC mtime) late_wait_min(60 분)을 넘도록 SADC 가 안 온 것(SADC DAQ 확인) (§11.245).
 - **★ postrun pane 재기동과 감시자 교체는 같은 때** — 옛 감시자 아래에서는 옛 SADC 가 쓰는 중에 꼬리를 런 끝으로 받아들일 수 있다 (§11.245).
 - **★ 감시자는 다음 런 전에 옛 daq·tcb·merger 가 스스로 끝나길 기다린다** (`--settle-max` 300 s, 죽이지 않음, 기동 직후에도). 로그 'waiting for previous DAQ processes' · 'exited after N s' — **2026-12-04 23:37 배포** (새 감시자 run 4474 부터, 되돌리기 rollback/rcsupervisor.pre-lowrate.bin, §11.245).
@@ -877,6 +882,7 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 | 2026-11-06 | 코드 갈래 7 회째 -- worktree 2 개(tail-finish 리뷰 2 라운드 · drill-mode 리뷰 3 라운드) 승인, 머지 d30de30. 꼬리 자동 마감(`scripts/tailfinish.sh`) + 드릴 모드 플래그 | CLAUDE.md §2 · §6 · §10 (스킬 절차 변경 없음) | 11-05 드릴이 시트에 가짜 런 2 개·전문가 메일 10 통을 남기고 run 4434 꼬리가 게이트를 막음 -> §11.229 |
 | 2026-11-08 | 코드 갈래 8 회째 -- worktree 1 개(zero-events) 리뷰 1 라운드 승인 + 참고 2 반영, 머지 34cbdbf. 0 사건 런 대응(chainwatch 벽시계 warmup · onlbit=0 · 감시자 no_events · usb-recover 신호 없음 전원 2 회째) | CLAUDE.md §2 · §6 · §10 (스킬 절차 변경 없음) | 11-08 전원 재투입 뒤 4440~4445 가 0 사건으로 6 h 32 m 공백, 시트 5 행 오염 -> §11.230 |
 | 2026-11-09 | 코드 갈래 9 회째 -- worktree 1 개(sheet-ledger) 리뷰 2 라운드 + 오케스트레이터 한 줄 수정(d044c20, dry-run 가드), 머지 4951abf. 시트 등재 로컬 우선 원장. 시험 중 운영 경로 오염 사고 -> 격리 시험 | CLAUDE.md §2 · §6 · §10 · §11.5 (스킬 절차 변경 없음) | 사용자 지침 "시트 등재는 로컬 먼저, 망이 되면 동기화" -> §11.231 |
+| 2026-12-08 | 코드 갈래 11 회째 -- faultwatch (구현 2 회전 · 검토 2 회전 승인, 6 커밋 ff41cd4~62461f8). 리뷰가 중복 (run, sub) 행에 의한 거짓 알람을 재현으로 잡음. 검토자가 보고서 파일을 못 써 오케스트레이터가 옮겨 적음 | CLAUDE.md §2 · §6 · §10 (스킬 절차 변경 없음) | 12-05 트리거 고장이 32 시간 무경보 -> §11.247 |
 
 ## 11.5 구글시트 런 로그 작성 규칙 ★ 사용자 지침 (2026-08-19, 영구)
 
@@ -996,6 +1002,51 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
 > **옛 기록은 `docs/HISTORY-2026-08.md` 에 있다.** 2026-08-13 ~ 08-25 분을
 > 그리로 옮겼다 (절 번호 §11.x 는 그대로다). `CLAUDE.md` 는 매 세션 통째로
 > 읽히므로 최근 것만 여기 둔다. **§11.100 이하를 가리키는 참조는 그 파일에서 찾는다.**
+
+### 2026-12-08 — 재발 감시(faultwatch) 가동 · run 4474 재병합 · 수직 스택 제안 · 지연 채널 현장 확인 슬라이드 · 분석 트리 이름 변경으로 모니터링 2·3 단계 컴파일 불가
+
+#### 11.247 ★★ 12-08 오후 : faultwatch cron 가동 (코드 갈래 11 회째) · 4474 재병합 94,208 사건 · 스택 정의 제안(미채택) · PMT 10·23·21 슬라이드 · ★ 분석 트리 `essential/` -> `Essential/` 로 모니터링 DST·metrics 가 멈춤 (사용자 요청 12-08 15:2x)
+
+정본 : `/Data_ssd/LOG/harness/20261208_code-engineer_faultwatch.md` · `…_code-reviewer_faultwatch.md` · `…_daq-incident-responder_remerge-4474.md` · `…_monitor-analyst_stack-definition.md` · `…_monitor-analyst_delayed-channels.md`. 수치는 거기서. 메모리 `faultwatch-cron.md` · `analysis-tree-dependency-break.md` · `cave-delayed-channels.md` · `cave-mthrsm4-vertical-selection.md` · `cave-lab-lowrate.md`.
+
+사용자 원문 (12-08 15:2x) : "다음사항들을 진행해줘 1. 재발 감시(fault-watch.sh)를 정기적으로 돌리고 알람을 걸어줘 2. run 4474를 다시 병합해 94,209사건을 살려줘 3. MTHRSM 4 분석에 쓸 수직 스택 판과 '판이 켜짐' 기준에대해서 제안해줘 4. PMT 10·23·21 케이블 현장 확인(동굴에서만 약 210 ns 늦음)을 위한 문제점을 정리한 슬라이드를 만들어줘 5. GitHub push 완료했어 6. Gmail 앱 비밀번호 업데이트 하는 법 알려줘". 수집 run 4478 은 내내 무접촉.
+
+**① faultwatch (§11.246 의 `fault-watch.sh` 를 정식화).** 구현 2 회전 -> 검토 2 회전 승인. 커밋 `ff41cd4` `373533d` `20dc42b` `7344c63` `f43ae52` `62461f8` (a040069 다음), push · 운영 pull 16:0x (알람 없을 때).
+- `scripts/faultwatch.sh` + `tools/faultwatch/FwExtract.C` : SADC 원시 파일을 읽기 전용으로 서브런마다 세어 10 서브런 묶음의 low(n<MTHRSM) · early(n≤5 피크 <450 ns) · late(n≥8 피크 중앙 ≥648 ns) 로 OK/WARN/ALARM 판정. 문턱표(M4·M6)·근거는 구현 보고서. ALARM 연속 2 묶음 -> `trigger_fault`(알람+메일, 이어지면 6 h 마다), 알린 뒤 OK 연속 2 -> `trigger_fault_resolved`, 추출기가 6 회 연속 진전 없으면 `faultwatch_stuck`(책임자만). **자동 복구는 없다(알림만).** 상태·표 `/Data_ssd/LOG/faultwatch/`.
+- 운영 `config/notify.params` : `mail_expert_events` 끝에 `trigger_fault trigger_fault_resolved` (백업 `.bak-20261208-faultwatch`). `faultwatch_stuck` 은 넣지 않음.
+- 가동 : `cd / && env -i` 로 `--dry-run` -> `--no-notify` 따라잡기 -> `--status` : run 4478 sub 1~959, 96 묶음 전부 OK (low 0.0000 Hz · early 1.39~1.64 Hz · late 0~1.45 % · n4~5 12.6~13.3 Hz · n7+ 1.02~1.11 Hz), `build/extract.log` 0 바이트. 운영 디렉터리에서 `--install-cron` -> crontab `*/10 * * * * …/scripts/faultwatch.sh` (백업 `~/crontab.bak-20261208160336`).
+- 시험 : faultwatch 82/82 · daq-notify-queue 52/52 · chainwatch-runchange 52/52. 실자료 재생 : 4475(고장) 136 묶음 전부 ALARM, 4474 첫 `trigger_fault` = 묶음 85 (12-05 13:42~13:53, 실제 상승 13:43 과 맞음), 4477·4478 전부 OK.
+- ★ **실물 고장에서의 첫 동작은 아직 못 봤다** (재생·시험까지). m4 에서 고장이 어떻게 보일지는 실측이 없고 m4 early 문턱은 정상 분포에서 멀리 둔 값이다(추정).
+- 리뷰 1 라운드가 재현으로 잡은 막는 지적 1 : state 를 지우거나 heartbeat 런이 4478 -> 4476 -> 4478 로 오가면 subruns.tsv 에 같은 (run, sub) 행이 두 번 들어가 율이 2~3 배로 부풀고 거짓 `trigger_fault` 가 전문가 목록으로 나간다 (early 1.39 -> 2.79 Hz, 왕복에서 5.5~5.95 Hz 로 알람 문턱 5 를 넘어 실제 호출됨). 새 런 시작 때 그 런의 줄을 지우고 묶음 합산은 마지막 줄만 쓰게 고쳤다. 검토자가 파일을 못 써서 오케스트레이터가 보고서를 옮겨 적었다.
+- ★ late 의 지연 채널 15·22·25 제외와 648 ns 는 지금 동굴 배선(④)에 묶인 값 — PMT 10·23·21 케이블을 고치면 `faultwatch_skip_channels` · `faultwatch_late_ns` 를 다시 정할 것.
+
+**② run 4474 재병합 (사용자 승인 사항, 15:37~15:44).** hold 없이 런 디렉터리 밖(`/Data_ssd/LOG/remerge-4474/`)에서 FADC sub 998~1133 을 sub 997 표지 carry(1052,696,107790)에서 다시 merge·production -> 검증 -> rsync + 체크섬 -> 스테이징 -> rename.
+- PRD 109,043 -> **203,251 (+94,208)**. 목표 94,209 와의 차 1 은 sub 1097 의 FADC 사건 하나가 SADC 짝이 없어서. sub 1134~1439 는 SADC 가 없어(트리거 번호로 확인) 0 사건 그대로(영구 손실).
+- 검증 합격 : merge·production 136 개 rc 0, 서브런별 PRD == Merged, 트리거 번호·시각·중복·순서 대조 전부 0, 12-06 cave-replay 산출물과 95,552 사건 일치(내용 다른 사건 0), 옛 PRD 0~998 도 같은 내용. 런 디렉터리 PRD·Merged·PNG 각 136 개와 로그 408 개 교체, 옛 파일 816 개 `old/` 보관(되돌리는 법은 보고서 8 절). runcheck 완결 1440/1440/1440/1440. DB 백업 `/Data_ssd/LOG/harness/runcatalog.db.bak-202612081544-before-4474-remerge` 뒤 runlog 한 줄.
+- **뒤처리 미완** : `/scratch/RunSummary/cache{,_m2}/singles_004474_00998.root` 를 `…stale-4474-20261208/` 로 옮기고 `run-summary.sh --force --list 4474` 는 rc 0, **DST·metrics 재계산은 ⑤ 때문에 rc 1** -> 4474 의 DST/metrics 행은 옛 값 그대로. 시트 Y2026B 4474 행 PRD(GB) 칸(0.1)은 안 고쳤다(지금 약 0.25 GB). 동굴 비교 v3 보고의 4474 포함분은 다시 볼 것.
+
+**③ 수직 스택·'판 켜짐' 제안 (분석만, ★ 사용자가 아직 채택하지 않았다).** 권고 1 안 : 스택 = Type A 판 1~9 (ch0~17), 판 켜짐 = √(A·B) ≥ 0.3·√(MPV_A·MPV_B) (동굴 MPV, 비트 안 씀), 9 장 전부 켜짐 -> run 4477 164.5 ± 1.4 mHz (24 h 14,203 사건). 근거 요지(수치는 보고서·`/Data_ssd/LOG/cave-20261203/stackdef-20261208/`) :
+- 판 동시 행렬이 야외 4455 와 같은 꼴(P(2|1) 95 % 대 97 % 등), 비트 정의는 판 8 을 12 % 잃고(PMT 10 지연) geo 정의는 99.6 %. 끝판 1·9 의 ~85 % 는 기하(야외도 87 %).
+- MTHRSM 4 가 더한 n=4 집단(11.7 Hz)은 **뮤온이 아니다** — √(A·B)/MPV 중앙 0.28(뮤온 ~1.0), 판 1~4 짝에 몰림, 시간별 율이 포아송보다 흩어짐(χ²/ndf 201/22). 정체(감마·상관 잡음)는 미확정. 9 장 전부 선택은 이를 다 뺀다.
+- 율은 MTHRSM 4/6 과 12-05 고장 구간에 무관(4476 m6 163.2 · 4475 고장 20 서브런 169 ± 12 mHz). B 스택 3 장은 m6 에서 4~5 배 낮아 동굴 m6 런의 B 율은 쓰지 말 것. 동굴의 판 12·13 은 같은 스택의 다른 두 판이 켜진 사건 중 45.8 · 46.3 % 만 켜져 기하상 절반쯤 비껴 있는 것으로 보인다(추정, 현장 확인).
+- 시각 컷은 채널 오프셋(PMT 10·23·21 +208~216 ns)을 빼고, 비트가 꺼진 채널은 피크 시각이 없다.
+- **사용자에게 물을 것 5 개**(보고서 끝) : 판 1 이 위인지·판 간격 / B1·B2 위치와 판 12·13 비껴 놓임 / '모든 판' = A 9 장 전부냐 안쪽 2~8 이냐 / 판 1~4 쪽 방사선원 / PMT 10·23·21 케이블.
+
+**④ 지연 채널 현장 확인 슬라이드.** 덱 14 장(비공개, Slides, Version 7) `https://claude.ai/artifact/2eQZ7SnfH5MW7uarodW4ug`, 소스 `/Data_ssd/LOG/cave-20261203/chandelay-20261208/deck/` (미리보기 넘침 0), 근거 `…_monitor-analyst_delayed-channels.md`. 새로 확인된 것 :
+- 지연은 야외 마지막 런 4469(11-30)까지 0(−3~+1 ns), 동굴 첫 런 4470(12-03)부터 4478 까지 +201~+222 ns (PMT 10 +211 · PMT 23 +207 · PMT 21 +220). 12-04 의 PMT 1/11/17 케이블 수리 전후 같다. 0 ns 성분 없음(고정 지연, 진폭 무관).
+- S_ADC 중앙값 0.25~0.32 배(601 -> 172 · 292 -> 94 · 844 -> 215), 짝 PMT 는 그대로. 짝 켜졌을 때 자기 비트 0.989 -> 0.879 · 0.830 -> 0.470 · 0.909 -> 0.705 (판별기 곡선은 야외와 같고 크기가 문턱 100 근처로 내려온 탓).
+- 입력 뒤바뀜·설정 배제(자기 판 짝과 0.994~0.999 동반, 설정은 MTHRSM 한 줄 차이, DLY 30 채널 944). 남는 가설 = 긴 케이블/중간 장치(208~224 ns ≈ 동축 41~44 m, 산술일 뿐). 크기 감소가 지연 탓인지 경로 감쇠 탓인지는 지금 못 가른다 -> 현장 확인 6 단계와 합격 기준(지연 0 ± 10 ns · S_ADC 야외 ±25 % · 비트 ≥ 0.95/0.80/0.90)은 보고서. 선을 건드리기 전 `touch /Data_ssd/LOG/chainwatch.hold`.
+
+**⑤ ★ 분석 트리 이름 변경으로 모니터링 2·3 단계가 컴파일되지 않는다 (12-08 13:41 부터).** 다른 계정(ojk)의 `/home/ojk/analysis3/essential/` 이 `Essential/` 로, `helper_functions.cc` 가 `HelperFunctions.cc` 로 바뀌었다(폴더 mtime 13:41, CamelCase 재편). `tools/monitor/RenePrdSingles.h` · `BuildRateTrend.C` · `rate-trend.sh` · `ibd-summary.sh` 의 기본 경로가 옛 이름이라 `dst-build` · `metrics` 가 'file not found' 로 rc 1 (15:54 실측, `/Data_ssd/LOG/remerge-4474/monitor-refresh.log`). §0.0 '분석 트리 의존' 경고가 실제로 난 첫 사례다.
+- 스크래치 사본에서 새 경로로 BuildMonitorDst · BuildMetrics · BuildDaily · BuildRateTrend 가 **컴파일되는 것**은 확인했다. **그러나 헤더 내용이 바뀌었다** — 09-10 사본(`/home/ojk/analysis3_refpair/essential/AnalysisCondition.h`)과 견주면 `S1_E_MAX_MEV` 12.0 -> 10.0, 새 상수 `MUON_VETO_US 500` · `SADC_MU_ADC 1000` · `ECHO_*` · `FLASHER_E_MAX_MEV` · `PSD_SHORT_*`, NPE↔MeV 환산이 조회표(npe_lut) 방식으로 바뀜. 09-10 사본이 오늘 직전 판과 같은지는 확인 못 함(ojk 저장소 git 기록은 읽지 않았다).
+- 경로만 바꾸면 prompt 창과 환산이 조용히 달라지므로 **바꾸지 않았다. 사용자 결정 대기** : (가) 새 트리를 따른다 + 전 런 DST 재생성으로 일관성 / (나) 옛 판을 저장소에 동결 / (다) 분석 담당자와 협의.
+- 영향 : 수집 · postrun · dataflow · faultwatch · chainwatch · GoodRuns 시트는 무관. websummary cron 은 새 완결 런이 생기는 12-09 00:3x(run 4478 마감 뒤)부터 dst-build 단계 [FAIL] 로 멈추고 책임자 알림 한 번(큐), 웹 표·DAQ_runsummary 시트가 4477 에서 멎는다. 동굴 런은 VETO 전용이라 IBD 지표 자체는 0 이다.
+
+**⑥ GitHub push** : 사용자가 밀어 origin/main = a040069 확인(15:2x), 이후 62461f8 까지 Claude 가 push(캐시 유효). **⑦ Gmail 앱 비밀번호** : 방법을 안내했다(계정 보안 활동 승인 -> 2 단계 인증 -> myaccount.google.com/apppasswords 16 자리 -> `config/notify.params` 백업 뒤 `smtp_pass` 교체 -> `send_mail.py --to routine` 시험, 안 되면 DisplayUnlockCaptcha). 아직 안 바뀜. 큐 105 통 대기(`/Data_ssd/LOG/MAILQ` 97 = routine 89 + both 8, `/scratch/MAILQ` 8) — 풀리면 한꺼번에 나가므로 낡은 것 보류를 제안했고 사용자 답 대기.
+
+**교훈.** ① 감시 표에 같은 (run, sub) 행이 두 번 들어가면 율이 배가 된다 — 리뷰가 재현으로 잡았다(시험은 변이를 넣어 확인). ② 재병합은 런 디렉터리 밖에서 만들어 검증한 뒤 rename 으로 갈아끼운다(PRD 가 비는 순간이 없다). ③ '분석 트리 의존' 은 다른 계정이 이름만 바꿔도 깨지고, 경로만 고치면 컷이 조용히 바뀐다 — 헤더 내용 대조가 먼저. ④ 동굴 n=4 사건(11.7 Hz)은 뮤온이 아니다 — 수직 스택 선택은 이를 빼는 쪽이 맞다(정체 미확정).
+
+**남은 것.** 분석 헤더 가/나/다 결정(사용자) · 4474 DST·metrics 재계산과 시트 PRD(GB) · 스택 정의 채택과 물을 것 5 개 · PMT 10·23·21 현장 확인 후 faultwatch late 설정 재조정 · Gmail 앱 비밀번호와 큐 105 통 정리 · 외장하드 독(12-06 부터 USB 끊김 반복, 그대로) · faultwatch 후속(§6).
 
 ### 2026-12-06 — 동굴 계수율 이상(12-05 13:43~) · run 4474 PRD 손실 · 보드 재초기화로 복귀 · 자정 MTHRSM 4 전환 예약
 
@@ -6397,6 +6448,11 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 
 **세션을 새로 열면 §0.0 다음에 이 절만 읽으면 된다.**
 
+**★ 2026-12-08 16:xx 기준** (§11.247. 12:5x 블록 아래는 직전 기록)
+- 수집 : run 4478 그대로 (phase running, `_all30_thr100_m4` MTHRSM 4, ~14.5 Hz, 다음 교체 12-09 00:01 경). faultwatch cron 가동 -- `scripts/faultwatch.sh --status` (96 묶음 전부 OK). run 4474 재병합 완료 (PRD 203,251, runcheck 완결).
+- 사용자 답을 기다리는 것 : ① ★ 분석 헤더 경로/내용 변경 -- (가) 새 트리 + DST 전 런 재생성 / (나) 옛 판 동결 / (다) 분석 담당자와 협의 (12-09 00:3x 부터 websummary 가 4477 에서 멎는다) ② 스택 정의 채택 여부와 물을 것 5 개 ③ PMT 10·23·21 현장 확인 (덱 https://claude.ai/artifact/2eQZ7SnfH5MW7uarodW4ug, 선 작업 전 chainwatch.hold) ④ Gmail 앱 비밀번호와 큐 105 통 정리 ⑤ 저장소 서버 외장하드 독 (12-06 부터 USB 끊김 반복, 그대로) ⑥ 4474 시트 PRD(GB) 칸 · 4474 DST/metrics 재계산(헤더 결정 뒤).
+- faultwatch 의 실물 고장 첫 동작은 아직 못 봤다. 메일은 Gmail 로그인 막힘(rc 5)이라 큐에 쌓인다.
+
 **★ 2026-12-08 12:5x 세션 종료 시점** (사용자가 터미널을 닫았다. 같은 대화는 저장소 디렉터리에서 `claude --continue` 또는 `claude --resume 6351e126-d44e-468b-8830-aa9b91891b5d` 로 이어진다. 상세는 §11.246)
 - 수집 : run 4478 (12-08 00:01:50~, `_all30_thr100_m4` = MTHRSM 4 · SADC THR 100x30, ~14.5 Hz, DRAM 8/8, 다음 교체 12-09 00:01 경). run 4477 은 12-07 00:01:14 ~ 12-08 00:01:03, onlbit 1, nfadc 1,217,868, 14.1 Hz, 로테이션 exit 0. 12-08 12:5x run 4478 sub 700~759 : n<4 0 Hz · n4~5 12.89 · n6 0.58 · n≥7 1.07 Hz (n = 켜진 SADC 채널 수) → 12-05 같은 트리거 고장 징후 없음.
 - 사용자 답을 기다리는 것 : ① fault-watch.sh 정기 실행·알람 여부 ② run 4474 재병합 (sub 998~1133, 94,209 사건) ③ MTHRSM 4 분석에 쓸 수직 스택 판과 '판 켜짐' 정의 ④ PMT 10·23·21 (ch15·22·25) 케이블·경로 현장 확인 — 동굴에서만 ~210 ns 늦다 ⑤ GitHub push (`git -C ~/DAQ/work-web push origin main`) ⑥ Gmail 앱 비밀번호 (메일은 /Data_ssd/LOG/MAILQ 에 쌓이는 중).
@@ -6422,6 +6478,7 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 재처리     /Data_ssd/LOG/reprocess-old42.sh  A·B 두 갈래   옛 런 21개 (§11.153)
 백업       ★★ **15 회차까지 끝남 (12-05 21:56 종료, RENE-RAW-015 · RENE-PRD-012 가득, 사용자 통보)** — 다음은 새 하드 두 장 + 사용자 지시. (12-06 22:15 서버 backup_log 에 PRD 세션 시도가 `/backup_hdd_2` 유령 마운트(장치 사라짐/read-only)로 code=1 종료한 기록이 있다 — 가득 찬 하드가 아직 마운트된 채인 것으로 보이나 확인 못 함, 뽑기 전 `sudo umount`.) 이하 직전 기록 — ★ **14 회차 중단 (12-01 17:09, 서버 이전)** : RAW-014 Z4ZC59B7 가득 (09:54 code=3, 런 242 남음) · PRD-011 Z4ZCA0WG 는 004099 전송 중 TERM (원본 무손실, 그때까지 23,140 파일 · 1154.2 GB). 이어가기는 §11.244. 이하 직전 기록 — ★ **12 회차 종료 (11-24)** : RAW 세션(RAW-012 Z4ZBZE1E, /backup_hdd) 11-24 01:07 시작 → 12:56 종료 code=3 (런 892 개 남음), PRD 세션(PRD-009 Z4ZCAPYK, /backup_hdd_2) 12:57 시작 → 23:33 종료 code=3 (하드 소진, 런 1,037 개 남음, 옮김 125 · 실패 0). 라벨은 cron 이 RENE-RAW-012(370 런 15,677 파일 1865.6 GB) · RENE-PRD-009(126 런 8,399 파일 1865.6 GB) 로 자동 부여, 시트 back_up_hdd_log 2,879 행(11-25 04:37 기준 pending 0). 세션 없음 — 다음은 새 하드 두 장 + 사용자 지시. ★ 두 하드는 11-25 05:2x 현재 아직 마운트돼 있다(sdb1 /backup_hdd · sdc1 /backup_hdd_2, 뽑기 전 `sudo umount`). RAW-012 Z4ZBZE1E 는 시작 전에 ext4 로 다시 포맷돼 UUID 가 c59407e6-3bc4-408c-8f8b-d6d1cf81745e 다 (§11.240 의 ext3 bfa87b84 는 옛 값, backup_log · disks.tsv · lsblk 일치). 이하 직전 기록 — ★ 12 회차 대기 (11-23 22:33~36 사용자가 빈 하드 두 장 마운트 : /backup_hdd Z4ZBZE1E ext3 · /backup_hdd_2 Z4ZCAPYK ext4, 세션 없음 — 시작은 사용자 지시 대기, §11.240). 11 회차는 11-14 01:51 종료 code=3 (RAW-011 WFL19BTF 가득, 남은 런 1,249; RAW-011 은 11-23 22:30 저널 끊김 → 다시 꽂으면 e2fsck -f). 이하 직전 기록 — 11 회차 진행 중 (11-13 15:21 시작, 하드 1 장 RAW-011 WFL19BTF ext3 · /backup_hdd · code9 --only raw · pid 77880 · 50M · 런 108 개 1.70 TB · 약 12~13 h, §11.232 이어서 11-13). PRD 하드 1 장 필요(--only prd, RENE-PRD-009 예정). 10 회차는 10-21 11:53 종료 (RAW-010 ZK206K3B · PRD-008 Z4ZCA14T 가득). 9 회차는 10-18 22:05 종료.
            옛 하드 26 장 라벨·시트 (§11.187~188, docs/BACKUP-DISKS.md). 시트 자동 등재 cron 37분 (§11.184). 독 이탈 이력 (§11.180)
+감시       ★ faultwatch (12-08 16:03 cron `*/10`, `scripts/faultwatch.sh`, 상태·표 `/Data_ssd/LOG/faultwatch/`, 알림 trigger_fault 는 전문가+책임자 · faultwatch_stuck 은 책임자만, 알림만 하고 자동 복구는 없음, §11.247)
 감시       동굴 대 야외 자동 재비교 v3 `/Data_ssd/LOG/cave-20261203/v3/wait-and-compare3.sh` (pid 1854973, 4474 6 h · 12 h · 런 끝 +30 분, swap 0, 12-08 23:41 종료; v2 는 폐기 런 기준이라 무효) · 재생 도구 `replay/cave-replay.sh <런> [--upto N]` (§11.245) · 배열 지표 (판1+판2)&판11 / 판11 AND — 정상 ≈ 0.155, 틀어진 뒤 0.124~0.128, `/Data_ssd/LOG/wind-20261130/wind-count2.sh` (§11.243) · PMT 18·33 시간별 MPV (`/Data_ssd/LOG/mpvwatch/mpvwatch.sh`, cron :22, 0.85 배 2 h → 책임자 메일, `--status`, §11.242) · veto-check-4457 (`/Data_ssd/LOG/veto-check-4457.sh`, 비교 4455 · 4454, §11.236) · 시트 원장 `/Data_ssd/LOG/sheetledger` (`python3 tools/sheetlog/sheet_ledger.py --status`, §11.231) · chainwatch cron 5분 (런 교체 rotate/resumed 메일 포함, §11.172) · sheetlog 매시 07분 (시트 그리드 자동 확장) · mailq-send 5분
            · 11-16 : veto-check-4454.sh (PRD 12 개 뒤 veto-history, 비교 4417·4453, §11.235)
            · 11-15 : veto-check-4452.sh + 분 단위 기록기 ratelog-4452.sh (→ lightleak-20261031/ratelog_4452.tsv, 11-17 18:00 종료, §11.234)
@@ -6444,6 +6501,7 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 cat /Data/LOG/rcterm.hb                 # 수집
 scripts/chainwatch.sh --status          # 후처리 사슬 · 계수율
 scripts/mailq-send.sh --status          # 저장소 서버가 보낸 메일 큐
+scripts/faultwatch.sh --status           # 트리거 다중도 고장 감시 (동굴, cron */10, §11.247)
 tail -2 /Data_ssd/LOG/reprocess-old42-{A,B}.log
 ssh store 'ps -eo pid,lstart,args | grep -E "data_backup|storage-backup" | grep -v grep'
 ssh store 'tail -c 400 ~/sykim/backup_log/code9.log | tr "\r" "\n" | tail -3'
@@ -6451,6 +6509,7 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 ```
 
 **최근에 크게 바뀐 것 열** (자세한 것은 각 절)
+§11.247         ★★ 12-08 오후 : faultwatch cron */10 가동(트리거 다중도 고장 재발 감시, 알림만, trigger_fault 는 전문가+책임자), run 4474 재병합 PRD 109,043 -> 203,251, 스택 정의 제안(판 1~9 · geo 0.3, 미채택), PMT 10·23·21 덱 14 장(동굴 첫 런부터 +201~222 ns), ★ 분석 트리 essential -> Essential 이름 변경으로 dst-build·metrics 컴파일 불가(사용자 결정 대기)
 §11.246         ★★ 12-06 : 동굴 FADC 계수율이 12-05 13:43 경부터 1.4 -> 30~50 Hz (n=2 같은 판 짝이 500 배, n>=7 불변), SADC 가 못 따라와 run 4474 PRD sub 999~1439 손실(FADC 원시 온전), 12-06 22:16 보드 재초기화(NOTICE + usbreset ×3, DRAM 8/8)로 1.3 Hz 복귀(run 4476, 전원 재투입 없음), 00:00 MTHRSM 6 -> 4 전환 예약, 수직 스택 판 정의 미확정, 경보 구멍(0.3 Hz ~ 20 kHz). ★ 분석 결론 = 트리거 다중도 판단 고장(추정, n≤5 가 판 안 실제 빛이나 MTHRSM 6 에서 받아짐, 뮤온 시각 30~240 ns 밀림), 4474 재병합 가능 94,209 사건, 12-07 00:00 MTHRSM 4 전환 완료(run 4477, ~14 Hz)
 §11.245 이어서  ★★ 12-04 22:59~23:5x : PMT 1/11 입력 뒤바뀜(SADC ch10↔ch20) + PMT 17(ch26) 케이블 문제로 정지 -> 수리 -> run 4474 재개(23:37, 새 감시자·새 postrun, 서브런 1~11 PRD 967/FADC 968, 배선 표 정상). 4470~4473 은 사용자 지시로 폐기(DB onlbit 0, /Data_ssd/DISCARDED/20261204-cable-problem 1.3 G) -> 오후의 동굴 대 야외 수치는 무효, 비교 v3(swap 0)
 §11.245         ★★ 12-04 : 동굴 실험실 수집(run 4470~ , 12-03 06:51) · 12-04 12:53 run 4473 = 야외 4454·4455 와 같은 30 채널 THR 100 · MTHRSM 6. 야외 런 문턱 대조 C1~C7(100 아닌 런: 4380·4381·4387·4407~4415·4421·4429·4464~4469 등). 동굴 ~1.2~1.7 Hz 에서 CUPDAQ SADC 늦은 쓰기로 옛 postrun 이 사건 76 % 손실(원시 온전) → postrun · 감시자 수리(12 커밋, 배포 대기). 재생 99 %, 동굴/야외 U 0.00278 · H 0.00306(첫 결과), ch10↔ch20 뒤바뀜, PMT 10·Type B 일부 신호 저하. 율은 깊이(~350~450 m.w.e. 추정)로 설명
@@ -6610,8 +6669,13 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 | 무엇 | 왜 | 어디에 |
 |---|---|---|
 | **폐기 폴더 `/Data_ssd/DISCARDED/20261204-cable-problem` 완전 삭제 여부 (사용자)** | 4470~4473 케이블 문제 런 원시·재생 1.3 G, 다른 사본 없음, 완전 삭제(rm -rf)는 사용자 확인 뒤 (README.txt 에 되돌리기·삭제 조건) | §11.245 |
-| **4474 재병합 (sub 998~1133, 94,209 사건, 사용자 결정)** | PRD sub 999~1439 가 빔. FADC 원시는 온전, 분석 결과 재병합으로 살릴 수 있는 것 94,209 사건(12-05 16:16~18:30, FADC sub 998~1133, n≥6 11,187), 18:30:33~23:37:02 의 375,835 사건은 SADC 없음(영구). 런 디렉터리 변경이라 승인 필요 (chainwatch.hold 와 함께) | §11.246 |
-| **`fault-watch.sh` 정기 실행·알람 여부 (사용자 결정)** | `/Data_ssd/LOG/cave-20261203/rise-20261205/code/fault-watch.sh` (읽기 전용). 이른 피크 n≤5 율 정상 ≈ 0, 뮤온 시각 밀림 정상 0.8 % (2 % 넘으면 고장). 지금은 손으로만 돌린다. cron/chainwatch 에 넣고 알람·메일을 걸지 결정 | §11.246 |
+| **모니터링 분석 헤더 경로/내용 결정 (사용자)** | 12-08 13:41 에 ojk 의 `analysis3/essential/` 이 `Essential/`, `helper_functions.cc` 가 `HelperFunctions.cc` 로 바뀌어 dst-build·metrics 가 컴파일 안 됨(rc 1). 헤더 내용도 바뀜(`S1_E_MAX_MEV` 12 -> 10 등). (가) 새 트리 + 전 런 DST 재생성 / (나) 옛 판 동결 / (다) 분석 담당자와 협의. 12-09 00:3x 부터 websummary 가 4477 에서 멎는다 | §11.247 |
+| **스택 정의 채택 + 물을 것 5 개 (사용자)** | 권고 1 안 : 판 1~9, 판 켜짐 = √(A·B) ≥ 0.3·√(MPV_A·MPV_B), 9 장 전부 (164.5 mHz). 판 1 위치·간격 / B1·B2 위치와 판 12·13 비껴 놓임 / 안쪽 2~8 여부 / 판 1~4 방사선원 | §11.247 |
+| **PMT 10·23·21 현장 확인 (사용자)** | 덱 14 장 `https://claude.ai/artifact/2eQZ7SnfH5MW7uarodW4ug`. 선 작업 전 `touch /Data_ssd/LOG/chainwatch.hold`. 고치면 faultwatch 의 `faultwatch_skip_channels` · `faultwatch_late_ns` 재조정 | §11.247 |
+| **Gmail 앱 비밀번호 + 큐 105 통 정리 (사용자)** | 방법은 안내함(apppasswords -> `smtp_pass`). 풀리면 한꺼번에 나가므로 낡은 것 보류 제안. 새 알림 `trigger_fault` 가 전문가 목록에 간다는 공지는 Gmail 이 풀린 뒤 사용자 판단 | §11.247 |
+| **4474 DST·metrics 재계산 · 시트 PRD(GB) (분석 헤더 결정 뒤)** | 캐시 두 파일은 옆으로 치움. 시트 4474 행 PRD(GB) 0.1 -> 약 0.25 는 우리 행, 사용자 결정 | §11.247 |
+| ✅ (12-08 15:44 완료, §11.247) **4474 재병합 (sub 998~1133, 94,209 사건, 사용자 결정)** | PRD sub 999~1439 가 빔. FADC 원시는 온전, 분석 결과 재병합으로 살릴 수 있는 것 94,209 사건(12-05 16:16~18:30, FADC sub 998~1133, n≥6 11,187), 18:30:33~23:37:02 의 375,835 사건은 SADC 없음(영구). 런 디렉터리 변경이라 승인 필요 (chainwatch.hold 와 함께) | §11.246 |
+| ✅ (12-08 16:0x cron 가동, `scripts/faultwatch.sh --status`, §11.247) **`fault-watch.sh` 정기 실행·알람 여부 (사용자 결정)** | `/Data_ssd/LOG/cave-20261203/rise-20261205/code/fault-watch.sh` (읽기 전용). 이른 피크 n≤5 율 정상 ≈ 0, 뮤온 시각 밀림 정상 0.8 % (2 % 넘으면 고장). 지금은 손으로만 돌린다. cron/chainwatch 에 넣고 알람·메일을 걸지 결정 | §11.246 |
 | **MTHRSM 4 선택에 쓸 수직 스택 판 정의 (사용자)** | 어느 판들이 수직으로 나란히 쌓인 것인지, '판 켜짐' = 비트냐 S_ADC 컷이냐. 12-07 00:00 부터의 MTHRSM 4 자료 분석 규칙 | §11.246 |
 | **동굴 계수율 급증 경보 구멍 대책 (사용자)** | chainwatch 하한 0.3 Hz · 상한 20 kHz 경고라 1 -> 50 Hz(12-05 13:43~ 약 32 시간 무경보)를 못 잡음. 동굴용 상대 급증 기준 | §11.246 |
 | **CUPDAQ SADC 읽기 잠 상한 여부 · `chain_tailfinish` 재활성 시점 (사용자)** | 읽기 잠은 근본 처방(바이너리 변경 + 시험 런). ★ 12-05~06 run 4474 에서 읽기 잠(PID 적분항 windup 추정)이 실제 PRD 손실을 냈다(§11.246). tailfinish 는 현재 0 -- 4470·4472 폐기로 전제 충족, 켤지 사용자 결정 | §11.245 · §11.246 |
@@ -6630,7 +6694,7 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 | **수집 재개 (사용자 지시 또는 `rm /Data_ssd/LOG/chainwatch.hold`)** | 11-30 22:28 부터 대기. hold 를 지우면 30 분 안에 chainwatch 가 감시자를 다시 띄움. 재기동 전 현장 작업 끝났는지 확인, rcterm.params 는 `_userthr20261125` 그대로 | §11.243 |
 | **run 4467(11-29 01:08 이후)~4469 를 DB runlog 에 '배열 변화' 로 표시할지 (사용자 결정, 아직 안 함)** | 분석에서 제외할 구간 표시. 정상 구간은 ~ run 4467 sub 1201 | §11.243 |
 | **PMT 5·27 광결합, PMT 11·13·18 차광·온도 점검 (사용자)** | E1·E2·E3b·E5c·E6 (§11.243 표). 낮 B1/B2 저하는 바람 전에도 있었음(해·열 추정) | §11.243 |
-| **GitHub push (사용자)** | ★ 12-04 현재 work-web 이 origin 보다 37 커밋 앞 (11-15 부터 누적; 이 기록 커밋 포함 38). 12-01 에는 24 커밋이었다. 자격증명 캐시 만료로 Claude 는 push 불가 → **전원을 내리기 전에** 진짜 터미널에서 `git -C ~/DAQ/work-web push origin main` | §11.235 · §11.244 |
+| ✅ (12-08 사용자 push 뒤 62461f8 까지 Claude 가 push) **GitHub push (사용자)** | ★ 12-04 현재 work-web 이 origin 보다 37 커밋 앞 (11-15 부터 누적; 이 기록 커밋 포함 38). 12-01 에는 24 커밋이었다. 자격증명 캐시 만료로 Claude 는 push 불가 → **전원을 내리기 전에** 진짜 터미널에서 `git -C ~/DAQ/work-web push origin main` | §11.235 · §11.244 |
 | ✅ 차광 채널별 판정 반영 (11-16 밤) | 4452·4453 판정 완료 : 판 7 차광 유효, 남은 후보 판 5 PMT18 · 판 14 PMT16. §10 MTHRSM 2 줄 갱신 | §11.235 |
 | **판 14 PMT16 쪽 끝 · 판 5 PMT18 쪽 끝 차광 확인, 11-16 13:50 HV · 작업 기록 대조 (사용자)** | 판 14 PMT16 은 11-16 13:50~15:45 에 비트율 557~691 -> 2,000~2,500 Hz 단독 버스트 (처음), 판 5 PMT18 은 낮 >50 x3.64 (언덕 확장). 4454/4455 (MTHRSM 6) 로 다음 오후 재현 여부도 볼 것 | §11.235 |
 | **란다우 제안 THR 30 값 적용 여부 결정 (사용자)** | ★ 11-25 05:04 사용자가 자기 30 값을 직접 적용(run 4464, §11.241 — 3부 줄과 −8~+82 차이, 분석 표 어느 열과도 불일치) → 이 결정은 사용자 값으로 진행 중, 아래 줄들은 참고. 이하 직전 기록 — ★ 11-23 3부(란다우 먼저, §11.240) 줄 `mainfirst/mm_thr_line.txt` `212 253 292 …` : PMT 효율 97.9~99.3 %·430 Hz 로 1부와 거의 같음. 이하 11-22 2부(전 영역 적합) 줄 `multifit/mf_best_thr_line.txt`·`cmp/sets.tsv` : MPV−2σ_L(최종 줄 257 301 376 …)은 PMT 효율 93.2~97.9 %·418 Hz 라 효율 기준 줄(99.1~99.9 %, 442 Hz)을 권고, 결정 대기 셋은 §11.239. 이하 1부 : v2(11-21, MPV−2σ_L) `/Data_ssd/LOG/veto-landau-20261121/thr_line.txt`; 정의 선택(MPV−2σ 대 peak−2σ, 11-19 값은 §11.237) · 적용 범위·시점 · 란다우가 안 맞는 PMT(13·2·20 등) 처리. 적용하면 새 설정 파일 + 재시작. 권고: 원인 확인 뒤 | §11.238 · §11.239 · §11.240 |
