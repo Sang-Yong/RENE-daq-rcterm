@@ -1,0 +1,11 @@
+DRAM(7) is aligned, delay = 3, bitslip = 0
+2026-12-08 00:01:53 [INFO] CupGeneralTCB::Config: SADCT[mid=65] DRAM on
+ ++   TCB config: SID(0) TRGON(1) CW(400) DLY(0) PTRIG(1000) 
+                  MTHRF(4)  PSCF(1)  DTF(0)  TSWF(0 1 0 0) 
+                  MTHRSM(4) PSCSM(1) DTSM(0) TSWSM(0 1 0 0) 
+                  MTHRSL(1) PSCSL(1) DTSL(0) TSWSL(0 0 0 0) 
+                  MTHRI(1)  PSCI(1)  DTI(0)  TSWI(0 0 0 0)
+ ++ TCB register: SID(0) TRGON(1) CW(400) DLY(0) PTRIG(1000) 
+                  MTHRF(4)  PSCF(1)  DTF(0)  TSWF(0 1 0 0) 
+                  MTHRSM(4) PSCSM(1) DTSM(0) TSWSM(0 1 0 0) 
+                  MTHRSL(1) PSCSL(1) DTSL(0) TSWSL(0 0 0 0) 
