@@ -21,6 +21,7 @@ with open(os.environ["CALLS"], "a") as f:
 sys.exit(int(os.environ.get("FAKE_RC", "0")))
 PY
 printf '#!/bin/bash\necho "$*" >> "%s/alarm.calls"\nexit 0\n' "$T" > "$T/fake_alarm.sh"; chmod +x "$T/fake_alarm.sh"
+export MAILQ_AUTH_STATE=$T/mailq-authfail    # ★ 운영 mailq-send.authfail 에 닿지 않게 (10 번 시험이 mailq-send 를 부른다)
 export CALLS=$T/calls NOTIFY_LOG=$T/notify.log NOTIFY_MAILQ=$T/MAILQ NOTIFY_MAILER=$T/fake_mail.py \
        NOTIFY_ALARM=$T/fake_alarm.sh NETSYNC_STATE=$T/netsync.state DRILL_FLAG=$T/drill.active
 P=$T/notify.params

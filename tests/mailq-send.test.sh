@@ -15,6 +15,9 @@ chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "기대 '$3' / 실제 '$
 
 setup() {                 # $1 = 가짜 발송기의 종료코드
 	T=$(mktemp -d); Q="$T/MAILQ"; mkdir -p "$Q"
+	export MAILQ_AUTH_STATE="$T/authfail"      # ★ 운영 /Data_ssd/LOG/mailq-send.authfail 에 닿지 않게
+	export MAILQ_ALARM="$T/fake_alarm.sh"        # ★ 운영 알람에 닿지 않게
+	printf '#!/bin/bash\necho "ALARM $*" >> "%s/alarm.calls"\nexit 0\n' "$T" > "$T/fake_alarm.sh"; chmod +x "$T/fake_alarm.sh"
 	cat > "$T/fake_send.py" <<FAKE
 #!/bin/bash
 rc=$1
@@ -214,11 +217,85 @@ chk "회차마다 첫 통에서 멈춰 7 번만 불렀다" "$(ncall)" "7"
 if grep -q '망 실패 (rc=5, 횟수에 세지 않음)' "$T/mailq.log"; then ok "로그에 망 실패라고 남긴다"; else bad "망 실패 로그 없음"; fi
 teardown
 
-echo ""; echo "[15] 인증 실패(rc 4)는 센다 -- 5 회면 failed/"
+echo ""; echo "[15] 인증 실패(rc 4)는 세지 않는다 -- 큐는 그대로, 상태 파일, 재시도 간격, 복구"
+setup 0
+L="$T/LOCALQ"; mkdir -p "$L"
+#  send_mail.py 의 실제 rc 4 문구 (2026-12-08 Gmail 응답)
+cat > "$T/fake_send.py" <<FAKE
+#!/bin/bash
+echo "CALL \$*" >> "$T/calls.txt"
+rc=\$(cat "$T/rc" 2>/dev/null || echo 0)
+[ "\$rc" = 4 ] && echo "SMTP 인증 실패 (로그인 거부, rc 4) : 서버 응답 '535 5.7.8 Username and Password not accepted'. config/notify.params 의 smtp_user · smtp_pass 를 확인할 것" >&2
+exit \$rc
+FAKE
+chmod +x "$T/fake_send.py"; echo 4 > "$T/rc"
+mkmail a "인증 1" routine "본문"; mkmail b "인증 2" routine "본문"
+{ echo "subject: 로컬"; echo "to: routine"; echo "body:"; echo "x"; } > "$L/l1.mail"
+run2() { MAILQ_DIRS="$Q $L" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" \
+         MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.mailq.lock" bash "$SUT" "$@" > "$T/out.txt" 2>&1; }
+age() { sed -i "s/^last=.*/last=$(( $(date +%s) - $1 ))/" "$MAILQ_AUTH_STATE"; }
+run2
+chk "한 통만 불렀다 (그 회차 멈춤)"            "$(ncall)" "1"
+chk "큐 2 통 그대로"                            "$(nq)" "2"
+chk "다른 큐도 시도하지 않았다"                 "$(ls "$L"/*.mail | wc -l)/$(find "$L/sent" -name '*.mail' 2>/dev/null | wc -l)" "1/0"
+chk ".try 없음 (세지 않는다)"                   "$(ls "$Q"/*.try 2>/dev/null | wc -l)" "0"
+chk "failed/ 없음"                              "$(nfail)" "0"
+chk "상태 파일 count=1"                         "$(sed -n 's/^count=//p' "$MAILQ_AUTH_STATE" 2>/dev/null)" "1"
+chk "상태 파일에 서버 응답 한 줄"               "$(sed -n 's/^reply=//p' "$MAILQ_AUTH_STATE" 2>/dev/null)" "535 5.7.8 Username and Password not accepted"
+if grep -q '★ 인증 실패 시작' "$T/mailq.log"; then ok "로그 : 인증 실패 시작"; else bad "로그에 시작 줄 없음" "$(tail -3 "$T/mailq.log")"; fi
+chk ".sending.out 찌꺼기 없음"                  "$(ls "$Q" | grep -c '\.out$')" "0"
+nl=$(wc -l < "$T/mailq.log")
+run2; run2
+chk "30 분 안에는 다시 로그인하지 않는다"        "$(ncall)" "1"
+chk "그동안 로그도 안 쌓는다 (5 분마다 같은 줄 금지)" "$(wc -l < "$T/mailq.log")" "$nl"
+age 1900; run2
+chk "30 분이 지나면 다시 시도"                  "$(ncall)" "2"
+chk "count=2"                                   "$(sed -n 's/^count=//p' "$MAILQ_AUTH_STATE")" "2"
+if grep -q '인증 실패 계속 (2회째' "$T/mailq.log"; then ok "로그 : 계속 (2회째)"; else bad "계속 줄 없음"; fi
+for i in 1 2 3 4 5 6; do age 1900; run2; done
+chk "8 회 실패 뒤에도 failed/ 0"                "$(nfail)" "0"
+chk "8 회 실패 뒤에도 큐 2 통"                  "$(nq)" "2"
+chk "알람은 기본 꺼짐"                          "$(cat "$T/alarm.calls" 2>/dev/null | wc -l)" "0"
+sum=$(md5sum < "$MAILQ_AUTH_STATE")
+out=$(MAILQ_DIRS="$Q $L" MAILQ_LOG="$T/mailq.log" bash "$SUT" --status 2>&1)
+if printf '%s' "$out" | grep -q '★ 메일 인증 실패 .* 시간 .* 분째 — 알림 메일이 나가지 않는다. config/notify.params 의 smtp_pass(앱 비밀번호) 확인'; then ok "--status 에 ★ 줄"; else bad "--status ★ 줄 없음" "$out"; fi
+chk "--status 는 상태 파일을 바꾸지 않는다"     "$(md5sum < "$MAILQ_AUTH_STATE")" "$sum"
+#  --dry-run 은 상태 파일을 건드리지 않고 간격도 무시해 미리보기만
+rm -f "$MAILQ_AUTH_STATE"; run2 --dry-run
+chk "--dry-run 은 상태 파일을 만들지 않는다"    "$([ -e "$MAILQ_AUTH_STATE" ] && echo 있음 || echo 없음)" "없음"
+chk "--dry-run 뒤 큐 그대로"                    "$(nq)" "2"
+#  복구
+echo 4 > "$T/rc"; run2; echo 0 > "$T/rc"; age 1900
+run2
+chk "복구 : 상태 파일이 지워졌다"               "$([ -e "$MAILQ_AUTH_STATE" ] && echo 있음 || echo 없음)" "없음"
+chk "복구 : 두 큐 다 나갔다"                    "$(nsent)/$(find "$L/sent" -name '*.mail' | wc -l)" "2/1"
+if grep -Eq '인증 복구 \([0-9]+ 시간 [0-9]+ 분, 밀린 3 통\)' "$T/mailq.log"; then ok "로그 : 인증 복구 (밀린 3 통)"; else bad "복구 줄" "$(grep 복구 "$T/mailq.log")"; fi
+teardown
+
+echo ""; echo "[15b] mail_auth_alarm = 1 이면 인증 실패 구간에 알람 한 번 · mail_auth_retry_min 은 params 에서"
 setup 4
-mkmail a "인증 실패" routine "본문"
-for i in 1 2 3 4 5; do run_sut; done
-chk "failed/ 로" "$(nfail)" "1"
+printf 'mail_auth_alarm = 1   # 시험\nmail_auth_retry_min = 5\n' > "$T/params"
+mkmail a "인증" routine "본문"
+run_sut
+chk "알람 한 번"                                "$(grep -c '^ALARM --params .* --raise mail_auth' "$T/alarm.calls" 2>/dev/null)" "1"
+sed -i "s/^last=.*/last=$(( $(date +%s) - 240 ))/" "$MAILQ_AUTH_STATE"; run_sut
+chk "4 분 뒤 : 아직 (retry 5 분)"               "$(ncall)" "1"
+sed -i "s/^last=.*/last=$(( $(date +%s) - 360 ))/" "$MAILQ_AUTH_STATE"; run_sut
+chk "6 분 뒤 : 다시 시도"                       "$(ncall)" "2"
+chk "그래도 알람은 한 번뿐"                     "$(wc -l < "$T/alarm.calls")" "1"
+chk "상태 alarmed=1"                            "$(sed -n 's/^alarmed=//p' "$MAILQ_AUTH_STATE")" "1"
+teardown
+
+echo ""; echo "[15c] cron 환경 (env -i, cd /) 에서 --status · --dry-run"
+setup 0
+mkmail a "크론" routine "본문"
+printf 'first=%s\nlast=%s\ncount=3\nalarmed=0\nreply=535 x\n' "$(( $(date +%s) - 7300 ))" "$(date +%s)" > "$MAILQ_AUTH_STATE"
+out=$(cd / && env -i PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" NETSYNC_STATE=/nonexistent bash "$SUT" --status 2>&1); rc=$?
+chk "--status rc 0" "$rc" "0"
+if printf '%s' "$out" | grep -q '★ 메일 인증 실패 2 시간 1 분째'; then ok "cron 환경 --status ★ 2 시간째"; else bad "cron --status" "$out"; fi
+out=$(cd / && env -i PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.l" NETSYNC_STATE=/nonexistent bash "$SUT" --dry-run 2>&1); rc=$?
+chk "--dry-run rc 0" "$rc" "0"
+chk "cron 환경 --dry-run 이 발송기를 불렀다" "$(ncall)" "1"
 teardown
 
 echo ""; echo "[16] to: both 를 그대로 넘긴다 (daq-notify 의 로컬 큐가 쓴다)"

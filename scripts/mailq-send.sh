@@ -27,7 +27,12 @@
 #       실패는 그대로 두고 다음 회차에 다시 시도한다 (망 장애는 곧 낫는다)
 #       ★ 망 실패(send_mail rc 5 = DNS·접속·타임아웃)는 시도 횟수에 세지 않는다.
 #         예전에는 5 회 = 25 분 끊기면 큐가 통째로 failed/ 로 갔다. 망 실패를 만나면 그 회차는
-#         거기서 멈춘다 (나머지도 어차피 30 초씩 기다리다 실패한다). 인증 실패(4) 등만 센다
+#         거기서 멈춘다 (나머지도 어차피 30 초씩 기다리다 실패한다). 서버 거부(6) 등만 센다
+#       ★ 인증 실패(send_mail rc 4 = 비밀번호 거부 535)도 세지 않는다 (2026-12-08). 메일 잘못이 아니다.
+#         그 회차를 멈추고(두 큐 모두 같은 계정이다) 상태 파일 mailq-send.authfail 을 남긴다.
+#         이어지는 동안은 mail_auth_retry_min(기본 30 분)에 한 번만 다시 로그인한다
+#         (틀린 로그인 하루 576 회 -> 48 회). 다음 발송이 성공하면 '인증 복구' 를 남기고 지운다.
+#         --status · chainwatch --status · rcmon 에 ★ 줄. mail_auth_alarm = 1 이면 그 구간에 알람 한 번.
 #    4) 큐가 상한(기본 500 통)을 넘으면 오래된 것부터 failed/ 로 -- 망이 며칠 끊겨도 디스크를 안 먹게
 #    netsync.sh 가 망 단절(net=down)이라고 적어 두었으면 보내지 않고 물러난다
 #
@@ -59,6 +64,8 @@ MAXTRY="${MAILQ_MAXTRY:-5}"
 STALE_MIN="${MAILQ_STALE_MIN:-30}"
 LOG="${MAILQ_LOG:-/Data_ssd/LOG/mailq-send.log}"
 LOCK="${MAILQ_LOCK:-/Data_ssd/LOG/.mailq-send.lock}"
+AUTHRC="${MAILQ_AUTH_RC:-4}"      # send_mail.py 의 인증 실패 종료코드
+ALARM="${MAILQ_ALARM:-$REPO/scripts/daq-alarm.sh}"
 DRYRUN=0; STATUS=0
 
 while [ $# -gt 0 ]; do
@@ -74,6 +81,13 @@ while [ $# -gt 0 ]; do
 done
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; }
+# shellcheck source=/dev/null
+. "$REPO/scripts/mailauth-lib.sh" 2>/dev/null || { MAILAUTH_STATE="${MAILQ_AUTH_STATE:-/Data_ssd/LOG/mailq-send.authfail}"; mailauth_status_line() { return 1; }; mailauth_get() { :; }; }
+pget() {                  # $1=key $2=기본값  -- notify.params 에서 ('#' 뒤는 주석, 셸·send_mail.py 와 같은 해석)
+	local v
+	v=$(sed -e 's/#.*//' "$PARAMS" 2>/dev/null | awk -F= -v k="$1" '{ key=$1; gsub(/[ \t]/, "", key) } key==k { sub(/^[^=]*=[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }')
+	[ -n "$v" ] && echo "$v" || echo "$2"
+}
 # shellcheck source=/dev/null
 . "$REPO/scripts/netsync-lib.sh" 2>/dev/null || netsync_is_down() { return 1; }
 NQUEUE=$(set -- $QUEUES; echo $#)
@@ -107,6 +121,11 @@ status_one() {
 	echo ""
 }
 if [ "$STATUS" -eq 1 ]; then
+	if mailauth_status_line "인증    : "; then
+		echo "          서버 응답 : $(mailauth_get reply)"
+		echo "          실패 $(mailauth_get count) 회 · 마지막 시도 $(date -d @"$(mailauth_get last)" '+%m-%d %H:%M' 2>/dev/null) · 메일은 큐에 그대로 (세지 않는다)"
+		echo ""
+	fi
 	for q in $QUEUES; do status_one "$q"; done
 	netsync_is_down && echo "망      : ★ netsync 가 단절(net=down)이라고 적어 두었다 -- 망이 돌아올 때까지 보내지 않는다"
 	[ -s "$LOG" ] && { echo "최근 로그 :"; tail -5 "$LOG" | sed 's/^/  /'; }
@@ -128,7 +147,62 @@ mkdir -p "$(dirname "$LOG")" "$(dirname "$LOCK")" 2>/dev/null
 exec 9>"$LOCK" 2>/dev/null || exit 0
 flock -n 9 2>/dev/null || exit 0
 
-NETFAIL=0            # 이 회차에 망 실패를 만났다 -> 나머지 큐도 건너뛴다
+#  ★ 인증 실패가 이어지는 중이면 mail_auth_retry_min 분에 한 번만 다시 로그인한다.
+#    틀린 로그인을 5 분마다 되풀이하면 계정이 더 의심받는다(추정). 조용히 물러난다 (로그도 안 남긴다).
+AUTH_RETRY_MIN="${MAILQ_AUTH_RETRY_MIN:-$(pget mail_auth_retry_min 30)}"
+case "$AUTH_RETRY_MIN" in ''|*[!0-9]*) AUTH_RETRY_MIN=30 ;; esac
+AUTH_ALARM="${MAILQ_AUTH_ALARM:-$(pget mail_auth_alarm 0)}"
+if [ "$DRYRUN" -eq 0 ] && [ -f "$MAILAUTH_STATE" ]; then
+	last=$(mailauth_get last); case "$last" in ''|*[!0-9]*) last=0 ;; esac
+	[ $(( $(date +%s) - last )) -lt $(( AUTH_RETRY_MIN * 60 )) ] && exit 0
+fi
+
+auth_set() {             # 상태 파일을 통째로 다시 쓴다 (임시 파일 + mv)
+	local tmp="$MAILAUTH_STATE.tmp.$$"
+	printf 'first=%s\nlast=%s\ncount=%s\nalarmed=%s\nreply=%s\n' "$1" "$2" "$3" "$4" "$5" > "$tmp" 2>/dev/null \
+		&& mv -f "$tmp" "$MAILAUTH_STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+}
+auth_fail() {            # $1 = send_mail.py 의 출력 파일
+	local now first count alarmed reply h m
+	now=$(date +%s)
+	#  서버 응답 한 줄 ('535 5.7.8 ...'). 없으면 send_mail 의 첫 줄
+	reply=$(grep -o "서버 응답 '[^']*'" "$1" 2>/dev/null | head -1 | sed "s/^서버 응답 '//; s/'\$//")
+	[ -n "$reply" ] || reply=$(grep -m1 . "$1" 2>/dev/null)
+	reply=$(printf '%s' "$reply" | tr -d '\r\n' | cut -c1-200)
+	if [ -f "$MAILAUTH_STATE" ]; then
+		first=$(mailauth_get first); count=$(mailauth_get count); alarmed=$(mailauth_get alarmed)
+		case "$first" in ''|*[!0-9]*) first=$now ;; esac
+		case "$count" in ''|*[!0-9]*) count=0 ;; esac
+		count=$((count+1))
+		h=$(( (now - first) / 3600 )); m=$(( (now - first) % 3600 / 60 ))
+		log "인증 실패 계속 (${count}회째, ${h} 시간 ${m} 분째) : $reply -- 다음 시도는 ${AUTH_RETRY_MIN} 분 뒤"
+	else
+		first=$now; count=1; alarmed=0
+		log "★ 인증 실패 시작 (rc=$AUTHRC, 횟수에 세지 않음) : $reply -- 메일은 큐에 둔다. config/notify.params 의 smtp_pass(앱 비밀번호) 확인. 다음 시도는 ${AUTH_RETRY_MIN} 분 뒤"
+	fi
+	#  메일이 아닌 길로 한 번 알린다 (기본 꺼짐). 실패해도 이 스크립트는 계속한다
+	if [ "$AUTH_ALARM" = 1 ] && [ "$alarmed" != 1 ]; then
+		if "$ALARM" --params "$PARAMS" --raise "mail_auth : 메일 로그인 거부 ($reply) -- smtp_pass(앱 비밀번호) 확인" >/dev/null 2>&1; then
+			log "알람을 켰다 (mail_auth_alarm=1, 이 인증 실패 구간에 한 번)"
+		else
+			log "WARN 알람을 켜지 못했다 ($ALARM)"
+		fi
+		alarmed=1
+	fi
+	auth_set "$first" "$now" "$count" "$alarmed" "$reply"
+}
+auth_ok() {              # 인증이 다시 된다 -- 상태 파일이 있으면 복구 한 줄을 남기고 지운다
+	[ -f "$MAILAUTH_STATE" ] || return 0
+	local first now k q
+	first=$(mailauth_get first); now=$(date +%s)
+	case "$first" in ''|*[!0-9]*) first=$now ;; esac
+	k=1                  # 방금 보낸 것
+	for q in $QUEUES; do k=$(( k + $(find "$q" -maxdepth 1 -name '*.mail' 2>/dev/null | wc -l) )); done
+	log "인증 복구 ($(( (now - first) / 3600 )) 시간 $(( (now - first) % 3600 / 60 )) 분, 밀린 ${k} 통)"
+	rm -f "$MAILAUTH_STATE" 2>/dev/null
+}
+
+NETFAIL=0            # 이 회차에 망 실패·인증 실패를 만났다 -> 나머지 큐도 건너뛴다
 process_queue() {
 	local QUEUE=$1 REQ_MOUNT n over
 	#  ★ /scratch 가 빠져 있으면 조용히 물러난다. 큐는 스토리지 서버에 그대로
@@ -178,8 +252,9 @@ process_queue() {
 			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" --dry-run
 			rc=$?
 		else
-			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" >>"$LOG" 2>&1
+			"$SENDER" --params "$PARAMS" --to "$who" --subject "$subj" --body-file "$body" >"$snd.out" 2>&1
 			rc=$?
+			cat "$snd.out" >> "$LOG" 2>/dev/null
 		fi
 		rm -f "$body" 2>/dev/null
 
@@ -191,11 +266,21 @@ process_queue() {
 			mv -f "$snd" "$QUEUE/sent/$(basename "${snd%.sending}").mail" 2>/dev/null
 			rm -f "${snd%.sending}.try" 2>/dev/null
 			SENT=$((SENT+1)); log "보냄 : $subj"
+			auth_ok
 		elif [ "$rc" -eq "$NETRC" ]; then
 			#  ★ 망 실패는 세지 않는다. 메일 탓이 아니다. 이 회차는 여기서 멈춘다.
 			mv -f "$snd" "${snd%.sending}.mail" 2>/dev/null
 			log "망 실패 (rc=$rc, 횟수에 세지 않음) : $subj -- 이 회차는 여기서 멈춘다"
 			FAILED=$((FAILED+1)); NETFAIL=1
+			rm -f "$snd.out" 2>/dev/null
+			break
+		elif [ "$rc" -eq "$AUTHRC" ]; then
+			#  ★ 인증 실패(비밀번호 거부)도 세지 않는다. 메일 잘못이 아니다 -- failed/ 로 보내면 큐가 통째로 사라진다.
+			#    두 큐가 같은 계정이므로 다른 큐도 이 회차는 시도하지 않는다.
+			mv -f "$snd" "${snd%.sending}.mail" 2>/dev/null
+			auth_fail "$snd.out"
+			FAILED=$((FAILED+1)); NETFAIL=1
+			rm -f "$snd.out" 2>/dev/null
 			break
 		else
 			#  ★ 시도 횟수를 파일 이름이 아니라 곁 파일에 센다. 이름을 바꾸면
@@ -213,6 +298,7 @@ process_queue() {
 			fi
 			FAILED=$((FAILED+1))
 		fi
+		rm -f "$snd.out" 2>/dev/null
 	done < <(find "$QUEUE" -maxdepth 1 -name '*.mail' 2>/dev/null | sort)
 
 	{ [ "$SENT" -gt 0 ] || [ "$FAILED" -gt 0 ]; } && log "회차 종료 ($QUEUE) : 보냄 $SENT · 실패 $FAILED"
