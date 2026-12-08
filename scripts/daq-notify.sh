@@ -34,6 +34,9 @@
 #                      (2026-11-08 run 4441~4445 : 전원 재투입 뒤 보드가 트리거를 못 내는 상태로 올라왔다)
 #     tail_finish      비정상으로 끝난 런의 꼬리를 자동 마감했다 (scripts/tailfinish.sh). 책임자만
 #     tail_finish_failed  꼬리 자동 마감이 시도 상한까지 안 됐다. 사람이 볼 것. 책임자만
+#     trigger_fault    ★ 트리거 다중도 판단 고장 의심 (scripts/faultwatch.sh, 2026-12-05 동굴 사건 11.246 의 재발 감시).
+#                      알람 + 메일, 기본 전문가 목록 (params 에 mail_expert_events 가 있으면 거기에 넣을 것)
+#     trigger_fault_resolved  위 지표가 정상으로 돌아왔다. 메일 한 번
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -85,7 +88,8 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [sheetlog]=mail [chain_down]=mail [rate_low]=mail [rate_high]=both \
                 [rotate]=mail [resumed]=mail [backup_session]=mail [websummary]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
-                [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both )
+                [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
+                [trigger_fault]=both [trigger_fault_resolved]=mail )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -126,6 +130,8 @@ load_params() {
          on_tail_finish)     ON[tail_finish]=$v ;;
          on_tail_finish_failed) ON[tail_finish_failed]=$v ;;
          on_no_events)       ON[no_events]=$v ;;
+         on_trigger_fault)   ON[trigger_fault]=$v ;;
+         on_trigger_fault_resolved) ON[trigger_fault_resolved]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -256,6 +262,7 @@ build_body() {
          echo
          case "$EVENT" in
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
+            trigger_fault|trigger_fault_resolved) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -334,6 +341,22 @@ build_body() {
             echo "  2) 대조 :  scripts/runcheck.sh --run <런> --heartbeat /dev/null"
             echo "  3) carry 를 못 구했으면 손으로 (CLAUDE.md 11.136) · 꼬리가 merge 불가면 badrun --quarantine (11.222)"
             echo "  4) 고친 뒤 다시 :  scripts/tailfinish.sh --run <런> --foreground --force" ;;
+         trigger_fault)
+            echo "  ★ SADC->TCB 트리거 다중도 판단이 흔들리는 모양이다 (2026-12-05 13:43 ~ 12-06 22:16 동굴 사건, CLAUDE.md 11.246)."
+            echo "  그때는 MTHRSM 6 인데 2~3 채널 일치가 받아져 계수율이 1.4 -> 30~50 Hz 로 올랐고 SADC 가 못 따라와 PRD 가 비었다."
+            echo "  지표 뜻 : low = 켜진 채널 수 n < MTHRSM 인 사건율(트리거 조건상 0 이어야 함) · early = n<=5 이면서 피크가 450 ns 앞"
+            echo "           (트리거가 펄스보다 늦음) · late = 뮤온(n>=8) 트리거 시각이 밀린 비율 (정상 0.8 %)"
+            echo "  1) 재초기화 전에 지금 상태를 남긴다 -- TCB·SADC 레지스터(TCB 로그의 config/register 줄, MTHRSM·TSWSM·THR),"
+            echo "     계수율(heartbeat daq0/daq1), scripts/faultwatch.sh --status 출력"
+            echo "  2) 좁혀 가며 푼다 : usbreset 만 -> 확인 런 -> 안 풀리면 src/NOTICE_CODE_RUN.sh 만 -> 확인 런"
+            echo "     (감시자를 세우기 전 touch /Data_ssd/LOG/chainwatch.hold, 끝나면 rm -- CLAUDE.md 10)"
+            echo "  3) 급하면 12-06 22:16 의 재초기화 그대로 : 감시자 TERM -> NOTICE_CODE_RUN.sh -> usbreset 2~3 회"
+            echo "     -> 확인 런(TCB 로그 is aligned 8 줄) -> 감시자 재기동 (CLAUDE.md 11.246 표 5)"
+            echo "  4) 이 구간의 n<=5 사건은 물리 분석에서 뺀다. 뮤온 시각 컷(S_VETO_DeltaT 등)을 쓰는 분석은 표시한다"
+            echo "  5) 알람을 끄려면 :  scripts/daq-alarm.sh --silence   (지표가 돌아오면 trigger_fault_resolved 가 따로 온다)" ;;
+         trigger_fault_resolved)
+            echo "  트리거 고장 지표가 OK 로 연속 돌아왔다. 할 일은 없다."
+            echo "  알람이 아직 울리면 :  scripts/daq-alarm.sh --silence ;  표 :  scripts/faultwatch.sh --status" ;;
          rotate)
             echo "  정상적인 런 교체다. 할 일은 없다."
             echo "  계수율이 이전 런과 크게 다르면 그때만 볼 것 (위 '런 교체 상세')." ;;
@@ -393,7 +416,7 @@ case "$ACT" in
       #  params 에 목록이 없으면 예전 규칙(recovery_failed·fatal 만 expert) 그대로.
       WHO=routine
       if [ "$EXPERT_EVENTS" = "recovery_failed fatal" ]; then
-         case "$EVENT" in recovery_failed|fatal|no_events) WHO=expert ;; esac
+         case "$EVENT" in recovery_failed|fatal|no_events|trigger_fault|trigger_fault_resolved) WHO=expert ;; esac
       else
          case " $EXPERT_EVENTS " in *" $EVENT "*) WHO=both ;; esac
       fi
