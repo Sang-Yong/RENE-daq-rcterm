@@ -1073,6 +1073,20 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
   **§11.243 의 "535 가 아니라 무응답 끊김 → 계정 차단(추정)" 과 12-08 낮에 안내한 "rc=5 면 DisplayUnlockCaptcha" 는 같은 오독이었다.** 왜 11-27 01:37 부터 거부됐는지(앱 비밀번호 폐기 등)는 확인 못 함(추정).
 - 남은 것 : (사용자) 새 앱 비밀번호(myaccount.google.com/apppasswords, 2 단계 인증 필요)를 `config/notify.params` 의 `smtp_pass` 에 넣으면 5 분 안에 34 통이 나간다(전문가 목록으로는 2 통). (코드, 사용자 결정) `send_mail.py` 가 인증 거부를 rc 4 로 내도록 고치되, 그대로면 `mailq-send.sh` 가 rc 4 를 세어 5 회 뒤 큐를 `failed/` 로 보내므로 인증 실패 때는 그 회차를 멈추고 세지 않되 알람·chainwatch `--status` 로 한 번 알리는 처리가 같이 필요(§6). 보류 71 통은 Gmail 이 풀린 뒤 되돌릴지 버릴지 사용자 결정.
 
+**이어서 (12-08 17:39~17:45) — 새 앱 비밀번호로 메일 복구, 밀린 34 통 발송.** 정본 `/Data_ssd/LOG/harness/20261208_orchestrator_mailq-hold.md` 4 절. 수집·하드웨어 무접촉, 코드 변경 없음. 사용자가 새 앱 비밀번호를 `config/notify.params` 에 넣었다(내용은 적지 않는다).
+
+| 시각 (12-08) | 사건 (`/Data_ssd/LOG/mailq-send.log`) |
+|---|---|
+| 17:35:02 | 마지막 실패 회차 (rc=5) |
+| 17:39 | `config/notify.params` 수정 · 시험 발송 rc=0 (책임자) |
+| 17:40:28 | `/scratch/MAILQ` 회차 종료 : 보냄 8 · 실패 0 |
+| 17:41:34 · 17:45:22 | `/Data_ssd/LOG/MAILQ` 회차 종료 : 보냄 20 · 6 · 실패 0 |
+
+- 17:45:26 두 큐 대기 0 · sending 0 · failed 0. 큐에 남겼던 34 통 전부 발송. 전문가 목록 + 책임자 2 통(수신 13 명씩) : "동굴 실험실 케이블 문제 해결 — 수집 재개 run 4474, 런 4470~4473 폐기" · "동굴 계수율 이상(12-05 13:43~) · run 4474 PRD 일부 손실 · 12-06 22:16 보드 재초기화로 정상 복귀 · 00:00 MTHRSM 4 전환 예약". 나머지 32 통은 책임자 1 명.
+- 보류 71 통은 `/Data_ssd/LOG/MAILQ/held-20261208/` 에 그대로(발송 안 됨). 메일 공백 : 마지막 성공 11-27 00:37:13 -> 12-08 17:39 (약 11 일 17 시간).
+- 오후 작업 보고(16:xx 에 rc=5 로 못 보낸 것, 새 본문 `/Data_ssd/LOG/harness/20261208_mail-afternoon-body-v2.txt`)를 책임자 1 명에게 보냄 : `send_mail.py --to routine` rc=0 (`--dry-run` 으로 수신자 1 명 확인 뒤 한 번만).
+- 남은 것(사용자 결정) : `send_mail.py` 의 535 -> rc 5 오분류 수정(§6 백로그 그대로) · 보류 71 통 처분 · 새 알림 `trigger_fault` 를 전문가 목록에 공지할지.
+
 ### 2026-12-06 — 동굴 계수율 이상(12-05 13:43~) · run 4474 PRD 손실 · 보드 재초기화로 복귀 · 자정 MTHRSM 4 전환 예약
 
 #### 11.246 ★★ 동굴 FADC 계수율이 1.4 Hz 에서 30~50 Hz 로 올랐다 (12-05 13:43 경~) — SADC 가 못 따라와 run 4474 PRD 일부 손실 · 12-06 22:16 보드 재초기화(NOTICE + usbreset ×3)로 정상 복귀 · 00:00 MTHRSM 4 전환 예약 (사용자 지시 12-06 21:xx ~ 22:3x)
@@ -1358,7 +1372,7 @@ cron 은 그대로 둔다. hold 가 있고 tmux 가 없으니 chainwatch 는 아
 
 **이어서 (23:1x) — 메일이 11-27 01:37 부터 한 통도 안 나가고 있었다.** 마지막 성공 11-27 00:37:13 (sheetlog), 그 뒤 전부 `SMTPServerDisconnected: Connection unexpectedly closed` (rc 5).
 - 막힌 것 : `/Data_ssd/LOG/MAILQ` 33 통 + `/scratch/MAILQ` 2 통 (11-30 23:12 `netsync.sh --status`). 전부 책임자용(routine) — sheetlog · rotate 4466~4469 · backup_session · ★ 저장소 백업 '하드를 다 썼습니다'(11-27 10:32 런 329 개 남음 · 23:45 런 469 개 남음 — 13 회차는 11-27 에 두 하드가 차서 끝났다). 전문가용 경보(restart · fatal · rate)는 그 사이 생기지 않았다. 이 기록의 책임자 메일 본문은 `/Data_ssd/LOG/harness/20261130_mail-wind-array-body.txt` (큐에 안 들어가 자동 재발송 없음).
-- 좁힌 것 (메일 보내지 않고 시험) : smtp.gmail.com IPv4 587 인사말 · STARTTLS 정상, 465 TLS 인사말 정상, 그러나 **설정된 계정으로 login 하는 순간 587·465 둘 다 서버가 연결을 끊는다**. 535(비밀번호 거부)가 아니라 무응답 끊김 → 포트·망이 아니라 Google 계정 쪽 차단으로 본다(추정). ★ 12-08 정정 : 실제로는 535 였다 — smtplib 이 가렸다 (§11.247 이어서). IPv6 는 경로가 없다(Network is unreachable, 원래 그렇다).
+- 좁힌 것 (메일 보내지 않고 시험) : smtp.gmail.com IPv4 587 인사말 · STARTTLS 정상, 465 TLS 인사말 정상, 그러나 **설정된 계정으로 login 하는 순간 587·465 둘 다 서버가 연결을 끊는다**. 535(비밀번호 거부)가 아니라 무응답 끊김 → 포트·망이 아니라 Google 계정 쪽 차단으로 본다(추정). ★ 12-08 정정 : 실제로는 535 였다 — smtplib 이 가렸다 (§11.247 이어서). ★ 12-08 17:39 새 앱 비밀번호로 복구 (§11.247 이어서). IPv6 는 경로가 없다(Network is unreachable, 원래 그렇다).
 - 감시의 구멍 : `netsync.sh` 의 smtp 검사는 587 TCP 연결만 봐서 내내 'smtp=ok' 였고, `mailq-send.sh` 는 rc 5 를 망 실패로 보고 시도 횟수에 세지 않아 failed 로도 안 가 — 알림이 메일뿐이라 4 일 동안 아무도 몰랐다.
 - 사람이 할 것 : `config/notify.params` 의 `smtp_user` 구글 계정에 로그인해 보안 알림·앱 비밀번호를 확인하고, 필요하면 새 앱 비밀번호를 `smtp_pass` 에. 그러면 5 분 안에 큐 35 통이 한꺼번에 나간다(오래된 sheetlog 들을 먼저 지울지는 선택). 그동안 5 분마다 두 큐가 로그인을 한 번씩 시도한다(계정이 계속 의심받을 수 있다, 추정).
 
@@ -6475,8 +6489,8 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 
 **★ 2026-12-08 16:xx 기준** (§11.247. 12:5x 블록 아래는 직전 기록)
 - 수집 : run 4478 그대로 (phase running, `_all30_thr100_m4` MTHRSM 4, ~14.5 Hz, 다음 교체 12-09 00:01 경). faultwatch cron 가동 -- `scripts/faultwatch.sh --status` (96 묶음 전부 OK). run 4474 재병합 완료 (PRD 203,251, runcheck 완결).
-- 사용자 답을 기다리는 것 : ① ★ 분석 헤더 경로/내용 변경 -- (가) 새 트리 + DST 전 런 재생성 / (나) 옛 판 동결 / (다) 분석 담당자와 협의 (12-09 00:3x 부터 websummary 가 4477 에서 멎는다) ② 스택 정의 채택 여부와 물을 것 5 개 ③ PMT 10·23·21 현장 확인 (덱 https://claude.ai/artifact/2eQZ7SnfH5MW7uarodW4ug, 선 작업 전 chainwatch.hold) ④ Gmail 앱 비밀번호 (큐 34 통, 보류 71 통은 `/Data_ssd/LOG/MAILQ/held-20261208`; 원인은 비밀번호 거부(535) -> 새 앱 비밀번호만 넣으면 됨, 보류분 되돌릴지/버릴지는 그 뒤) ⑤ 저장소 서버 외장하드 독 (12-06 부터 USB 끊김 반복, 그대로) ⑥ 4474 시트 PRD(GB) 칸 · 4474 DST/metrics 재계산(헤더 결정 뒤).
-- faultwatch 의 실물 고장 첫 동작은 아직 못 봤다. 메일은 Gmail 로그인 막힘(rc 5)이라 큐에 쌓인다.
+- 사용자 답을 기다리는 것 : ① ★ 분석 헤더 경로/내용 변경 -- (가) 새 트리 + DST 전 런 재생성 / (나) 옛 판 동결 / (다) 분석 담당자와 협의 (12-09 00:3x 부터 websummary 가 4477 에서 멎는다) ② 스택 정의 채택 여부와 물을 것 5 개 ③ PMT 10·23·21 현장 확인 (덱 https://claude.ai/artifact/2eQZ7SnfH5MW7uarodW4ug, 선 작업 전 chainwatch.hold) ④ ✅ Gmail 은 12-08 17:39 새 앱 비밀번호로 복구(큐 0, 밀린 34 통 발송). 남은 결정은 보류 71 통(`/Data_ssd/LOG/MAILQ/held-20261208`) 처분 · `send_mail.py` 535 오분류 수정 여부 · 새 알림 trigger_fault 전문가 공지 여부 ⑤ 저장소 서버 외장하드 독 (12-06 부터 USB 끊김 반복, 그대로) ⑥ 4474 시트 PRD(GB) 칸 · 4474 DST/metrics 재계산(헤더 결정 뒤).
+- faultwatch 의 실물 고장 첫 동작은 아직 못 봤다. 메일은 12-08 17:39 에 복구돼 나간다.
 
 **★ 2026-12-08 12:5x 세션 종료 시점** (사용자가 터미널을 닫았다. 같은 대화는 저장소 디렉터리에서 `claude --continue` 또는 `claude --resume 6351e126-d44e-468b-8830-aa9b91891b5d` 로 이어진다. 상세는 §11.246)
 - 수집 : run 4478 (12-08 00:01:50~, `_all30_thr100_m4` = MTHRSM 4 · SADC THR 100x30, ~14.5 Hz, DRAM 8/8, 다음 교체 12-09 00:01 경). run 4477 은 12-07 00:01:14 ~ 12-08 00:01:03, onlbit 1, nfadc 1,217,868, 14.1 Hz, 로테이션 exit 0. 12-08 12:5x run 4478 sub 700~759 : n<4 0 Hz · n4~5 12.89 · n6 0.58 · n≥7 1.07 Hz (n = 켜진 SADC 채널 수) → 12-05 같은 트리거 고장 징후 없음.
@@ -6534,6 +6548,7 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 ```
 
 **최근에 크게 바뀐 것 열** (자세한 것은 각 절)
+§11.247 이어서  ★ 12-08 17:39 : 새 앱 비밀번호로 메일 복구, 밀린 34 통 발송(전문가 목록 2 통 포함), 보류 71 통은 held-20261208, 오후 작업 보고 책임자 발송 rc=0
 §11.247 이어서  ★ 12-08 17:2x : 낡은 큐 메일 71 통 보류(큐 34 통), Gmail rc=5 의 실제 원인은 비밀번호 거부(535) — smtplib 이 가림, 새 앱 비밀번호 필요
 §11.247         ★★ 12-08 오후 : faultwatch cron */10 가동(트리거 다중도 고장 재발 감시, 알림만, trigger_fault 는 전문가+책임자), run 4474 재병합 PRD 109,043 -> 203,251, 스택 정의 제안(판 1~9 · geo 0.3, 미채택), PMT 10·23·21 덱 14 장(동굴 첫 런부터 +201~222 ns), ★ 분석 트리 essential -> Essential 이름 변경으로 dst-build·metrics 컴파일 불가(사용자 결정 대기)
 §11.246         ★★ 12-06 : 동굴 FADC 계수율이 12-05 13:43 경부터 1.4 -> 30~50 Hz (n=2 같은 판 짝이 500 배, n>=7 불변), SADC 가 못 따라와 run 4474 PRD sub 999~1439 손실(FADC 원시 온전), 12-06 22:16 보드 재초기화(NOTICE + usbreset ×3, DRAM 8/8)로 1.3 Hz 복귀(run 4476, 전원 재투입 없음), 00:00 MTHRSM 6 -> 4 전환 예약, 수직 스택 판 정의 미확정, 경보 구멍(0.3 Hz ~ 20 kHz). ★ 분석 결론 = 트리거 다중도 판단 고장(추정, n≤5 가 판 안 실제 빛이나 MTHRSM 6 에서 받아짐, 뮤온 시각 30~240 ns 밀림), 4474 재병합 가능 94,209 사건, 12-07 00:00 MTHRSM 4 전환 완료(run 4477, ~14 Hz)
@@ -6698,7 +6713,7 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 | **모니터링 분석 헤더 경로/내용 결정 (사용자)** | 12-08 13:41 에 ojk 의 `analysis3/essential/` 이 `Essential/`, `helper_functions.cc` 가 `HelperFunctions.cc` 로 바뀌어 dst-build·metrics 가 컴파일 안 됨(rc 1). 헤더 내용도 바뀜(`S1_E_MAX_MEV` 12 -> 10 등). (가) 새 트리 + 전 런 DST 재생성 / (나) 옛 판 동결 / (다) 분석 담당자와 협의. 12-09 00:3x 부터 websummary 가 4477 에서 멎는다 | §11.247 |
 | **스택 정의 채택 + 물을 것 5 개 (사용자)** | 권고 1 안 : 판 1~9, 판 켜짐 = √(A·B) ≥ 0.3·√(MPV_A·MPV_B), 9 장 전부 (164.5 mHz). 판 1 위치·간격 / B1·B2 위치와 판 12·13 비껴 놓임 / 안쪽 2~8 여부 / 판 1~4 방사선원 | §11.247 |
 | **PMT 10·23·21 현장 확인 (사용자)** | 덱 14 장 `https://claude.ai/artifact/2eQZ7SnfH5MW7uarodW4ug`. 선 작업 전 `touch /Data_ssd/LOG/chainwatch.hold`. 고치면 faultwatch 의 `faultwatch_skip_channels` · `faultwatch_late_ns` 재조정 | §11.247 |
-| **Gmail 앱 비밀번호 (사용자)** | 원인은 연결이 아니라 비밀번호 거부(535). 큐 34 통(보류 71 통은 held-20261208). 새 앱 비밀번호만 `smtp_pass` 에 넣으면 5 분 안에 나감, 보류분은 그 뒤 결정. 새 알림 `trigger_fault` 가 전문가 목록에 간다는 공지는 Gmail 이 풀린 뒤 사용자 판단 | §11.247 |
+| ✅ (12-08 17:39 완료, §11.247 이어서) **Gmail 앱 비밀번호 + 큐 (사용자)** | 새 앱 비밀번호로 복구, 밀린 34 통 발송(큐 0). 남은 결정 셋 : 보류 71 통(`/Data_ssd/LOG/MAILQ/held-20261208`) 처분 · `send_mail.py` 535 -> rc 5 오분류 수정 · 새 알림 `trigger_fault` 를 전문가 목록에 공지할지 | §11.247 |
 | **4474 DST·metrics 재계산 · 시트 PRD(GB) (분석 헤더 결정 뒤)** | 캐시 두 파일은 옆으로 치움. 시트 4474 행 PRD(GB) 0.1 -> 약 0.25 는 우리 행, 사용자 결정 | §11.247 |
 | ✅ (12-08 15:44 완료, §11.247) **4474 재병합 (sub 998~1133, 94,209 사건, 사용자 결정)** | PRD sub 999~1439 가 빔. FADC 원시는 온전, 분석 결과 재병합으로 살릴 수 있는 것 94,209 사건(12-05 16:16~18:30, FADC sub 998~1133, n≥6 11,187), 18:30:33~23:37:02 의 375,835 사건은 SADC 없음(영구). 런 디렉터리 변경이라 승인 필요 (chainwatch.hold 와 함께) | §11.246 |
 | ✅ (12-08 16:0x cron 가동, `scripts/faultwatch.sh --status`, §11.247) **`fault-watch.sh` 정기 실행·알람 여부 (사용자 결정)** | `/Data_ssd/LOG/cave-20261203/rise-20261205/code/fault-watch.sh` (읽기 전용). 이른 피크 n≤5 율 정상 ≈ 0, 뮤온 시각 밀림 정상 0.8 % (2 % 넘으면 고장). 지금은 손으로만 돌린다. cron/chainwatch 에 넣고 알람·메일을 걸지 결정 | §11.246 |
@@ -6706,7 +6721,7 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 | **동굴 계수율 급증 경보 구멍 대책 (사용자)** | chainwatch 하한 0.3 Hz · 상한 20 kHz 경고라 1 -> 50 Hz(12-05 13:43~ 약 32 시간 무경보)를 못 잡음. 동굴용 상대 급증 기준 | §11.246 |
 | **CUPDAQ SADC 읽기 잠 상한 여부 · `chain_tailfinish` 재활성 시점 (사용자)** | 읽기 잠은 근본 처방(바이너리 변경 + 시험 런). ★ 12-05~06 run 4474 에서 읽기 잠(PID 적분항 windup 추정)이 실제 PRD 손실을 냈다(§11.246). tailfinish 는 현재 0 -- 4470·4472 폐기로 전제 충족, 켤지 사용자 결정 | §11.245 · §11.246 |
 | **케이블 수리 완료(12-04 23:3x) — PMT 10 · Type B PMT 21·23 등 MPV 는 4474 자료로 다시 (사용자·분석)** | ch10↔ch20(PMT 1/11) 입력 원위치 + PMT 17 케이블 교체. 오후 MPV 관찰은 폐기 런 기준이라 무효. 동굴 스택 판 간격·정렬 기록은 그대로 필요 | §11.245 |
-| **Gmail 앱 비밀번호 (사용자)** | 메일이 큐에만 쌓인다(§11.243). 12-04 기록은 메일을 보내지 않았고 배포 결정 뒤 따로 보낸다 | §11.243 · §11.245 |
+| ✅ (12-08 17:39 복구, §11.247 이어서) **Gmail 앱 비밀번호 (사용자)** | 메일이 큐에만 쌓인다(§11.243). 12-04 기록은 메일을 보내지 않았고 배포 결정 뒤 따로 보낸다 | §11.243 · §11.245 |
 | **★ 서버 이전 : 전원 내림 (사용자)** | 정리는 12-01 17:12 에 끝났다. ① (선택) GECO HV 채널 OFF · `scripts/pdu-power.sh off 1 2 3` ② DAQ PC `sudo umount /scratch` ③ 저장소 서버 root `umount /backup_hdd /backup_hdd_2` → `shutdown -h now` ④ DAQ PC `sudo shutdown -h now`. ①보다 먼저 GitHub push | §11.244 |
 | **★ 이전 뒤 복구 (사용자 + 다음 세션)** | 서버 10.0.0.10 확인 → `/scratch` → HV 망 → PDU(TCB 먼저) → NOTICE → usbreset 2 회 → 확인 런 → GECO 채널 ON → `scripts/daq-tmux.sh` → 배열 ≈ 0.155 확인 뒤 감시자 + `rm chainwatch.hold`. 외장하드는 새 RAW 하드 + PRD-011 로 `storage-backup-mount.sh` | §11.244 |
 | ✅ **(1) 옛 dataflow(90209)+backup-khu(3542929) 정지 · 새 dataflow 기동 완료 (22:33)** | 고아 rsync(883700)가 잠금 fd 를 쥐어 22:20 자동 재기동이 한 번 빠졌고, 22:32 사용자가 그것까지 세워 22:33:00 새 dataflow(pid 1454382) 기동 | §11.228 |
@@ -6715,7 +6730,7 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 | **드릴을 실제 망 차단으로 재실행 (사용자)** | 11-05 드릴은 망이 안 끊겨 단계 2·9 FAIL. `sudo nmcli connection down enp0s31f6` (케이블 금지 -- USB 보드를 건드린다). 이제 드릴 모드가 메일·시트를 억제하고 끝에 드릴 런 onlbit=0 | §11.229 · docs/AUTONOMY-DRILL.md |
 | **(2) 수집 재기동 뒤 자율 복구 드릴** | 전제 : 감시자 새 바이너리·시험 런·전문가 사전 공지. 망 차단은 `sudo nmcli connection down enp0s31f6` (daq_gateway 금지). `--with-power` 는 승인 뒤 | §11.228 · docs/AUTONOMY-DRILL.md |
 | **(3) 4432 `Merged` 584 G 삭제 여부 결정** | 재생 가능 캐시(§11.149) | §11.228 |
-| **★ 메일 발송 계정 확인 — 11-27 01:37 부터 메일 0 통 (사용자)** | Gmail 이 login 순간 연결을 끊는다(587·465 둘 다). 큐 35 통 대기(전부 책임자용, 백업 하드 가득 2 통 포함). 계정 보안 알림·앱 비밀번호 확인 → 새 앱 비밀번호를 `config/notify.params` 의 `smtp_pass` 에 | §11.243 |
+| ✅ (12-08 17:39 복구, §11.247 이어서) **★ 메일 발송 계정 확인 — 11-27 01:37 부터 메일 0 통 (사용자)** | Gmail 이 login 순간 연결을 끊는다(587·465 둘 다). 큐 35 통 대기(전부 책임자용, 백업 하드 가득 2 통 포함). 계정 보안 알림·앱 비밀번호 확인 → 새 앱 비밀번호를 `config/notify.params` 의 `smtp_pass` 에 | §11.243 |
 | **현장에서 판 1·2 와 판 11·12 위치 재고정 -> 30 분 런으로 지표 0.155 확인 (사용자)** | 강풍으로 11-29 01:08 부터 틀어짐(§11.243). 지표 (판1+판2)&판11 / 판11 AND 가 ≈ 0.155 로 돌아오면 정상, 0.124~0.128 이면 그대로 | §11.243 |
 | **수집 재개 (사용자 지시 또는 `rm /Data_ssd/LOG/chainwatch.hold`)** | 11-30 22:28 부터 대기. hold 를 지우면 30 분 안에 chainwatch 가 감시자를 다시 띄움. 재기동 전 현장 작업 끝났는지 확인, rcterm.params 는 `_userthr20261125` 그대로 | §11.243 |
 | **run 4467(11-29 01:08 이후)~4469 를 DB runlog 에 '배열 변화' 로 표시할지 (사용자 결정, 아직 안 함)** | 분석에서 제외할 구간 표시. 정상 구간은 ~ run 4467 sub 1201 | §11.243 |
