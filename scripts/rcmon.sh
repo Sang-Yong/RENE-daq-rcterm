@@ -23,6 +23,9 @@ STALE=${RCMON_STALE:-300}
 #  알람이 울리는 중이면 화면 맨 위에 띄운다. 소리를 못 듣는 자리에서도
 #  화면만 보면 알 수 있어야 한다. scripts/daq-alarm.sh 가 이 파일을 만든다.
 ALARM_STATE=${RCMON_ALARM_STATE:-/Data/LOG/daq-alarm.state}
+#  메일 인증 실패(mailq-send.authfail)도 화면에 ★ 한 줄 -- 메일로는 알릴 수 없는 고장이다 (2026-12-08)
+# shellcheck source=/dev/null
+. "$(cd "$(dirname "$0")" && pwd)/mailauth-lib.sh" 2>/dev/null || mailauth_status_line() { return 1; }
 
 cleanup() { printf '\033[?25h\n'; exit 0; }   # 커서 복구
 trap cleanup INT TERM
@@ -119,6 +122,7 @@ while true; do
       if [ "$maxar" -ge "${RCMON_ALARM_RATE:-30000}" ]; then echo "  ★★ 계수율 비정상 : ADC 별 최댓값 ${maxar} Hz ≥ 알람 기준 ${RCMON_ALARM_RATE:-30000} Hz — 잡음 트리거 의심 (chainwatch 가 알람·메일)"
       elif [ "$maxar" -ge "${RCMON_WARN_RATE:-20000}" ]; then echo "  ★ 경고 : 계수율이 높습니다 — ADC 별 최댓값 ${maxar} Hz ≥ ${RCMON_WARN_RATE:-20000} Hz"; fi
    fi
+   mailauth_status_line "  " || true
    printf '  %s\n' "$hbtxt"
    echo "  Ctrl-C : 이 화면만 종료 (DAQ 는 계속 돈다)"
 

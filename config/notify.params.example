@@ -96,6 +96,10 @@ on_trigger_fault    = both      # 트리거 다중도 고장 의심 (scripts/fau
 on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일 한 번
 on_faultwatch_stuck = mail      # faultwatch 가 여러 회차 진전 없음 (감시가 멎음). 책임자만 (아래 목록에 넣지 말 것)
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
+#  메일 로그인 거부 (send_mail rc 4 = 535, 2026-12-08). mailq-send.sh 가 읽는다.
+#  인증 실패는 메일 잘못이 아니라 큐를 그대로 두고, 상태 파일 /Data_ssd/LOG/mailq-send.authfail 을 남긴다.
+mail_auth_retry_min = 30        # 인증 실패가 이어지는 동안 다시 로그인하는 간격 [분]. 틀린 로그인을 줄인다
+mail_auth_alarm     = 0         # 1 이면 인증 실패 구간에 현장 알람을 한 번 (메일로는 알릴 수 없는 고장이다). 기본 꺼짐
 
 #  자율 복구 드릴 플래그 (scripts/autonomy-drill.sh 가 만들고 지운다, 2026-11-06).
 #  이 파일이 있고 그 안의 pid 가 살아 있으면(24 h 안) 드릴 중으로 본다 :

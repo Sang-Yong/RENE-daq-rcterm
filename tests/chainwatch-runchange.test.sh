@@ -111,6 +111,19 @@ echo "[9] --status 에 last_run 이 보인다"
 out=$("$CW" --gate on --heartbeat "$HB" --state "$ST" --dbfile "$DB" --status 2>/dev/null)
 check "status 출력"      'printf "%s" "$out" | grep -q "4345"'
 
+echo "[9b] 메일 인증 실패 상태 파일이 있으면 --status 와 rcmon 화면에 ★ 한 줄 (2026-12-08)"
+export MAILQ_AUTH_STATE=$T/mailq-authfail
+out=$("$CW" --gate on --heartbeat "$HB" --state "$ST" --dbfile "$DB" --status 2>/dev/null)
+check "상태 파일 없으면 ★ 줄 없음"   '! printf "%s" "$out" | grep -q "메일 인증 실패"'
+printf 'first=%s\nlast=%s\ncount=2\nalarmed=0\nreply=535 5.7.8 x\n' "$(( $(date +%s) - 3700 ))" "$(date +%s)" > "$MAILQ_AUTH_STATE"
+out=$("$CW" --gate on --heartbeat "$HB" --state "$ST" --dbfile "$DB" --status 2>/dev/null)
+check "chainwatch --status ★ 1 시간째" 'printf "%s" "$out" | grep -q "★ 메일 인증 실패 1 시간 1 분째 — 알림 메일이 나가지 않는다"'
+out=$(timeout 2 bash "$DIR/scripts/rcmon.sh" "$HB" 1 2>/dev/null)
+check "rcmon 화면 ★ 줄"            'printf "%s" "$out" | grep -q "★ 메일 인증 실패"'
+rm -f "$MAILQ_AUTH_STATE"
+out=$(timeout 2 bash "$DIR/scripts/rcmon.sh" "$HB" 1 2>/dev/null)
+check "rcmon : 상태 파일 없으면 없음" '! printf "%s" "$out" | grep -q "메일 인증 실패"'
+
 echo "[10] daq-notify 수신자 규칙 (params 의 mail_expert_events)"
 P=$T/notify.params
 cat > "$P" <<EOF2

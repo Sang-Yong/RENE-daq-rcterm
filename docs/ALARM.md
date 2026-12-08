@@ -124,6 +124,11 @@ pane 은 번호가 아니라 **제목의 열쇠말**(supervisor · postrun · da
 메일    daq-notify.sh 가 못 보낸 메일(망·인증 실패)을 /Data_ssd/LOG/MAILQ 에 쌓는다 (설정 오류 rc 2·3 은 쌓지 않는다)
         mailq-send.sh (cron 5분) 가 /scratch/MAILQ 와 함께 비운다.
         ★ 망 실패(send_mail rc 5)는 시도 횟수에 세지 않는다 -- 예전엔 25분 끊기면 큐가 통째로 failed/ 로 갔다
+        ★ 인증 실패(send_mail rc 4 = 비밀번호 거부 535)도 세지 않는다 (2026-12-08). 그 회차를 멈추고
+          /Data_ssd/LOG/mailq-send.authfail 에 처음·마지막 시각·횟수·서버 응답을 남긴다. 이어지는 동안은
+          mail_auth_retry_min(기본 30 분)에 한 번만 다시 로그인한다. 성공하면 '인증 복구 (N 시간 M 분, 밀린 K 통)'
+          mailq-send --status · chainwatch --status · rcmon 화면에 ★ '메일 인증 실패 N 시간째' 한 줄.
+          mail_auth_alarm = 1 이면 그 구간에 알람 한 번 (기본 꺼짐)
         큐 상한 500 통 (넘치면 오래된 것부터 failed/)
         도배 방지 표식은 보냈거나 쌓은 뒤에만 남긴다
 netsync cron */5 :  dns · smtp:587 · sheets:443 · ssh khu 를 재고 /Data_ssd/LOG/netsync.state 에 net=up|down
@@ -195,6 +200,13 @@ python3 tools/notify/send_mail.py --params config/notify.params --to expert \
 535 5.7.8 Username and Password not accepted.
 https://support.google.com/mail/?p=BadCredentials
 ```
+
+★ send_mail.py 는 이 거부를 **rc 4 `SMTP 인증 실패 (로그인 거부, rc 4) : 서버 응답 '535 5.7.8 …'`** 로 찍는다
+(2026-12-08 부터). 그 전에는 파이썬 `smtplib.login()` 이 PLAIN 535 뒤 같은 연결에서 LOGIN 을 또 시도하고
+Gmail 이 그 두 번째 AUTH 에서 끊어, `SMTP 발송 실패 (연결) … Connection unexpectedly closed` / rc 5 로
+가려졌다 (11-27 ~ 12-08 의 11 일). 지금은 광고된 방식 하나로 한 번만 로그인한다.
+`SMTP 발송 실패 (연결, 로그인 단계에서 끊김 …)` 이면 535 없이 로그인 도중 끊긴 것이다 — 망일 수도,
+거부일 수도 있다.
 
 **메일이 실패해도 알람은 울린다.** 일부러 그렇게 나눠 두었다 —
 소리는 소리대로 나야 한다. 실측으로 확인했다.

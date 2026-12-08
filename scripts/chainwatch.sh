@@ -46,6 +46,9 @@ set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 NOTIFY=$DIR/scripts/daq-notify.sh
 PARAMS=$DIR/config/notify.params
+#  메일 인증 실패(mailq-send.authfail) 를 --status 에 ★ 한 줄로 (2026-12-08). 없으면 조용히 넘어간다
+# shellcheck source=/dev/null
+. "$DIR/scripts/mailauth-lib.sh" 2>/dev/null || mailauth_status_line() { return 1; }
 
 STATE=${CHAINWATCH_STATE:-/Data_ssd/LOG/chainwatch.state}
 LOG=${CHAINWATCH_LOG:-/Data_ssd/LOG/chainwatch.log}
@@ -812,6 +815,7 @@ if [ "$STATUS" -eq 1 ]; then
       elif [ "$SUPKIND" = manual ]; then echo "  감시자      : 없음 (사람이 세웠다) -- chain_sup_restart_manual=1 : 멈춤 파일이 없으면 ${SUP_RESTART_AFTER_MIN}분 뒤 다시 띄운다 ($(st_get manual_restart_msg | sed 's/.*자동 재기동 : //' | grep . || echo "아직 회차 전"))"
       else echo "  감시자      : 없음 (사람이 세웠다 -- chain_sup_restart_manual=0 이라 다시 띄우지 않는다)"; fi
    fi
+   mailauth_status_line "  " || true
    [ -e "$HOLD" ] && echo "  ★ 멈춤 파일 : $HOLD -- pane 자동 재기동을 하지 않는다 (알림은 나간다)"
    echo "  꼬리 마감   : chain_tailfinish=$TAIL_FINISH  (상세 : scripts/tailfinish.sh --status)"
    echo "  자동 재기동 : postrun/dataflow chain_autorestart=$AUTORESTART · 감시자 chain_sup_autorestart=$SUP_AUTORESTART (하루 ${SUP_RESTART_DAILY} 회, 끝난 뒤 ${SUP_RESTART_AFTER_MIN}분) · 마지막 $(for k in postrun dataflow supervisor; do t=$(st_get autorestart_$k); printf '%s=%s ' $k "$( [ -n "$t" ] && date -d @"$t" '+%m-%d %H:%M' || echo -)"; done)"
