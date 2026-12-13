@@ -226,3 +226,12 @@ faultwatch_max_subruns   = 300         # 한 회차에 읽는 서브런 상한 (
 faultwatch_dir           = /Data_ssd/LOG/faultwatch
 faultwatch_noprog_max    = 6           # 읽을 서브런이 있는데 진전 없는 회차가 이만큼 연속이면 faultwatch_stuck 한 번
 #  faultwatch_early_ns = 450 · faultwatch_late_ns = 648 · faultwatch_skip_channels = 15,22,25 (동굴 지연 채널, 뮤온 중앙값에서 뺀다)
+
+# ---------------------------------------------------------------------
+#  minerwatch -- ssh 로그인 감시 (scripts/minerwatch.sh, cron */10, 2026-12-14 §11.249)
+#    이 키가 없으면 로그인 검사는 꺼진다 (채굴기·위장 프로세스·임시 폴더·/dev/shm noexec 검사는 그대로 돈다).
+#    허용 목록 밖 계정의 ssh 로그인 = 강한 징후 ([보안] 메일, 같은 징후 6 시간마다).
+#    (계정, 주소 앞 두 옥텟) 짝이 처음 보이면 = 참고 메일 한 번. 기준선은 /Data_ssd/LOG/minerwatch.logins
+#    (없으면 첫 회차가 journal 전체로 만들고 알리지 않는다). journal 은 frontend(wheel)가 읽을 수 있어야 한다.
+# ---------------------------------------------------------------------
+#minerwatch_login_users = frontend ojk cheong
