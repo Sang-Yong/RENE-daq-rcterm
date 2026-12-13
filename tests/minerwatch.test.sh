@@ -179,7 +179,7 @@ case_env m2a; echo "$S/VetoPairTables_C.so" > "$T/find.so"
 for i in 1 2 3 4 5 6; do if [ $((i % 2)) = 1 ]; then mw "$T/find.weak"; else mw "$T/find.so"; fi; done
 chk "{so,sh} <-> {so} 6 회차 : 참고 1 통" "[ \$(nm \$MW_MAILLOG) = 1 ]"
 case_env m2b; for i in 1 2 3 4 5 6; do if [ $((i % 2)) = 1 ]; then PSF=$T/ps.ld mw "$T/find.weak"; else mw "$T/find.weak"; fi; done
-chk "강이 생겼다 사라졌다 6 회차 : 메일 1 통 (강 1)" "[ \$(nm \$MW_MAILLOG) = 1 ] && grep -qF '채굴기·위장' \$MW_MAILLOG"
+chk "강이 한 회차씩 깜빡이는 6 회차 (해소 1 회차) : 메일 1 통 (강 1)" "[ \$(nm \$MW_MAILLOG) = 1 ] && grep -qF '채굴기·위장' \$MW_MAILLOG"
 chk "해소 뒤에도 last_sig 를 남긴다" "grep -q '^last_sig=B' \$MINERWATCH_LOGDIR/minerwatch.state"
 case_env m2c; cp "$S/run_codex.sh" "$S/grow.sh"; echo "$S/grow.sh" > "$T/find.grow"; mw "$T/find.grow"
 echo "# 한 줄 더" >> "$S/grow.sh"; touch -d '1 minute ago' "$S/grow.sh"; mw "$T/find.grow"
@@ -218,6 +218,33 @@ case_env seed; mkdir -p "$MINERWATCH_LOGDIR"; printf 'sig=Ba984a1ce\nlast_mail=%
 mw "$T/find.weak" --seed-weak >/dev/null; chk "--seed-weak : 상태 파일은 그대로" "[ \$(nm \$MINERWATCH_LOGDIR/minerwatch.state) = 2 ]"
 mw "$T/find.weak"; chk "--seed-weak 뒤 첫 회차 : 메일 0" "[ \$(nm \$MW_MAILLOG) = 0 ]"
 chk "상태 파일에 임시 파일 잔재 없음" "! ls \$MINERWATCH_LOGDIR | grep -q tmp"
+
+echo "[23] R1 : 정리 뒤 재발 -- 해소가 2 회차 이상 이어진 뒤 같은 서명이 돌아오면 6 시간 안이라도 '재발' 메일"
+case_env r1re; : > "$T/find.none"; echo "$S/tool" > "$T/find.tool"
+mw "$T/find.tool"; chk "강 1 통" "[ \$(nm \$MW_MAILLOG) = 1 ]"
+mw "$T/find.none"; mw "$T/find.none"; chk "해소 2 회차 : clear_runs=2" "grep -q '^clear_runs=2' \$MINERWATCH_LOGDIR/minerwatch.state"
+mw "$T/find.tool"; chk "같은 서명 재발 : +1 통, 제목에 '재발'" "[ \$(nm \$MW_MAILLOG) = 2 ] && tail -1 \$MW_MAILLOG | grep -qF '징후 재발'"
+chk "본문에 '재발' 안내" "lastbody | grep -qF '★ 재발'"
+mw "$T/find.tool"; chk "재발 뒤 계속 살아 있으면 6 시간 규칙 (생략)" "[ \$(nm \$MW_MAILLOG) = 2 ]"
+sed -i 's/^last_mail=.*/last_mail=1/' "$MINERWATCH_LOGDIR/minerwatch.state"; mw "$T/find.tool"
+chk "6 시간 뒤엔 보통 제목으로 다시" "[ \$(nm \$MW_MAILLOG) = 3 ] && ! tail -1 \$MW_MAILLOG | grep -qF '재발'"
+mw "$T/find.none"; mw "$T/find.tool"; chk "한 회차만 빠졌다 돌아온 것(깜빡임)은 생략" "[ \$(nm \$MW_MAILLOG) = 3 ]"
+mw "$T/find.none"; mw "$T/find.none"; echo "$S/sshd" > "$T/find.other"; mw "$T/find.other"
+chk "해소 뒤 다른 서명은 곧바로 (재발 아님)" "[ \$(nm \$MW_MAILLOG) = 4 ] && ! tail -1 \$MW_MAILLOG | grep -qF '재발'"
+
+echo "[24] 깨진 minerwatch.weak 줄은 버리고 나머지는 지킨다"
+case_env wbad; mw "$T/find.weak"; printf '1 2\t/x/broken\nabc\t/x/also\n' >> "$MINERWATCH_LOGDIR/minerwatch.weak"; mw "$T/find.weak"
+chk "참고 메일 늘지 않음 (1 통)" "[ \$(nm \$MW_MAILLOG) = 1 ]"
+chk "좋은 줄 2 개 유지, 깨진 줄 사라짐" "[ \$(nm \$MINERWATCH_LOGDIR/minerwatch.weak) = 2 ] && ! grep -qF broken \$MINERWATCH_LOGDIR/minerwatch.weak"
+
+echo "[25] --seed-weak 화면 : 강한 징후가 있으면 알린다"
+case_env seed2; out=$(mw "$T/find.mixed" --seed-weak); chk "강한 징후 경고 줄" "[[ \"\$out\" == *'강한 징후가 있다'* ]]"
+case_env seed3; out=$(mw "$T/find.weak" --seed-weak); chk "약만이면 경고 없음" "[[ \"\$out\" != *'강한 징후가 있다'* ]]"
+
+echo "[26] 2 라운드 형식 상태 (clear_runs 없음) 에서 시작"
+case_env r2fmt; mkdir -p "$MINERWATCH_LOGDIR"
+printf 'sig=\nlast_mail=%s\nlast_sig=Bdeadbeef\nweak_seen=\nd_seen=\nlogin_cursor=\nlogin_err=\n' "$(date +%s)" > "$MINERWATCH_LOGDIR/minerwatch.state"
+mw "$T/find.tool"; chk "exit 0, 강 1 통, clear_runs=0 기록" "[ \$? = 0 ] && [ \$(nm \$MW_MAILLOG) = 1 ] && grep -q '^clear_runs=0' \$MINERWATCH_LOGDIR/minerwatch.state"
 
 EV=/Data_ssd/LOG/security-20261009
 if [ -r "$EV/rcu-sched.bin" ] && [ -r "$EV/dev-shm-sshd.watchdog.sh" ]; then

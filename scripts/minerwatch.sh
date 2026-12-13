@@ -6,6 +6,8 @@
 #     minerwatch.sh --dry-run    검사 + 메일 본문을 찍되 보내지 않는다 (로그·상태·기준선 안 건드림)
 #     minerwatch.sh --seed-weak  지금 보이는 약 항목을 '알린 것' 으로 기억만 한다 (메일 없음. 배포 첫 회차의 참고 메일을 피할 때)
 #     minerwatch.sh --install-cron
+#   강 메일 억제 : 같은 서명은 6 시간에 한 번. 단 강한 징후가 없는 회차가 2 번(MINERWATCH_REARM_RUNS) 이상 이어진 뒤 같은 서명이
+#     다시 나타나면 6 시간 안이라도 '[보안] … 징후 재발' 로 보낸다 (정리 뒤 cron·watchdog 가 되살린 꼴). 한 회차만 빠졌다 돌아온 것은 생략.
 #   징후 -- 강(strong) 은 [보안] 메일을 같은 징후 6 시간마다, 약(weak) 은 [보안·참고] 메일을 새 경로·새 접속이 생길 때만 (2026-12-14, §11.249) :
 #     A  (강) 명령줄이 ./sshd ./rcu-sched ./kworker 처럼 상대 경로로 뜬 시스템 이름 (진짜는 /usr/sbin/sshd, 커널 스레드는 [rcu_sched])
 #     B  /dev/shm · /tmp/.* · /var/tmp/.* 안의 실행 권한 파일. 파일마다 '소유자 크기 mtime 종류 경로' 와 판정 이유를 싣는다
@@ -41,7 +43,7 @@ case "${1:-}" in --status) MODE=status;; --dry-run) MODE=dry;; --seed-weak) MODE
       cur=$(crontab -l 2>/dev/null); printf '%s\n' "$cur" | grep -q 'minerwatch.sh' && { echo "이미 등록돼 있다"; exit 0; }
       cp <(printf '%s\n' "$cur") "$HOME/crontab.bak-$(date +%Y%m%d%H%M%S)" 2>/dev/null
       { printf '%s\n' "$cur"; printf '# 채굴기·위장 프로세스 감시 (CLAUDE.md 11.210). 상태 : scripts/minerwatch.sh --status\n*/10 * * * * %s/scripts/minerwatch.sh >/dev/null 2>&1\n' "$DIR"; } | crontab - && echo "등록했다 (*/10)"; exit $? ;;
-   -h|--help) sed -n '2,30p' "$0"; exit 0;; *) echo "모르는 옵션 : $1"; exit 1;; esac
+   -h|--help) sed -n '2,32p' "$0"; exit 0;; *) echo "모르는 옵션 : $1"; exit 1;; esac
 [ "$MODE" = run ] && mkdir -p "$LOGDIR" 2>/dev/null
 log() { [ "$MODE" = run ] && printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; return 0; }
 st() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | tail -1; }        # 상태 파일 읽기. 옛 형식(sig= last_mail= 두 줄)도 그대로 읽힌다
@@ -151,7 +153,7 @@ fi
 #   새 경로가 생길 때만 참고 메일. 크기·mtime 이 바뀌어도 같은 경로면 다시 보내지 않는다. 안 보인 지 WEAK_FORGET_D 일 지난 경로는 잊는다.
 now=$(date +%s)
 declare -A KNOWN=()
-if [ -f "$WEAKF" ]; then while IFS="$TAB" read -r t pth; do [ -n "$pth" ] && KNOWN["$pth"]=$t; done < "$WEAKF"
+if [ -f "$WEAKF" ]; then while IFS="$TAB" read -r t pth; do [[ "$t" =~ ^[0-9]+$ ]] && [ -n "$pth" ] && KNOWN["$pth"]=$t; done < "$WEAKF"   # 시각 칸이 숫자가 아닌 줄은 버린다
 elif [ ${#WP[@]} -gt 0 ] && [ -n "$(st weak_mailed)" ] && \
      [ "$(st weak_mailed)" = "W$(md8 "$(printf '%s\n' "${WP[@]}" | sort)")" ]; then   # 1 라운드 형식 상태 : 그때 알린 목록이 지금과 같으면 알린 것으로 친다
    for pth in "${WP[@]}"; do KNOWN["$pth"]=$now; done; WEAK_MIGRATED=1
@@ -166,7 +168,9 @@ save_weak() { [ "$MODE" = run ] || [ "$MODE" = seed ] || return 0
 
 if [ "$MODE" = seed ]; then
    mkdir -p "$LOGDIR"; mark_weak "${WP[@]}"; save_weak
-   echo "지금 보이는 약 항목 ${#WP[@]} 개를 '알린 것' 으로 심었다 -> $WEAKF (메일 없음)"; printf '%s\n' "$BW"; exit 0
+   echo "지금 보이는 약 항목 ${#WP[@]} 개를 '알린 것' 으로 심었다 -> $WEAKF (메일 없음)"; printf '%s\n' "$BW"
+   [ -n "$A$BS$C$N" ] && echo "★ 강한 징후가 있다 -- 이것은 심지 않는다 (다음 회차에 [보안] 메일이 나간다). scripts/minerwatch.sh --status 로 볼 것"
+   exit 0
 fi
 
 # ---- 본문과 서명 ----
@@ -196,13 +200,16 @@ fi
 # 상태 : sig = 지금 강 서명(없으면 빈 값) · last_sig/last_mail = 마지막으로 보낸 강 서명과 시각 (해소 뒤에도 남긴다)
 prev=$(st sig); lastm=$(st last_mail); lastm=${lastm:-0}; lastsig=$(st last_sig)
 [ -z "$lastsig" ] && [ "$lastm" != 0 ] && lastsig=$prev        # 옛 형식(sig= last_mail= 두 줄) : 그 sig 가 마지막으로 보낸 것
+clr=$(st clear_runs); [[ "$clr" =~ ^[0-9]+$ ]] || clr=0          # 강한 징후가 없던 회차가 몇 번 이어졌나 (옛 형식·1·2 라운드 형식엔 없다 -> 0)
+REARM=${MINERWATCH_REARM_RUNS:-2}   # 해소가 이만큼 회차 이어진 뒤 같은 서명이 다시 나타나면 6 시간 안이라도 '재발' 로 보낸다
 wseen=$(st weak_seen); dseen=$(st d_seen); lcur=$(st login_cursor); lerr=$(st login_err)
 login_ok=1      # 로그인 항목을 실은 메일이 실패하면 커서·기준선을 그대로 두어 다음 회차에 다시 잡는다
 dsig=""; [ -n "$D" ] && dsig=$(md8 "$(printf '%s\n' "$D" | awk '{print $2, $3}')")
 wsig=""; [ ${#WNEWP[@]} -gt 0 ] && wsig="W$(md8 "$(printf '%s\n' "${WNEWP[@]}" | sort)")"
 save_state() { [ "$MODE" = run ] || return 0
-   printf 'sig=%s\nlast_mail=%s\nlast_sig=%s\nweak_seen=%s\nd_seen=%s\nlogin_cursor=%s\nlogin_err=%s\n' \
-      "$sig" "$lastm" "$lastsig" "$wsig" "$dsig" "$lcur" "$lerr" > "$STATE.tmp.$$" && mv -f "$STATE.tmp.$$" "$STATE"; }
+   local c=0; [ -z "$sig" ] && c=$((clr + 1))
+   printf 'sig=%s\nlast_mail=%s\nlast_sig=%s\nclear_runs=%s\nweak_seen=%s\nd_seen=%s\nlogin_cursor=%s\nlogin_err=%s\n' \
+      "$sig" "$lastm" "$lastsig" "$c" "$wsig" "$dsig" "$lcur" "$lerr" > "$STATE.tmp.$$" && mv -f "$STATE.tmp.$$" "$STATE"; }
 send() { python3 "$MAIL" --params "$PARAMS" --to routine --subject "$1" --body-file "$2" >> "$LOG" 2>&1; }   # $1 제목 $2 본문 파일
 
 # 로그 : 강은 [WARN] 매 회차, 새 약 항목·D·journal 사유는 바뀔 때만 [INFO]
@@ -220,7 +227,8 @@ if [ -z "$sig" ]; then
    [ -n "$prev" ] && log "[OK  ] 강한 징후 해소 (이전 $prev)"
 else
    log "[WARN] 징후 $sig : $(printf '%b' "$body" | tr '\n' ';' | cut -c1-400)"
-   if [ "$sig" = "$lastsig" ] && [ $((now - lastm)) -lt "$EVERY" ]; then log "[MAIL] 생략 (같은 징후, $(( (now - lastm) / 60 )) 분 전)"
+   again=""; [ "$sig" = "$lastsig" ] && [ "$clr" -ge "$REARM" ] && again=" 재발"     # 정리 뒤 cron·watchdog 가 같은 자리에 되살린 꼴
+   if [ "$sig" = "$lastsig" ] && [ $((now - lastm)) -lt "$EVERY" ] && [ -z "$again" ]; then log "[MAIL] 생략 (같은 징후, $(( (now - lastm) / 60 )) 분 전)"
    else
       text="DAQ PC 에서 채굴기·위장 프로세스 징후가 보입니다 ($(date '+%F %T')). minerwatch 는 frontend 권한이라 세우지 못합니다 -- root 로 확인하세요.
 
@@ -228,6 +236,8 @@ $(printf '%b' "$body")"
       [ -n "$wall" ] && text+="
 (참고 -- 아래는 채굴기 징후가 아닙니다)
 $(printf '%b' "$wall")"
+      [ -n "$again" ] && text+="
+★ 재발 : 같은 징후가 ${clr} 회차(약 $((clr * 10)) 분) 없다가 다시 나타났다 -- 정리 뒤 cron·watchdog 가 되살렸을 수 있다 (그 계정의 crontab · @reboot · systemd 사용자 타이머 · ~/.bashrc 를 볼 것)."
       text+="
 무엇을 하면 되나 (root) :
   사건 기록·확인 순서 : $DOCS
@@ -235,8 +245,8 @@ $(printf '%b' "$wall")"
   정리 뒤 : sudo bash /Data_ssd/LOG/security-20261009/harden-root.sh --apply
 지난 사례 : CLAUDE.md §11.209 (2026-09-10 sklee 계정 XMRig). 로그 : $LOG"
       if [ "$MODE" = dry ]; then printf '%s\n' "$text"; strong_sent=2
-      elif send "[보안] 채굴기·위장 프로세스 징후 ($sig)" <(printf '%s\n' "$text"); then
-         log "[MAIL] 보냄 $sig"; lastm=$now; lastsig=$sig; strong_sent=1; mark_weak "${WP[@]}"
+      elif send "[보안] 채굴기·위장 프로세스 징후$again ($sig)" <(printf '%s\n' "$text"); then
+         log "[MAIL] 보냄$again $sig"; lastm=$now; lastsig=$sig; strong_sent=1; mark_weak "${WP[@]}"
          mapfile -t _sp < <(printf '%s' "$BSP"); mark_weak "${_sp[@]}"   # 강으로 알린 경로가 나중에 약으로 내려와도 다시 안 알린다
       else log "[WARN] 메일 실패"; [ -n "$LS$LW" ] && login_ok=0; fi
    fi
