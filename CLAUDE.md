@@ -618,7 +618,7 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
   있으면 실패 처리. ② `rebuild_backup_sheet.py` 의 `batch_clear A{n+2}:Z{old_n+5}` 가 꽉 찬 탭에서 행이 줄면 그리드를 넘을 수 있다 ->
   끝 행을 `min(old_n+5, ws.row_count)` 로. ③ 추가 경로에 '쓰기 전 시트 전체 백업'(§11.5 규칙 4)이 원래부터 없다. ④ 되대조의 Run 비교를 숫자 비교로
 - **journald 를 영속으로** (`/etc/systemd/journald.conf` `Storage=persistent`, root) — 지금은 휘발성이라 비정상 종료(정전 등) 직전 로그가 없다 (§11.225) ★ 12-14 `harden2-root.sh` 5 번으로 준비(사용자 실행 대기, §11.249)
-- **harden2-root.sh 적용 (사용자, 12-14)** : 04:04 `--apply all` 로 1·2·4·5 적용, 3 번(방화벽)은 NM/firewalld 존 불일치로 안전하게 멈춤 -> 고친 판으로 `--apply 3 4 --lock sklee` 재실행 대기. 적용 뒤 확인 넷 -- ① `fail2ban-regex` 가 sshd-session 줄을 맞추는지 ✅(200/200) ② NM "프로파일 1" 의 zone(hvnet) · interface-name (프로파일은 맞고 런타임 존이 public -- 재실행에서) ③ `ss -K` 전후 GECO 바깥 소켓 (재실행 뒤) ④ GECO 화면 HV 전압·전류 평소 값 (사용자). 열린 구멍 가~바 전체는 §11.249 (마 = 남의 키는 12-14 해소)
+- **harden2-root.sh 적용 (사용자, 12-14)** : 04:04 `--apply all` 로 1·2·4·5 적용, 3 번(방화벽)은 NM/firewalld 존 불일치로 안전하게 멈춤 -> 고친 판으로 `--apply 3 4 --lock sklee` 재실행 대기. 적용 뒤 확인 넷 -- ① `fail2ban-regex` 가 sshd-session 줄을 맞추는지 ✅(200/200) ② NM "프로파일 1" 의 zone(hvnet) · interface-name (프로파일은 맞고 런타임 존이 public -- 재실행에서) ③ `ss -K` 전후 GECO 바깥 소켓 (재실행 뒤) ④ GECO 화면 HV 전압·전류 평소 값 (사용자). 열린 구멍 가~바 전체는 §11.249 (마 = 남의 키는 12-14 해소) ★ 12-14 04:50 재실행(`--apply 3 4 --lock sklee`) 결과 : ② ✅ 프로파일 zone hvnet · interface-name 고정, 런타임 hvnet(`nmcli device modify` 로 적용) ③ ✅ `ss -K` 전 16 -> 후 바깥 0 · 크레이트 1, 경희대 프로브 4527~4530 닫힘 · 50022 열림 ④ GECO 화면 HV 값은 사용자 확인 대기. sklee 잠금 완료(§11.249 이어서 04:50)
 - **ssh 키 전용 전환 (harden2 6 번)** : ojk 가 키를 넣은 뒤 (12-14, §11.249)
 - **minerwatch 알려진 한계 (12-14, §11.249)** : 채굴 문자열 앞 16 MB만 · 같은 초 커서 뒤 줄 · 강 메일 실패 뒤 재시도 · 공백 든 경로의 명령줄 규칙 · 0700 디렉터리 안 · LD_PRELOAD/python 으로 읽는 .so 는 '실행 중' 으로 안 봄 · IPv6(`::1`) 은 기준선에 `frontend :` 로 적힘(대역 키가 ':') · 세션 자신의 확인용 ssh 로그인도 `[보안·참고]` 참고 메일을 낸다(12-14 04:20)
 - **monitor-daily 시험의 `[FN] 줄` 문구가 낡았다** (8.5-12 → 8.5-10) — 실패 1 건, 기능 문제 아님 (§11.222)
@@ -754,7 +754,7 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 - **★ 동굴에서 계수율이 수십 배 오르고 n=2 같은 판 짝이 넘치면 보드 재초기화로 풀렸다** (12-06 : NOTICE_CODE_RUN.sh + usbreset, 확인 런에서 `is aligned` 8 줄 확인 -- 이번엔 usbreset 3 회째에 DRAM 정렬, PDU 전원 재투입 불필요) -- **런 교체(설정 재기록 · pedestal 재측정)만으로는 안 풀렸다** (§11.246). 12-08 22:3x 에도 NOTICE + usbreset 2 회 뒤 DRAM 0/8, 3 회째 8/8 (§11.248).
 - **★ minerwatch 메일은 제목으로 가른다** (12-14 개정, §11.249) : `[보안]` = 강(확인 필요) · `[보안·참고]` = 약(채굴기 아님, 새 경로일 때 한 번) · `… 징후 재발` = 정리 뒤 되살아남. 상태 `scripts/minerwatch.sh --status`.
 - **★ 채굴기 신고가 오면 볼 순서** : `minerwatch.sh --status` → 부하·`ps` → pcp 기록(`/var/log/pcp/pmlogger/rocky9`, `pmrep -a <날짜> kernel.all.load`)으로 과거 부하 → journal(frontend 가 읽는다)의 ssh Accepted → `/var/log/secure*` 는 root (§11.249).
-- **★ 장비 망 어댑터(HV 등)를 public 존에 두지 말 것** -- GECO 포트 4527 이 인터넷에 열려 있었다(§11.249). 차단은 harden2 3 번.
+- **★ 장비 망 어댑터(HV 등)를 public 존에 두지 말 것** -- GECO 포트 4527 이 인터넷에 열려 있었다(§11.249). 차단은 harden2 3 번. ★ 12-14 04:50 hvnet 존으로 분리 완료(크레이트 192.168.0.39 -> 4527-4530 만 허용, public 에서 4527 제거, 경희대 프로브로 닫힘 확인).
 - **★ (harden2 적용 뒤) `firewall-cmd --reload` 를 하면 fail2ban 차단이 지워진다** -- 뒤에 `systemctl restart fail2ban`.
 - **★ NM 이 관리하는 어댑터의 firewalld 존은 프로파일(`nmcli … connection.zone` · `firewall-cmd --permanent --change-interface`)만 바꿔서는 런타임이 안 바뀔 수 있다** (12-14 04:04, §11.249) -- `nmcli device modify <if> connection.zone <존>` 으로 적용 중인 설정을 고치고, reload 뒤에도 `firewall-cmd --get-zone-of-interface=<if>` 가 그대로인지 볼 것. 진단 `busctl call org.freedesktop.NetworkManager <장치 경로> org.freedesktop.NetworkManager.Device GetAppliedConnection u 0`.
 - **★ fail2ban '10 분 5 번' 은 주소를 흩어서 두드리는 비밀번호 대입의 18 % 만 막는다** (12-01~14 로그 시뮬레이션, §11.249) -- 실질 방어는 `AllowUsers` + `PermitRootLogin no`(명단 밖 이름 99.99 %). 규칙을 바꾸기 전에 journal 로 시뮬레이션해 볼 것.
@@ -1051,7 +1051,7 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
 | | 무엇 | 실측 |
 |---|---|---|
 | 가 | ssh 비밀번호 로그인이 인터넷에 열림 (포트 50022) | 12-01~12-13 비밀번호 실패 59,904 건 · 470 개 주소(실패 관련 줄 전체 162,055), root 6,083 번, 기존 계정 실패는 frontend 5 · cheong 2, fail2ban 없음 |
-| 나 | HV 제어(GECO) 포트 4527 이 인터넷에 열림 | 경희대에서 찔러 50022 · 4527 만 OPEN, GECO 에 바깥 주소 소켓 15 개(ESTAB 1 = 193.176.31.245, 12-10 13:4x 부터 · CLOSE-WAIT 14). HV 망 어댑터 enp0s20f0u1u4 가 공인 쪽과 같은 public 존, NM "프로파일 1" 의 interface-name 이 비어 있음(§11.220 처방이 풀려 있다). 크레이트는 사설망이고 ip_forward 0. 그 포트로 HV 조작이 되는지는 확인 불가, HV 설정값 대조는 안 함 |
+| 나 | HV 제어(GECO) 포트 4527 이 인터넷에 열림 | 경희대에서 찔러 50022 · 4527 만 OPEN, GECO 에 바깥 주소 소켓 15 개(ESTAB 1 = 193.176.31.245, 12-10 13:4x 부터 · CLOSE-WAIT 14). HV 망 어댑터 enp0s20f0u1u4 가 공인 쪽과 같은 public 존, NM "프로파일 1" 의 interface-name 이 비어 있음(§11.220 처방이 풀려 있다). 크레이트는 사설망이고 ip_forward 0. 그 포트로 HV 조작이 되는지는 확인 불가, HV 설정값 대조는 안 함 ★ 12-14 정정 : 바깥 소켓 15 개 중 1 개는 조사용 프로브(경희대 210.117.211.131), 낯선 주소는 14 개 · 12-14 04:50 hvnet 분리로 차단 완료 |
 | 다 | 휴면 계정 temp_id(wheel) · hwpark · lwj1852 | 2025-06 이후 로그인 0. sklee 는 11-02 13:41 에 /etc/shadow 변경 + 13:42 캠퍼스 주소 로그인 1 회(누가 했는지 미확인) |
 | 라 | RustDesk 1.4.0 | 고정 비밀번호 + 공용 중계(rs-ny.rustdesk.com) |
 | 마 | frontend authorized_keys 에 남의 키 4 개 | phortion 2 · eungyu@clmaster3 2, 파일 mtime 2026-05-01 |
@@ -1116,6 +1116,27 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
 **교훈.** ① root 스크립트를 가짜 명령으로 모의할 때는 실물의 상태 구분(영구 / 런타임 / 장치에 적용 중인 설정)을 본떠야 한다 -- 이번 모의는 그 구분이 없어 첫 실물 실행에서 3 번이 멈추고서야 드러났다(멈추게 설계한 것이 사고를 막았다) ② NM 이 관리하는 어댑터의 firewalld 존은 프로파일만 바꿔서는 런타임이 안 바뀔 수 있다 ③ fail2ban '10 분 5 번' 은 주소를 흩어서 두드리는 대입에 거의 소용없다 -- 로그로 규칙을 시뮬레이션해 볼 것.
 
 **남은 것 (사용자).** `sudo bash /Data_ssd/LOG/security-20261213/harden2-root.sh --apply 3 4 --lock sklee` -> 세션이 harden2.log · 경희대 프로브(4527 닫힘, 50022 열림) · 크레이트 ESTAB 1 확인 · GECO 화면 HV 전압 · 전류 평소 값 · RustDesk 2FA · fail2ban 규칙 변경 여부 · 키 전용 전환(6 번) · 실험실 화면에 polkit 인증 창이 떠 있으면 취소 · `git -C ~/DAQ/work-web push origin main`.
+
+**이어서 (12-14 04:50) -- 3 번 재적용으로 HV 포트 4527 차단 완료 · sklee 잠금 · 외부 소켓 수 정정 · 슬라이드 재작성.** 정본 `/Data_ssd/LOG/security-20261213/harden2.log` 371~572 행(사용자 root 재실행 04:49:53 ~ 04:50:06, 13 초, `harden2-root.sh --apply 3 4 --lock sklee`) · `incident.log` · `README.txt` '적용 결과' · 슬라이드 `deck/`(첫 판 `deck-v1-metaphor/`).
+
+| 단계 | 결과 (harden2.log 실측) |
+|---|---|
+| [3] 방화벽 | hvnet 에 크레이트(192.168.0.39) 전용 rich rule `4528-4530` 추가 success -> reload -> `nmcli device modify enp0s20f0u1u4 connection.zone hvnet` = "Connection successfully reapplied to device" -> reload -> `enp0s20f0u1u4 -> hvnet (프로파일 zone='hvnet')` -> `--permanent --zone=public --remove-port=4527-4530/tcp` success -> reload. ★ 줄 없음. 적용 뒤 활성 존 : hvnet = enp0s20f0u1u4 (rich rule 둘 : 192.168.0.39 -> 4527 · -> 4528-4530) · public = enp0s31f6 (ports 50022/tcp, services cockpit dhcpv6-client ssh) · trusted = ens6f1 enp3s0f1 |
+| 4527 소켓 | "4527 에 남은 바깥 소켓 16 개 -- 끊는다" -> "끊은 뒤 : 바깥 0 개 · 크레이트 1 개" -> fail2ban 재시작 |
+| [4] sklee | `usermod -L -e 1 sklee` (프로세스 0 개). 같은 실행 [0] 의 계정 상태 : temp_id · hwpark · lwj1852 LK (wheel=n), sklee 는 실행 전 PS |
+| [0] 확인 | sshd 유효 설정 permitrootlogin no · logingracetime 30 · allowusers frontend ojk cheong · passwordauthentication yes. fail2ban active, Currently banned 0 · Total banned 0 (04:04:39 기동 뒤 45 분 차단 0 건 -- 위 '한계' 와 맞는다). journald 영속 |
+
+**세션 확인 (04:52).** `firewall-cmd --get-zone-of-interface=enp0s20f0u1u4` = hvnet, 프로파일 zone = hvnet. 경희대(hep.khu.ac.kr)에서 찌른 결과 **50022 OPEN · 4527 closed/filtered · 4528~4530 closed/filtered**(첫 프로브 한 번은 경희대 쪽 ssh 가 `kex_exchange_identification: Connection reset by peer` 로 끊겨 다시 찔렀다). 4527 소켓은 `ESTAB 192.168.0.149:4527 192.168.0.39:60564` 하나뿐 -- 04:04 로그의 크레이트 소켓과 같은 포트 번호(60564)라 크레이트 <-> GECO 연결은 끊기지 않았다. fail2ban · sshd · firewalld active. 수집 run 4487 sub 243 running (04:52, 무접촉).
+
+**harden2 적용 뒤 확인 넷 결과.** ① fail2ban 필터가 sshd-session 줄을 맞춤(200/200) ✅ ② NM 프로파일 zone hvnet · interface-name 고정 ✅ ③ `ss -K` 전 16 -> 후 바깥 0 · 크레이트 1 ✅ ④ GECO 화면 HV 전압·전류 -- 사용자 확인 대기.
+
+**★ 정정 -- '바깥 소켓 15 개' 중 1 개는 세션 자신의 프로브다.** 경희대 서버 주소가 210.117.211.131 이고, 04:04 로그의 4527 소켓 목록에 `CLOSE-WAIT … 210.117.211.131:48702` 가 들어 있다(조사 때 경희대에서 찔러 본 흔적, GECO 가 닫지 않아 남음). 따라서 낯선 주소의 소켓은 **14 개**(ESTAB 1 = 193.176.31.245, CLOSE-WAIT 13)다. 04:49 재실행 직전의 16 개는 낯선 주소 14 + 세션 프로브 2(48702 · 37046)다. 위 D 표 '15 개(ESTAB 1 · CLOSE-WAIT 14)', README.txt '소켓 15 개', §11.142 표의 같은 수치와 앞선 책임자 메일들의 '15 개' 는 이 정정으로 읽을 것(원문은 그대로 둔다).
+
+**슬라이드 재작성 (사용자 지시 04:5x : "슬라이드 비유가 오히려 잘 이해가 안가, 그냥 너의 정석대로 현재 상황에대한 전후 처리상황, 과정, 조치결과에대해 슬라이드 다시 만들어줘").** 같은 주소 https://claude.ai/artifact/PYtzjSNhWCVvzidqRTv15X Version 5, 17 장, 비유 없이 실제 용어 : 표지 · 요약 · 경과(시각표) · 신고의 실체 · 조사 범위와 결과 · 발견한 노출 6 건 · 진행 방식 · 조치 1 감시 스크립트 · 조치 2 ssh · 효과 분석 · 조치 3 포트 4527(전/후) · 그 경과 · 조치 4 계정·키·로그 · 전후 종합 표 · 남은 일 · RustDesk 2FA 절차 · 기록 위치. 메모리 `slides-plain-report-style.md`.
+
+**현황.** 발견한 노출 6 건 중 5 건 조치 완료(ssh 대입 -> 허용 계정 제한 + root 금지 + fail2ban / HV 포트 4527 / 휴면 계정 4 개 / 타인 키 / 로그). **남은 것 (사용자).** RustDesk 2 단계 인증(화면에서) · GECO 화면에서 HV 전압·전류와 화면 갱신 확인 · cheong 에게 /dev/shm 밖으로, ojk 에게 61.245.189.34 확인 · 결정 둘(fail2ban 규칙을 '하루 5 번' 으로 바꿀지 -- 같은 기록에서 93.3 % 차단 / ssh 키 전용 전환 6 번은 ojk 키 등록 뒤) · 실험실 화면에 polkit 인증 창이 떠 있으면 취소(추정).
+
+**교훈.** ④ 가짜 명령 모의가 못 본 상태 구분을 고친 판이 실물에서 한 번에 통했다 -- `nmcli device modify` 가 적용 중인 설정을 고쳐 reload 뒤에도 hvnet 이 유지됨을 실물에서 확인 ⑤ 조사용 프로브가 남긴 소켓도 '바깥 소켓' 수에 들어간다 -- 세는 수에서 자기 주소부터 뺄 것.
 
 ### 2026-12-08 — 재발 감시(faultwatch) 가동 · run 4474 재병합 · 수직 스택 제안 · 지연 채널 현장 확인 슬라이드 · 분석 트리 이름 변경으로 모니터링 2·3 단계 컴파일 불가 · 저녁 : PMT 10·23·21 단자 수리 · run 4479 · 메일 인증 실패 분류 수정
 
@@ -6772,6 +6793,12 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 
 **세션을 새로 열면 §0.0 다음에 이 절만 읽으면 된다.**
 
+**★ 2026-12-14 05:0x 기준** (§11.249 이어서 04:50. 04:4x 블록 아래는 직전 기록)
+- 수집 : **run 4487** 그대로 (12-14 00:48~, sub 243 @ 04:52, 다음 교체 12-15 00:48 경). 수집 무접촉.
+- **3 번 재적용 완료 (04:49:53~04:50:06, 사용자 root `--apply 3 4 --lock sklee`)** : HV 어댑터가 hvnet 존(크레이트 192.168.0.39 -> 4527-4530 만 허용), public 에서 4527 제거, 바깥 소켓 0 개(크레이트 1 개 유지), sklee 잠금. 경희대 프로브 04:52 : 50022 OPEN · 4527~4530 닫힘. 노출 6 건 중 5 건 조치. 슬라이드 17 장으로 재작성(Version 5).
+- 정정 : 바깥 소켓 '15 개' 중 1 개는 조사용 프로브(경희대 210.117.211.131) -- 낯선 주소는 14 개.
+- 남은 것(사용자) : RustDesk 2FA · GECO 화면 HV 값 확인 · cheong/ojk 에게 통보 · fail2ban 규칙(하루 5 번) 결정 · ssh 키 전용(6 번, ojk 키 뒤) · polkit 창 취소.
+
 **★ 2026-12-14 04:4x 기준** (§11.249 이어서. 00:5x 블록 아래는 직전 기록)
 - 수집 : **run 4487** 그대로 (12-14 00:48~, ~23.6 Hz, sub 221 @ 04:30, 다음 교체 12-15 00:48 경). 수집 무접촉.
 - 차단 스크립트 `harden2-root.sh --apply all` 을 사용자가 04:04 에 실행 : **1 fail2ban · 2 sshd(AllowUsers) · 4 휴면 계정 잠금 · 5 journald 영속 적용**, **3 방화벽은 안전장치로 멈춤**(HV 포트 4527 이 아직 인터넷에 열려 있다, 04:12 경희대 프로브). 고친 판(298 행)은 검토 승인, **재실행 대기** : `sudo bash /Data_ssd/LOG/security-20261213/harden2-root.sh --apply 3 4 --lock sklee`. frontend 의 남의 ssh 키 4 줄은 삭제 완료(5 줄 -> 1 줄). 슬라이드 19 장 https://claude.ai/artifact/PYtzjSNhWCVvzidqRTv15X.
@@ -7023,9 +7050,9 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 
 | 무엇 | 왜 | 어디에 |
 |---|---|---|
-| ✅ (12-14 04:04 적용 : 1 fail2ban · 2 sshd · 4 계정 잠금 · 5 journald) **★ `sudo bash /Data_ssd/LOG/security-20261213/harden2-root.sh --apply 3 4 --lock sklee` 재실행 (사용자, root)** | 3 번(HV 4527 차단, hvnet 존)이 NM/firewalld 존 불일치로 안전하게 멈췄고 고친 판은 검토 승인. 실행 뒤 Claude 세션이 harden2.log · 경희대 프로브(4527 닫힘 · 50022 열림) · 크레이트 ESTAB 1 확인. 런 교체(00:48) 10 분 전부터는 스스로 건너뜀 | §11.249 |
-| **GECO 화면에서 HV 전압·전류가 평소 값인지 (사용자)** | 4527 이 인터넷에 열려 있었고 바깥 소켓 15 개(12-10 13:4x 부터 ESTAB 1) -- 설정값 대조는 못 했다 | §11.249 |
-| **sklee 잠금(위 명령 4 번) · RustDesk 2 단계 인증 켜기 (사용자)** | sklee 11-02 비밀번호는 본인이 설정한 것으로 확인, 안 쓰므로 잠금. RustDesk : 설정 -> 보안 -> 2FA -> 인증 앱 QR -> 6 자리 코드, 신뢰 기기 예외 끄기. ✅ frontend 의 남의 키 4 줄은 12-14 04:15 삭제 | §11.249 |
+| ✅ (12-14 04:04 적용 : 1 fail2ban · 2 sshd · 4 계정 잠금 · 5 journald · ★ 04:50 재실행 3 방화벽 · sklee 잠금 완료, 경희대 프로브 4527 닫힘) **`sudo bash /Data_ssd/LOG/security-20261213/harden2-root.sh --apply 3 4 --lock sklee` 재실행 (사용자, root)** | 3 번(HV 4527 차단, hvnet 존)이 NM/firewalld 존 불일치로 안전하게 멈췄고 고친 판은 검토 승인. 실행 뒤 Claude 세션이 harden2.log · 경희대 프로브(4527 닫힘 · 50022 열림) · 크레이트 ESTAB 1 확인. 런 교체(00:48) 10 분 전부터는 스스로 건너뜀 | §11.249 |
+| **GECO 화면에서 HV 전압·전류가 평소 값인지 (사용자)** | 4527 이 인터넷에 열려 있었고 바깥 소켓 15 개(12-10 13:4x 부터 ESTAB 1; ★ 12-14 정정 : 그중 1 개는 조사용 프로브, 낯선 주소는 14 개) -- 12-14 04:50 에 4527 차단·소켓 정리 완료, 설정값 대조는 못 했다 -- 화면 갱신과 평소 값 확인 | §11.249 |
+| ✅ sklee 잠금(12-14 04:50 완료) · **RustDesk 2 단계 인증 켜기 (사용자)** | sklee 11-02 비밀번호는 본인이 설정한 것으로 확인, 안 쓰므로 잠금. RustDesk : 설정 -> 보안 -> 2FA -> 인증 앱 QR -> 6 자리 코드, 신뢰 기기 예외 끄기. ✅ frontend 의 남의 키 4 줄은 12-14 04:15 삭제 | §11.249 |
 | **fail2ban 규칙을 '하루 5 번' 으로 바꿀지 (사용자 결정)** | 지금 '10 분 5 번' 은 12-01~14 비밀번호 실패 61,651 건의 18.0 % 만 막을 시도였고 '하루 5 번, 1 일~1 주' 는 93.3 %. 실질 방어는 AllowUsers + root 금지 | §11.249 |
 | **실험실 화면(DISPLAY :1)에 polkit 인증 창이 떠 있으면 취소 (사용자)** | 검토자의 비root 재현 때 떴을 수 있다(추정, 확인 못 함) | §11.249 |
 | **cheong 에게 /dev/shm 밖으로 옮기라고 · ojk 에게 61.245.189.34 확인 (사용자)** | 약 징후 알림(`[보안·참고]`)은 새 경로일 때만 오고 채굴기가 아니다 | §11.249 |
