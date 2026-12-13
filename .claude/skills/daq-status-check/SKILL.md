@@ -31,7 +31,7 @@ bash .claude/skills/daq-status-check/scripts/status.sh          # 저장소 루�
 | 백업 세션 | `ssh store 'fuser ~/sykim/backup_log/.backup.lock; tail -c 300 ~/sykim/backup_log/code9.log \| tr "\r" "\n" \| tail -2'` | 도는 중이면 pid, 아니면 마지막 `code=` | `ssh` 거부 → 방화벽 7777(§11.210) 또는 링크(§11.133) |
 | 메일 큐 | `scripts/mailq-send.sh --status` | 대기 0 | 쌓이면 /scratch 또는 SMTP |
 | 용량 | `df -h /Data_ssd /data /scratch \| tail -3`; `ssh khu 'df -h /store' 2>/dev/null \| tail -1` | §11.206 의 기준 (경희대 11 T 가 먼저 찬다) | 경희대 정리는 절대 제안만 (§8) |
-| 보안 | `scripts/minerwatch.sh --status`; `cat /proc/loadavg`; `ps -eo user,pcpu,rss,comm --sort=-pcpu \| head -5` | '징후 없음', load < 코어 수 | 징후 → 사용자에게 root 조치(§11.210) |
+| 보안 | `scripts/minerwatch.sh --status`; `cat /proc/loadavg`; `ps -eo user,pcpu,rss,comm --sort=-pcpu \| head -5` | '강한 징후 없음', load < 코어 수 (`[보안·참고]` 약 징후 절은 정상일 수 있음, 채굴기 아님) | 강한 징후 → 사용자에게 root 조치(§11.210 · §11.249) |
 | 메모리 | `free -g \| head -2`; `dmesg -T 2>/dev/null \| grep -c 'Out of memory'` | available > 50 G, OOM 0 | OOM → 어느 계정의 무엇이었는지(§11.208) |
 | 원자로 기록 | `scripts/reactor-power-log.sh --status` | fails=0, 마지막 1 시간 안 | 실패 2 회면 이미 메일이 갔다 |
 
