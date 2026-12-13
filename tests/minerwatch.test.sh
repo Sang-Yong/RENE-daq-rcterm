@@ -172,6 +172,8 @@ case_env m1; printf '%s\n' "1 root 0.1 99999 /usr/lib/systemd/systemd" "5555 che
 out=$(PSF=$T/ps.m1 mw "$T/find.weak" --status); chk "강한 징후 없음" "[[ \"\$out\" == *'강한 징후 없음'* ]]"
 PSF=$T/ps.m1 mw "$T/find.weak"; chk "참고 메일만 1 통" "[ \$(nm \$MW_MAILLOG) = 1 ] && ! grep -qF '채굴기·위장' \$MW_MAILLOG"
 printf '%s\n' "7 cheong 1 30 /lib64/ld-linux-x86-64.so.2 $S/VetoPairTables_C.so" > "$T/ps.ld"
+printf '%s\n' "8 frontend 0.1 1 file $S/VetoPairTables_C.so" "9 frontend 0.1 1 md5sum $S/VetoPairTables_C.so" > "$T/ps.look"
+out=$(PSF=$T/ps.look mw "$T/find.weak" --status); chk "file · md5sum 으로 들여다보는 것은 실행이 아님 (약)" "[[ \"\$out\" == *'강한 징후 없음'* ]]"
 out=$(PSF=$T/ps.ld mw "$T/find.weak" --status); chk "공유 객체를 ld.so 로 띄우면 강" "[[ \"\$out\" == *'VetoPairTables_C.so  (프로세스 명령줄에 있음)'* ]]"
 
 echo "[18] M2 : 흔들리는 목록에서 참고 메일이 되풀이되지 않는다"

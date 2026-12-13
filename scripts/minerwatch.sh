@@ -70,7 +70,10 @@ opts=$(mount_opts | head -1); N=""
 
 # ---- B : 파일마다 강/약 판정 ----
 dispof() { local d=${1//\\/\\\\}; printf '%s' "${d//$'\n'/\\\\n}"; }   # 본문은 printf %b 로 찍히므로 \ 와 개행을 한 번 더 감싼다 (찍히면 '\n')
-inps() { P=$1 awk 'BEGIN { p = ENVIRON["P"] } { for (i = 5; i <= NF; i++) if ($i == p) { f = 1; exit } } END { exit !f }' <<< "$PSOTHER"; }   # 인자 하나와 정확히 같을 때만
+# 그 경로가 실행 중인가 : 명령(첫 인자)이 그 경로이거나, 동적 로더(ld-linux · ld.so · ld-musl)가 그 경로를 인자로 띄웠을 때만.
+#   'file · md5sum · ldd 경로' 처럼 잠깐 들여다보는 명령은 실행이 아니다 (그 회차에만 강이 되어 [보안] 메일이 나가는 것을 막는다)
+inps() { P=$1 awk 'BEGIN { p = ENVIRON["P"] } { if ($5 == p) { f = 1; exit }
+   if ($5 ~ /(^|\/)(ld-linux[^\/]*|ld\.so[^\/]*|ld-musl[^\/]*)$/) for (i = 6; i <= NF; i++) if ($i == p) { f = 1; exit } } END { exit !f }' <<< "$PSOTHER"; }
 classify() {   # $1 = 경로. 'S<TAB>줄' · 'W<TAB>줄' · 'X'(find 뒤에 사라짐 -- 이번 회차에서 빼고 다음 회차에 다시 본다)
    local f=$1 base=${1##*/} disp; disp=$(dispof "$1"); local why="" owner="?" size="?" mt="?" typ="?" s elf=0
    case "$f" in */.*) why+="숨은 경로; ";; esac
