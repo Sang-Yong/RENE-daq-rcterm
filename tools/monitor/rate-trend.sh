@@ -20,14 +20,15 @@
 #
 #  경로 (환경변수)
 #      RUNSUM_OUT     기본 /scratch/RunSummary
-#      RENE_COND      기본 /home/ojk/analysis3/essential/AnalysisCondition.h
+#      RENE_ANA_DIR   분석 헤더 폴더. 기본 /home/frontend/DAQ/ana-frozen/essential-8b15280/essential
+#      RENE_COND      AnalysisCondition.h 를 따로 줄 때 (RENE_ANA_HELPERS 도 같다)
+#                     경로·md5 대조는 ana-header.sh. 기준선과 다르면 멈춘다 (RENE_ANA_ALLOW_OTHER=1 로 우회)
 # ---------------------------------------------------------------------
 set -u
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 MACRO=$DIR/BuildRateTrend.C
 OUT=${RUNSUM_OUT:-/scratch/RunSummary}
-COND=${RENE_COND:-/home/ojk/analysis3/essential/AnalysisCondition.h}
 EPSE=1.0
 
 while [ $# -gt 0 ]; do
@@ -47,7 +48,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -r "$MACRO" ] || { echo "매크로가 없다 : $MACRO"; exit 1; }
-[ -r "$COND" ]  || { echo "컷 상수 헤더를 읽을 수 없다 : $COND"; exit 1; }
+. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 (기준선 = 동결본 8b15280)
 #  2026-09-15 : pair_summary(legacy) 가 없어도 metrics_summary(DST) 가 있으면 그린다 (매크로가 없는 (run,tag) 를 DST 행으로 보탠다)
 [ -r "$OUT/pair_summary.tsv" ] || [ -r "$OUT/metrics_summary.tsv" ] || {
    echo "pair_summary.tsv 도 metrics_summary.tsv 도 없다. 먼저 :"
@@ -67,4 +68,5 @@ echo "eps_E : $EPSE  (1.0 이면 에너지창 효율은 보정에서 빠진 것�
 . "$DIR/trend-xmin.sh"; rene_trend_xmin_export "$(cd "$DIR/../.." && pwd)"
 [ -n "${RENE_TREND_XMIN:-}" ] && echo "x 축  : $RENE_TREND_XMIN 부터 (trend_xmin_date)"
 
+rene_ana_build "$MACRO" || exit 1
 root -l -b -q "$MACRO+(\"$OUT/\", $EPSE)"

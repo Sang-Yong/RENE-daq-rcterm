@@ -52,7 +52,9 @@ LIHEEN=$(getp lihe_enable 1)   # 0 = ⁹Li/⁸He 적합·빼기를 끈다 (2026-
 [ -r "$OUT/run_summary.tsv" ] || { echo "run_summary.tsv 가 없다 (run-summary.sh 먼저)"; exit 1; }
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh
 command -v root >/dev/null 2>&1 || { echo "ROOT 를 찾을 수 없다"; exit 1; }
+. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 (기준선 = 동결본 8b15280)
 ARGS="\"$OUT/\", $MU, $LLO, $LHI, $LMIN, $FLO, $FHI, $LFR, $PSDC, $FNM, $FNLO, $MUV, $SHV, \"$DSTSUB\", $ISOPRE, $ISOPOST, $WINLO, $WINHI, $EXPIBD, \"$FNFIT\", $LIHEEN"
 echo "날짜별 : $OUT/daily_summary.tsv · daily_spectra.root · 32..63_*.png   (컷 $CUTS · psd_nsig $PSDC · fn_norm $FNM/$FNLO · mu_veto ${MUV}us · shower_veto ${SHV}ms · dst $DSTSUB · window ${WINLO}-${WINHI} MeV · lihe $LIHEEN${RENE_DAILY_XMIN:+ · x 축 $RENE_DAILY_XMIN 부터})"
 if [ "$DRY" = 1 ]; then echo "(dry-run) root -l -b -q '$DIR/BuildDaily.C+($ARGS)'"; exit 0; fi
+rene_ana_build "$DIR/BuildDaily.C" || exit 1
 root -l -b -q "$DIR/BuildDaily.C+($ARGS)"

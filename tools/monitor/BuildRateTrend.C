@@ -44,8 +44,14 @@
 //  사용 :
 //     root -l -b -q 'BuildRateTrend.C+()'            전부 다시 그린다
 // ---------------------------------------------------------------------------
+//  경로는 ana-header.sh 가 대조한 뒤 ReneAnaPaths.gen.h 에 적는다 (RenePrdSingles.h 와 같은 규칙)
+#ifdef __has_include
+#  if __has_include("ReneAnaPaths.gen.h")
+#    include "ReneAnaPaths.gen.h"
+#  endif
+#endif
 #ifndef RENE_COND_HEADER
-#define RENE_COND_HEADER "/home/ojk/analysis3/essential/AnalysisCondition.h"
+#define RENE_COND_HEADER "/home/frontend/DAQ/ana-frozen/essential-8b15280/essential/AnalysisCondition.h"
 #endif
 
 #include <TAxis.h>

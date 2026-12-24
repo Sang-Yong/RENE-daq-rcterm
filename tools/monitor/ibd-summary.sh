@@ -43,7 +43,9 @@
 #      RUNSUM_SAMPLE  기본 /scratch/junkyo/SampleFiles
 #                     **대조용으로만** 쓴다. 분석 쪽 Step4 가 있는 런에서는
 #                     수를 맞춰 보고 갈라졌는지 알려준다. 없어도 무방하다.
-#      RENE_COND      기본 /home/ojk/analysis3/essential/AnalysisCondition.h
+#      RENE_ANA_DIR   분석 헤더 폴더. 기본 /home/frontend/DAQ/ana-frozen/essential-8b15280/essential
+#      RENE_COND      AnalysisCondition.h 를 따로 줄 때 (RENE_ANA_HELPERS 도 같다)
+#                     경로·md5 대조는 ana-header.sh. 기준선과 다르면 멈춘다 (RENE_ANA_ALLOW_OTHER=1 로 우회)
 #                     컷 상수의 정본. 복제하지 않고 이것을 읽는다
 # ---------------------------------------------------------------------
 set -u
@@ -53,7 +55,6 @@ MACRO=$DIR/BuildPairSummary.C
 OUT=${RUNSUM_OUT:-/scratch/RunSummary}
 RAW=${RUNSUM_RAW:-/Data_ssd/RAW:/data/RAW:/scratch/RAW}
 SAMPLE=${RUNSUM_SAMPLE:-/scratch/junkyo/SampleFiles}
-COND=${RENE_COND:-/home/ojk/analysis3/essential/AnalysisCondition.h}
 ALLOW_ACQ=0; FORCE=0; DRY=0; MISSING=0; LIST=""; LO=""; HI=""; NEWEST=0; MAXSUB=-1
 
 while [ $# -gt 0 ]; do
@@ -75,11 +76,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ -r "$MACRO" ] || { echo "매크로가 없다 : $MACRO"; exit 1; }
-if [ ! -r "$COND" ]; then
-   echo "컷 상수 헤더를 읽을 수 없다 : $COND"
-   echo "이 값이 없으면 dt 창을 몰라 우발을 뺄 수 없다. RENE_COND 로 경로를 줄 것."
-   exit 1
-fi
+#  분석 헤더 경로·md5 대조 (기준선 = 동결본 8b15280). 컷 상수가 없으면 dt 창을 몰라 우발을 뺄 수 없다
+. "$DIR/ana-header.sh"; rene_ana_guard || exit 1
+COND=$RENE_ANA_COND_USED
 
 # PRD 가 있는 런. run-summary.sh 의 have_runs 와 같은 규칙이다.
 have_runs() {
@@ -273,6 +272,7 @@ if [ "$DRY" -eq 1 ]; then
    exit 0
 fi
 
+rene_ana_build "$MACRO" || exit 1
 root -l -b -q "$MACRO+($ARGS)"
 rc=$?
 [ $rc -eq 0 ] && echo "결과를 보려면 : $0 --show"

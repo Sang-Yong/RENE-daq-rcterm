@@ -13,7 +13,7 @@ DIR=$(cd "$(dirname "$0")/.." && pwd)
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh 2>/dev/null
 command -v root >/dev/null 2>&1 || { echo "SKIP: ROOT 없음"; exit 0; }
 
-COND=${RENE_COND:-/home/ojk/analysis3/essential/AnalysisCondition.h}
+COND=${RENE_COND:-${RENE_ANA_DIR:-/home/frontend/DAQ/ana-frozen/essential-8b15280/essential}/AnalysisCondition.h}
 [ -r "$COND" ] || { echo "SKIP: 분석 컷 헤더를 읽을 수 없다 ($COND)"; exit 0; }
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

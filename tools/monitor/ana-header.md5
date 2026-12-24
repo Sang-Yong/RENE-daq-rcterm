@@ -1,0 +1,8 @@
+# 모니터링 2·3 단계가 컴파일 때 include 하는 분석 헤더의 기대 md5 (ana-header.sh 가 읽는다)
+# 기준선 = /home/ojk/analysis3 git 커밋 8b15280 (2026-09-17) 의 essential/ (사용자 결정 2026-12-24, CLAUDE.md §11.250)
+# 이 판으로 다시 만든 DST 가 운영 DST 와 항목 단위로 같다 (run 4334·4376·4290, mode 0·2).
+# 형식 : <md5>  <역할>  <파일 이름>      역할 helpers = RENE_ANA_HELPERS, cond = RENE_COND, vars = helpers 와 같은 폴더
+# 헤더 판을 일부러 바꾸려면 이 파일을 고치는 커밋을 따로 만든다 (DST 를 다시 만들어야 일관성이 선다).
+2ff6e8dc1d5720a65bdb2d562bd2112e  helpers  helper_functions.cc
+5658ecff566d5205d717398d4830a1f7  cond     AnalysisCondition.h
+f427142a9045e47134c07049ff5ab4ab  vars     variables_for_production.hh

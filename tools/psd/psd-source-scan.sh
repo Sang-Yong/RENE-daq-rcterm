@@ -15,6 +15,10 @@ if [ "${1:-}" != "--analyze-only" ]; then
       echo "$r $s0 $s1 $p"
    done | xargs -P 2 -L 1 bash -c 'nice -n 15 ionice -c2 -n7 '"$DIR"'/psd-scan.sh "$0" "$1" "$2" "$3" > /dev/null 2>&1; echo "run $0 done"'
 fi
+#  PsdAnalyze 는 분석 컷 헤더를 include 한다 -- 경로·md5 대조 (tools/monitor/ana-header.sh)
+. "$DIR/../monitor/ana-header.sh"
+rene_ana_guard || exit 1
+rene_ana_build "$DIR/PsdAnalyze.C" || exit 1
 : > "$OUT/psdana_all.tsv"
 for f in $(ls "$OUT"/psdscan_*.root | sort); do
    root -l -b -q "$DIR/PsdAnalyze.C+(\"$f\", \"$OUT/\")" 2>&1 | grep -v '^$\|Processing\|Warning\|Info in' >> "$OUT/psdana_all.tsv"
