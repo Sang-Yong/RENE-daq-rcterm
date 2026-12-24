@@ -436,13 +436,47 @@ PRD ──► clean single ──► 페어링 ──► IBD 후보 수 + R_LL
 파형 → NPE 변환, 보정 상수, 컷 값은 전부 분석 쪽 것을 그대로 쓴다.
 
 ```c
-#include "/home/ojk/analysis3/essential/helper_functions.cc"   // GetPed/GetQsum/…
-#include "/home/ojk/analysis3/essential/AnalysisCondition.h"   // DT_*/S2_*/ISO_*
+#include RENE_ANA_HELPERS     // helper_functions.cc  : GetPed/GetQsum/…
+#include RENE_COND_HEADER     // AnalysisCondition.h  : DT_*/S2_*/ISO_*
 ```
 
 베껴 두면 저쪽이 바꿨을 때 이 표만 조용히 틀린 값이 된다(§5.8 에서 production
-매크로를 호출만 한 것과 같은 이유다). 경로는 `RENE_ANA_HELPERS` /
-`RENE_COND_HEADER` 로 바꾼다.
+매크로를 호출만 한 것과 같은 이유다).
+
+### 6.0.1 어느 판을 읽나 — 동결본 + md5 대조 (`ana-header.sh`, 2026-12-25)
+
+2026-12-08 에 분석 쪽 트리(`/home/ojk/analysis3`)가 `essential/` → `Essential/`,
+`helper_functions.cc` → `HelperFunctions.cc` 로 바뀌고 상수도 달라져 모니터링이
+'file not found' 로 멈췄다(CLAUDE.md §11.247). 사용자 결정(12-24, §11.250)으로
+**그 저장소 커밋 8b15280 의 `essential/` 을 기준선**으로 쓴다. 사본(읽기 전용) :
+
+```
+/home/frontend/DAQ/ana-frozen/essential-8b15280/essential/   (MD5SUMS · PROVENANCE.txt 는 한 단계 위)
+```
+
+헤더를 컴파일하는 래퍼(`dst-build` · `metrics` · `daily` · `ibd-summary` · `rate-trend` ·
+`tools/psd/psd-source-scan`)는 시작할 때 `ana-header.sh` 의 `rene_ana_guard` 를 부른다.
+
+| 변수 | 뜻 |
+|---|---|
+| `RENE_ANA_DIR` | 헤더 폴더. 기본 위 동결본 |
+| `RENE_ANA_HELPERS` · `RENE_COND` | 파일을 하나씩 따로 줄 때 (폴더보다 앞선다) |
+| `RENE_ANA_ALLOW_OTHER=1` | 기준선과 md5 가 달라도 경고만 남기고 진행 (일부러 다른 판을 쓸 때) |
+
+- 세 파일(`helper_functions.cc` · `AnalysisCondition.h` · helper 옆 `variables_for_production.hh`)과
+  cond 옆 `PathCondition.h` 가 있는지 보고, 세 파일 md5 를 `ana-header.md5` 와 대조한다.
+  없거나 다르면 경로·기대값·실제값을 찍고 멈춘다(ROOT 를 띄우기 전에). 정상이면 한 줄 :
+  `분석 헤더 : <폴더>  (helpers 2ff6e8dc · cond 5658ecff · vars f427142a)`.
+- 대조를 통과하면 `ReneAnaPaths.gen.h`(추적 안 함)에 두 경로와 md5 를 적는다. 매크로는 이 헤더를
+  `__has_include` 로 읽고, 없으면(래퍼 없이 직접 돌릴 때) 동결본 경로를 기본값으로 쓴다.
+- **낡은 `.so` 방지** — ACLiC 의 의존 검사는 `__has_include` 로 감싼 생성 헤더를 `.d` 에 넣지
+  못해 판이 바뀌어도 옛 `.so` 를 쓴다(실측). 그래서 `rene_ana_build` 가 생성 헤더의 md5 를
+  `<매크로>_C.anaid` 에 적어 두고 다르면 강제로 다시 빌드한다. 빌드는 `.aclic.lock` 잠금 아래에서
+  하나씩만 한다(병렬 워커가 같은 .C 를 동시에 컴파일하면 서로 지운다, §11.200).
+- 예전에 문서에 있던 `RENE_COND` 는 `rate-trend` · `ibd-summary` 가 **있는지만 보고 매크로에는
+  넘기지 않았다** (매크로는 `#ifndef` 기본값을 썼다). 이제 실제로 전달된다.
+- 기준선을 바꾸려면 `ana-header.md5` 를 고치는 커밋을 따로 만들고 DST·지표를 다시 만든다.
+- 시험 `tests/monitor-ana-header.test.sh`.
 
 **예외는 페어링 loop 하나뿐이다.** 분석 쪽 `RunBothChannels.C::PairAndSelect`
 는 결과를 파일로 쓰는 것이 목적이라 **세기만 하는 진입점이 없다.** 그래서
@@ -639,7 +673,7 @@ livetime 도 두 단계가 맞는다 — 4291 이 1단계 `51,899.941 s`, 2단�
 **추이 그림 공통** — 세로 점선 `THR <런>` 은 veto 문턱값이 바뀐 런(`psd/thr_by_run.tsv`, `tools/psd/thr-history.sh`). rate-trend 는 pair_summary(legacy)에 없는 (run,tag) 를
 metrics_summary(DST) 행으로 보태 그린다 — legacy 페어링(런당 한 시간) 없이도 새 런이 곧바로 실린다.
 
-**배경을 어떻게 고르나 (4d, 날짜 기준. 런별 BuildMetrics 와 같은 정의)** — 컷 값은 `/home/ojk/analysis3/essential/AnalysisCondition.h` 가 정본이고
+**배경을 어떻게 고르나 (4d, 날짜 기준. 런별 BuildMetrics 와 같은 정의)** — 컷 값은 분석 헤더 `AnalysisCondition.h`(동결본 8b15280, §6.0.1) 가 정본이고
 DST 단계(`dst-build.sh`)의 muon veto(SADC 패널 위/아래 동시) · after-muon 150 µs · 포화 제거는 이미 걸린 뒤다. 그 위에 :
 
 ```
