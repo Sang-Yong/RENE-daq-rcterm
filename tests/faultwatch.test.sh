@@ -252,6 +252,51 @@ chk "ALARM·NA·ALARM 이면 알림 1 통" '[ "$(nnotes trigger_fault)" = 1 ]'
 newdir 21; hb 9007 22 running; "$FW"; "$FW" --status > "$T/st21.out"
 chk "MTHRSM 18 : low·early 판정 안 함 표시" 'grep -q "low·early 판정 안 함 (MTHRSM=18" "$T/st21.out"'
 
+# [22] 알림이 백그라운드 자식을 남겨도(알람 루프처럼) 다음 회차가 잠금에 안 막힌다 (12-24 사고)
+cat > "$T/bin/fake-notify-bg.sh" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$FW_NOTES"
+sleep 60 >/dev/null 2>&1 &       # 부른 쪽 fd 를 그대로 물려받는 자식 (setsid · fd 닫기 없음)
+echo $! >> "$FW_BGPIDS"
+exit 0
+EOF
+chmod +x "$T/bin/fake-notify-bg.sh"
+export FW_BGPIDS=$T/bgpids; : > "$FW_BGPIDS"
+newdir 22; NF=$FAULTWATCH_NOTIFY; export FAULTWATCH_NOTIFY=$T/bin/fake-notify-bg.sh
+hb 9006 32 running; "$FW"; hb 9006 42 running; "$FW"; hb 9006 52 running; "$FW"
+chk "백그라운드 자식을 남긴 알림 1 통" '[ "$(nnotes trigger_fault)" = 1 ] && [ -s "$FW_BGPIDS" ]'
+hb 9006 62 running; : > "$FW_ARGS"; "$FW"
+chk "다음 회차가 잠금에 안 막힌다" '[ -s "$FW_ARGS" ] && ! grep -qF "건너뛴다" "$FAULTWATCH_DIR/faultwatch.log"'
+bgheld=0; for p in $(cat "$FW_BGPIDS"); do ls -l "/proc/$p/fd" 2>/dev/null | grep -qF "$FAULTWATCH_DIR/.lock" && bgheld=1; done
+chk "알림의 자식이 잠금 fd 를 안 쥔다" '[ $bgheld -eq 0 ]'
+for p in $(cat "$FW_BGPIDS"); do kill "$p" 2>/dev/null; done
+export FAULTWATCH_NOTIFY=$NF
+
+# [23] 잠금에 막힌 채 faultwatch_lock_stuck_min(기본 30) 분이 지나면 faultwatch_stuck 한 번 · 풀리면 표식 지움
+newdir 23; hb 4478 22 running; "$FW"
+exec 8> "$FAULTWATCH_DIR/.lock"; flock -n 8
+NOWS=$(date +%s); sed -i "s/^checked=.*/checked=$(( NOWS - 1000 ))/" "$FAULTWATCH_DIR/state"
+SC=$(md5sum < "$FAULTWATCH_DIR/state")
+hb 4478 32 running; "$FW"
+chk "막힌 지 17 분 : 알림 없음" '[ "$(nnotes faultwatch_stuck)" = 0 ] && [ ! -e "$FAULTWATCH_DIR/lock_stuck_sent" ]'
+chk "막힌 회차는 state 를 안 쓴다" '[ "$SC" = "$(md5sum < "$FAULTWATCH_DIR/state")" ]'
+sed -i "s/^checked=.*/checked=$(( NOWS - 2000 ))/" "$FAULTWATCH_DIR/state"
+printf 'faultwatch_lock_stuck_min = 60\n' > "$T/ls.params"
+FAULTWATCH_PARAMS=$T/ls.params "$FW"
+chk "키 60 분이면 33 분은 알림 없음" '[ "$(nnotes faultwatch_stuck)" = 0 ]'
+"$FW"
+chk "막힌 지 33 분 : faultwatch_stuck 1 통" '[ "$(nnotes faultwatch_stuck)" = 1 ] && [ -e "$FAULTWATCH_DIR/lock_stuck_sent" ]'
+chk "본문에 잠금 보유 pid" 'grep -q "pid $$ " "$FW_NOTES.detail"'
+"$FW"; "$FW"
+chk "막힌 동안 한 번만" '[ "$(nnotes faultwatch_stuck)" = 1 ]'
+"$FW" --status > "$T/st23.out"
+chk "--status 잠금 경고" 'grep -qF "잠금이 풀리지 않는다" "$T/st23.out" && grep -q "pid $$ " "$T/st23.out"'
+exec 8>&-
+hb 4478 42 running; "$FW"
+chk "정상 회차 뒤 표식 지움" '[ ! -e "$FAULTWATCH_DIR/lock_stuck_sent" ] && grep -qF "잠금 풀림" "$FAULTWATCH_DIR/faultwatch.log"'
+"$FW" --status > "$T/st23b.out"
+chk "--status 잠금 경고 사라짐" '! grep -qF "잠금이 풀리지 않는다" "$T/st23b.out"'
+
 # [14] daq-notify : trigger_fault 는 알람+전문가 메일, resolved 는 메일 (dry-run, 운영 로그 무접촉)
 export NOTIFY_LOG=$T/notify.log NOTIFY_ALARM_STATE=$T/alarm.state NOTIFY_MAILQ=$T/mailq
 "$REPO/scripts/daq-notify.sh" --params "$T/none.params" trigger_fault --run 1 --msg x --dry-run > "$T/dn.out" 2>&1

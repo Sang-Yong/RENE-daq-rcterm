@@ -32,6 +32,8 @@
 #     ALARM 이 연속 faultwatch_consec(기본 2) 묶음  -> daq-notify trigger_fault (알람 + 메일, 기본 전문가 목록+책임자)
 #           이어지는 동안 faultwatch_realert_h(기본 6) 시간에 한 번 다시
 #     알린 뒤 OK 가 연속 2 묶음 -> trigger_fault_resolved (메일 한 번)
+#     잠금에 막혀 회차가 못 돌고 마지막 회차가 faultwatch_lock_stuck_min(기본 30) 분보다 오래면
+#           -> faultwatch_stuck 한 번 (책임자만, 본문에 잠금 보유 프로세스). 정상 회차가 끝나면 표식을 지운다
 #     ★ 자동 복구 동작은 없다. 알리기만 한다.
 #
 #  파일 (faultwatch_dir, 기본 /Data_ssd/LOG/faultwatch)
@@ -56,7 +58,7 @@ NOW_OVERRIDE=${FAULTWATCH_NOW:-}
 
 FWDIR=/Data_ssd/LOG/faultwatch
 GROUP=10; LAG=2; SKIP=1; WARMUP=300; MAXPER=300; MINLIVE=300; MINMU=200; CONSEC=2; REALERT_H=6
-STALL_MAX=6; HB_FRESH=300; NOPROG_MAX=6
+STALL_MAX=6; HB_FRESH=300; NOPROG_MAX=6; LOCK_STUCK_MIN=30
 LOW_TAB="4:0.02:0.1 6:0.1:0.4"
 EARLY_TAB="4:2.5:5 6:0.05:0.2"
 LATE_WARN=0.02; LATE_ALARM=0.04
@@ -93,6 +95,7 @@ load_params() {
          faultwatch_late_ns)        LATE_NS=$v ;;
          faultwatch_skip_channels)  SKIPCH=$v ;;
          faultwatch_noprog_max)     NOPROG_MAX=$v ;;
+         faultwatch_lock_stuck_min) LOCK_STUCK_MIN=$v ;;
          faultwatch_config_dirs)    CONFIG_DIRS=$v ;;
          faultwatch_raw_roots)      RAW_ROOTS=$v ;;
          *) : ;;
@@ -161,6 +164,28 @@ st_set() {   # 원자적으로 한 키를 바꾼다
 }
 hb_get() { sed -n "s/^$1=//p" "$HB" 2>/dev/null | head -1; }
 is_int() { printf '%s' "${1:-}" | grep -qE '^-?[0-9]+$'; }
+close_extra_fds() {   # 0·1·2 밖의 fd 를 닫는다 (부른 쪽에서 물려받은 잠금 fd 가 보유자 목록에 섞이지 않게)
+   local f n
+   for f in /proc/$BASHPID/fd/*; do
+      n=${f##*/}
+      case "$n" in 0|1|2|255|*[!0-9]*) continue ;; esac
+      eval "exec $n>&-" 2>/dev/null
+   done
+   return 0
+}
+lock_holders() {   # $1=잠금 파일 -> 그 파일을 열고 있는 프로세스 한 줄씩 (pid · 시작 · 명령). 자기 자신은 뺀다
+   local lk=$1 p f
+   [ -e "$lk" ] || return 0
+   for p in /proc/[0-9]*; do
+      [ "${p#/proc/}" = "$$" ] && continue
+      for f in "$p"/fd/*; do
+         [ "$(readlink "$f" 2>/dev/null)" = "$lk" ] || continue
+         ps -o pid=,lstart=,args= -p "${p#/proc/}" 2>/dev/null | awk '{printf "pid %s 시작 %s %s %s %s %s 명령", $1, $2, $3, $4, $5, $6; for (i = 7; i <= NF; i++) printf " %s", $i; print ""}'
+         break
+      done
+   done
+   return 0
+}
 
 # ---- 런 정보 ------------------------------------------------------------
 find_file() {   # $1=콜론 목록 $2=이름
@@ -342,6 +367,13 @@ if [ "$MODE" = status ]; then
       echo "  ★ 읽은 서브런이 heartbeat 보다 $(( hs - ls_ )) 개 뒤처졌다 (진전 없는 회차 $(st_get noprog)) -- $FWDIR/faultwatch.log · build/extract.log 를 볼 것"
    fi
    [ "$(st_get stuck_sent)" = 1 ] && echo "  ★ faultwatch_stuck 를 보냈다 (진전이 없어 감시가 멎어 있다)"
+   if [ -e "$FWDIR/lock_stuck_sent" ]; then
+      echo "  ★ 잠금이 풀리지 않는다 -- faultwatch_stuck 를 보냈다 ($(sed -n 's/^sent=//p' "$FWDIR/lock_stuck_sent" 2>/dev/null))"
+   fi
+   if [ -n "$c" ] && [ $(( $(date +%s) - c )) -gt $(( LOCK_STUCK_MIN * 60 )) ]; then
+      H=$(close_extra_fds; lock_holders "$FWDIR/.lock")
+      [ -n "$H" ] && { echo "  ★ 잠금 보유 (마지막 회차가 $(( ($(date +%s) - c) / 60 )) 분 전) :"; printf '%s\n' "$H" | sed 's/^/      /'; }
+   fi
    [ -n "$c" ] && [ "$(hb_get phase)" = running ] && [ $(( $(date +%s) - c )) -gt 1800 ] && echo "  ★ 30 분 넘게 회차가 없다 -- cron 이 사는지 볼 것 (crontab -l)"
    if [ -r "$FWDIR/groups.tsv" ]; then
       echo; grep -v '^#' "$FWDIR/groups.tsv" | tail -n "$NGROUPS" | pretty
@@ -360,10 +392,42 @@ else
    mkdir -p "$FWDIR" 2>/dev/null || exit 0
 fi
 exec 9> "$WORK/.lock" 2>/dev/null || exit 0
-flock -n 9 2>/dev/null || { log "이전 회차가 아직 돈다. 건너뛴다"; exit 0; }
+if ! flock -n 9 2>/dev/null; then
+   #  잠금을 못 얻었다. state 는 잠금 없이 쓰지 않는다 (읽기만). 마지막 회차가 오래면 표식 파일로 한 번만 알린다.
+   #  ★ 잠금 보유자를 찾기 전에 자기 fd 9 (와 물려받은 다른 fd) 를 닫는다 (안 그러면 보유자 목록에 자기가 섞인다)
+   exec 9>&-; close_extra_fds
+   log "이전 회차가 아직 돈다. 건너뛴다"
+   C=$(st_get checked); NOW=$(now)
+   if is_int "$C" && is_int "$LOCK_STUCK_MIN" && [ $(( NOW - C )) -gt $(( LOCK_STUCK_MIN * 60 )) ] && [ "$DRY" -ne 1 ]; then
+      H=$(lock_holders "$WORK/.lock")
+      MK="$WORK/lock_stuck_sent"
+      if ( set -C; printf 'sent=%s\n' "$(date '+%F %T')" > "$MK" ) 2>/dev/null; then
+         STUCKMSG="faultwatch 회차가 잠금에 막혀 $(( (NOW - C) / 60 )) 분째 못 돈다 (마지막 회차 $(date -d @"$C" '+%F %T' 2>/dev/null)) -- 트리거 고장 감시가 멎어 있다"
+         printf 'msg=%s\n' "$STUCKMSG" >> "$MK" 2>/dev/null
+         if [ "$NONOTIFY" -eq 1 ]; then log "알림 생략(--no-notify) faultwatch_stuck : $STUCKMSG"
+         elif [ -x "$NOTIFY" ]; then
+            det="$WORK/detail.lock.$$"
+            { echo "$STUCKMSG"; echo
+              echo "잠금 파일 : $WORK/.lock"
+              echo "잠금 보유 프로세스 :"; if [ -n "$H" ]; then printf '%s\n' "$H" | sed 's/^/  /'; else echo "  (찾지 못했다 -- 다른 사용자의 프로세스일 수 있다)"; fi
+              echo; echo "할 일 : 보유 프로세스가 무엇인지 보고(알람 루프 · 멈춘 추출기 등), 필요하면 그 pid 에만 kill -TERM."
+              echo "        알람 루프가 쥐고 있으면 scripts/daq-alarm.sh --silence 로 끝나지만 알람도 꺼진다 -- 사유를 먼저 볼 것"
+              echo "상태 : scripts/faultwatch.sh --status"
+              echo; echo "로그 끝 :"; tail -10 "$LOG" 2>/dev/null; } > "$det" 2>/dev/null
+            "$NOTIFY" faultwatch_stuck --run "$(st_get run)" --msg "$STUCKMSG" --detail-file "$det" >/dev/null 2>&1
+            log "알림 faultwatch_stuck (잠금, rc=$?)"; rm -f "$det"
+         fi
+      fi
+   fi
+   exit 0
+fi
 
 NOW=$(now)
-quit() { st_set checked "$NOW"; st_set note "$1"; [ -n "${2:-}" ] && log "$2"; exit 0; }
+quit() {
+   st_set checked "$NOW"; st_set note "$1"; [ -n "${2:-}" ] && log "$2"
+   if [ -e "$WORK/lock_stuck_sent" ]; then rm -f "$WORK/lock_stuck_sent"; log "잠금 풀림 -- 회차가 다시 돈다"; fi
+   exit 0
+}
 
 [ -r "$HB" ] || quit "heartbeat 없음"
 PHASE=$(hb_get phase); RUN=$(hb_get run); HSUB=$(hb_get subrun); HT=$(hb_get time); DT=$(hb_get daqtime)
@@ -439,7 +503,7 @@ else
          det="$WORK/detail.$$"
          { echo "$STUCKMSG"; echo; echo "추출기 stderr 끝 ($WORK/build/extract.log) :"; tail -20 "$WORK/build/extract.log" 2>/dev/null
            echo; echo "로그 끝 :"; tail -10 "$LOG" 2>/dev/null; } > "$det" 2>/dev/null
-         "$NOTIFY" faultwatch_stuck --run "$RUN" --msg "$STUCKMSG" --detail-file "$det" >/dev/null 2>&1
+         "$NOTIFY" faultwatch_stuck --run "$RUN" --msg "$STUCKMSG" --detail-file "$det" >/dev/null 2>&1 9>&-
          log "알림 faultwatch_stuck (rc=$?)"; rm -f "$det"
       fi
       st_set stuck_sent 1
@@ -472,7 +536,8 @@ notify() {   # $1=사건 $2=내용
    elif [ "$NONOTIFY" -eq 1 ]; then
       log "알림 생략(--no-notify) $1 : $2"
    elif [ -x "$NOTIFY" ]; then
-      "$NOTIFY" "$1" --run "$RUN" --msg "$2" --detail-file "$det" >/dev/null 2>&1
+      #  ★ 잠금 fd 9 를 닫고 부른다 -- 알림이 띄우는 알람 루프가 몇 시간 잠금을 쥐면 다음 회차가 전부 빠진다 (12-24)
+      "$NOTIFY" "$1" --run "$RUN" --msg "$2" --detail-file "$det" >/dev/null 2>&1 9>&-
       log "알림 $1 : $2 (rc=$?)"
    else
       log "WARN 알림 스크립트가 없다 ($NOTIFY)"

@@ -225,6 +225,7 @@ faultwatch_realert_h     = 6           # 알림이 이어지는 동안 다시 �
 faultwatch_max_subruns   = 300         # 한 회차에 읽는 서브런 상한 (따라잡기)
 faultwatch_dir           = /Data_ssd/LOG/faultwatch
 faultwatch_noprog_max    = 6           # 읽을 서브런이 있는데 진전 없는 회차가 이만큼 연속이면 faultwatch_stuck 한 번
+faultwatch_lock_stuck_min = 30        # 잠금에 막혀 회차가 못 돌고 마지막 회차가 이 분보다 오래면 faultwatch_stuck 한 번 (보유 프로세스를 본문에)
 #  faultwatch_early_ns = 450 · faultwatch_late_ns = 648 · faultwatch_skip_channels = 15,22,25 (동굴 지연 채널, 뮤온 중앙값에서 뺀다)
 
 # ---------------------------------------------------------------------
