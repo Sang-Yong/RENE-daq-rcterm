@@ -143,6 +143,21 @@ sound_once() {
    return $ok
 }
 
+# ---- 물려받은 fd 닫기 ---------------------------------------------------
+#  ★ 알람 루프는 몇 시간씩 산다. 부른 쪽의 fd(특히 flock 잠금)를 물려받으면 그 잠금이 루프가 끝날 때까지
+#    풀리지 않는다. 2026-12-24 22:40 faultwatch 의 잠금 fd 9 를 물려받아 cron 58 회차가 '이전 회차가 아직
+#    돈다' 로 빠졌다 (9 시간 50 분 감시 정지). 그래서 0·1·2 밖은 누가 부르든 닫고 띄운다.
+#    255 는 bash 가 스크립트를 읽는 fd 로 close-on-exec 라 exec 한 자식에는 안 간다 -- 건드리지 않는다.
+close_inherited_fds() {
+   local f n
+   for f in /proc/$BASHPID/fd/*; do
+      n=${f##*/}
+      case "$n" in 0|1|2|255|*[!0-9]*) continue ;; esac
+      eval "exec $n>&-" 2>/dev/null
+   done
+   return 0
+}
+
 # ---- 알람 루프 (자식으로 떨어져 나가 혼자 돈다) ---------------------
 alarm_loop() {
    local started=$SECONDS
@@ -203,6 +218,7 @@ os.write(fd,struct.pack('llHHi',0,0,0x12,0x02,0)); os.close(fd)" "$d" 2>/dev/nul
       exit 0 ;;
 
    loop)
+      close_inherited_fds          # 다른 길로 --loop 가 불려도 같은 보장 (이중 안전)
       alarm_loop
       exit 0 ;;
 
@@ -218,7 +234,8 @@ os.write(fd,struct.pack('llHHi',0,0,0x12,0x02,0)); os.close(fd)" "$d" 2>/dev/nul
          printf 'since=%s\n' "$(date '+%F %T')"
          printf 'reason=%s\n' "$MSG"
       } > "$ALARM_STATE"
-      setsid "$0" --params "$PARAMS" --loop >/dev/null 2>&1 &
+      #  서브셸에서 물려받은 fd 를 닫은 뒤 setsid 로 exec 한다 (pid 는 그대로라 $! 가 루프 pid)
+      ( close_inherited_fds; exec setsid "$0" --params "$PARAMS" --loop </dev/null >/dev/null 2>&1 ) &
       printf 'pid=%s\n' "$!" >> "$ALARM_STATE"
       echo "알람을 켰다 : $MSG"
       echo "끄려면 : $0 --silence"
