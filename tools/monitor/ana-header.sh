@@ -12,19 +12,22 @@
 #     매크로는 분석 쪽 helper_functions.cc · AnalysisCondition.h 를 컴파일 시점에 include 한다.
 #     2026-12-08 에 다른 계정의 분석 트리가 이름(essential -> Essential)과 상수를 바꿔
 #     모니터링이 'file not found' 로 멈췄다. 경로만 고치면 컷이 조용히 달라지므로
-#     md5 로 판을 못박는다. 기준선은 커밋 8b15280 의 동결본이다.
+#     md5 로 판을 못박는다.
 #
 #  경로 (앞이 이긴다)
 #     RENE_ANA_HELPERS   helper_functions.cc 의 전체 경로
 #     RENE_COND          AnalysisCondition.h 의 전체 경로
 #     RENE_ANA_DIR       위 둘이 없을 때 쓰는 폴더
-#                        기본 /home/frontend/DAQ/ana-frozen/essential-8b15280/essential
+#                        기본 /home/frontend/DAQ/ana-frozen/essential-8b15280-ops/essential  (운영 판 ops)
+#                        동결본(frozen, 메인 분석 기준선) 은 …/essential-8b15280/essential
 #     helper 가 include 하는 variables_for_production.hh 는 helper 와 같은 폴더,
 #     AnalysisCondition.h 가 include 하는 PathCondition.h 는 cond 와 같은 폴더에서 찾는다.
 #
 #  대조
-#     세 파일 md5 를 tools/monitor/ana-header.md5 와 비교한다. 다르면 멈춘다.
-#     일부러 다른 판을 쓰려면 RENE_ANA_ALLOW_OTHER=1 (경고만 남기고 진행).
+#     세 파일 md5 가 tools/monitor/ana-header.md5 에 등록된 프로필(ops · frozen) 중 하나와 모두 같아야 한다.
+#     다르면 멈춘다. RENE_ANA_PROFILE=<이름> 이면 그 프로필만 받는다.
+#     일부러 등록 안 된 판을 쓰려면 RENE_ANA_ALLOW_OTHER=1 (경고만 남기고 진행).
+#     ops 는 2026-10~12-08 운영 표를 만든 판을 동결본 두 줄 수정으로 재구성한 것이다 (§11.250 이어서).
 #
 #  생성 헤더 tools/monitor/ReneAnaPaths.gen.h  (추적하지 않는다)
 #     #define RENE_ANA_HELPERS / RENE_COND_HEADER 와 판 식별값(md5) 을 적는다.
@@ -33,9 +36,10 @@
 #     (<매크로>_C.anaid 식별값 비교. ACLiC 자체 의존 검사로는 이 헤더 변화가 안 잡힌다).
 # ---------------------------------------------------------------------
 
-RENE_ANA_DEFAULT_DIR=/home/frontend/DAQ/ana-frozen/essential-8b15280/essential
+RENE_ANA_DEFAULT_DIR=/home/frontend/DAQ/ana-frozen/essential-8b15280-ops/essential   # 운영 판 (ana-header-mkops.sh 가 만든다)
 
 rene_ana__md5() { md5sum "$1" 2>/dev/null | awk '{print $1}'; }
+rene_ana__want() { awk -v p="$2" -v r="$3" '!/^#/ && $1==p && $3==r {print $2; exit}' "$1"; }
 
 rene_ana_guard() {
    local mondir expf adir h c v p
@@ -55,7 +59,7 @@ rene_ana_guard() {
       fi
    done
    if [ "$miss" = 1 ]; then
-      echo "       기본 폴더 $RENE_ANA_DEFAULT_DIR (동결본, 커밋 8b15280)"
+      echo "       기본 폴더 $RENE_ANA_DEFAULT_DIR (운영 판. 없으면 tools/monitor/ana-header-mkops.sh 로 만든다)"
       echo "       다른 자리면 RENE_ANA_DIR=<폴더> 또는 RENE_ANA_HELPERS=<파일> RENE_COND=<파일>"
       return 1
    fi
@@ -63,33 +67,43 @@ rene_ana_guard() {
       *\"*|*\\*) echo "[FAIL] 분석 헤더 경로에 따옴표나 역슬래시가 있다 : $h / $c"; return 1 ;;
    esac
 
-   local mh mc mv eh ec ev
+   local mh mc mv
    mh=$(rene_ana__md5 "$h"); mc=$(rene_ana__md5 "$c"); mv=$(rene_ana__md5 "$v")
    if [ ! -r "$expf" ]; then
       echo "[FAIL] 기대 md5 목록이 없다 : $expf"
       return 1
    fi
-   eh=$(awk '!/^#/ && $2=="helpers"{print $1; exit}' "$expf")
-   ec=$(awk '!/^#/ && $2=="cond"{print $1; exit}' "$expf")
-   ev=$(awk '!/^#/ && $2=="vars"{print $1; exit}' "$expf")
-
-   local bad=0
-   [ "$mh" = "$eh" ] || bad=1
-   [ "$mc" = "$ec" ] || bad=1
-   [ "$mv" = "$ev" ] || bad=1
-   if [ "$bad" = 1 ]; then
+   #  등록된 프로필 가운데 세 파일이 모두 맞는 것을 찾는다 (RENE_ANA_PROFILE 이 있으면 그것만)
+   local prof="" pf profs
+   profs=$(awk '!/^#/ && NF>=4 && !s[$1]++ {print $1}' "$expf")
+   if [ -n "${RENE_ANA_PROFILE:-}" ]; then
+      printf '%s\n' "$profs" | grep -qxF "$RENE_ANA_PROFILE" || {
+         echo "[FAIL] RENE_ANA_PROFILE=$RENE_ANA_PROFILE 은 $expf 에 없다 (있는 것 : $(echo $profs))"; return 1; }
+      profs=$RENE_ANA_PROFILE
+   fi
+   for pf in $profs; do
+      if [ "$mh" = "$(rene_ana__want "$expf" "$pf" helpers)" ] &&
+         [ "$mc" = "$(rene_ana__want "$expf" "$pf" cond)" ] &&
+         [ "$mv" = "$(rene_ana__want "$expf" "$pf" vars)" ]; then prof=$pf; break; fi
+   done
+   if [ -z "$prof" ]; then
       if [ "${RENE_ANA_ALLOW_OTHER:-0}" = 1 ]; then
-         echo "[WARN] 분석 헤더가 기준선과 다르다 -- RENE_ANA_ALLOW_OTHER=1 이라 그대로 쓴다"
+         echo "[WARN] 분석 헤더가 등록된 판(ana-header.md5)과 다르다 -- RENE_ANA_ALLOW_OTHER=1 이라 그대로 쓴다"
       else
-         echo "[FAIL] 분석 헤더가 기준선(ana-header.md5)과 다르다. 컷·환산이 조용히 바뀔 수 있어 멈춘다"
+         echo "[FAIL] 분석 헤더가 등록된 판(ana-header.md5)과 다르다. 컷·환산이 조용히 바뀔 수 있어 멈춘다"
       fi
       printf '       %-8s %s\n' helpers "$h" cond "$c" vars "$v"
-      printf '       %-8s 기대 %s  실제 %s\n' helpers "$eh" "$mh" cond "$ec" "$mc" vars "$ev" "$mv"
+      printf '       %-8s 실제 %s\n' helpers "$mh" cond "$mc" vars "$mv"
+      for pf in $profs; do
+         printf '       기대(%s) helpers %s  cond %s  vars %s\n' "$pf" \
+            "$(rene_ana__want "$expf" "$pf" helpers)" "$(rene_ana__want "$expf" "$pf" cond)" "$(rene_ana__want "$expf" "$pf" vars)"
+      done
       if [ "${RENE_ANA_ALLOW_OTHER:-0}" != 1 ]; then
-         echo "       일부러 다른 판을 쓰려면 RENE_ANA_ALLOW_OTHER=1 을 붙여 실행한다 (그 판으로 만든 DST 는 기준선과 섞지 말 것)"
-         echo "       기준선을 바꾸려면 $expf 를 고치는 커밋을 따로 만든다"
+         echo "       일부러 다른 판을 쓰려면 RENE_ANA_ALLOW_OTHER=1 을 붙여 실행한다 (그 판으로 만든 표는 기존 행과 섞지 말 것)"
+         echo "       판을 등록하려면 $expf 를 고치는 커밋을 따로 만든다"
          return 1
       fi
+      prof=unregistered
    fi
 
    #  생성 헤더 : 내용이 다를 때만 바꿔 끼운다 (같은 폴더 임시 파일 + mv = 원자적)
@@ -99,7 +113,7 @@ rene_ana_guard() {
       echo "[FAIL] 생성 헤더를 쓸 수 없다 : $mondir"; return 1; }
    {
       echo "// 생성물 -- tools/monitor/ana-header.sh 가 쓴다. 손으로 고치지 말 것 (추적하지 않는다)"
-      echo "// id helpers=$mh cond=$mc vars=$mv"
+      echo "// id profile=$prof helpers=$mh cond=$mc vars=$mv"
       echo "#define RENE_ANA_HELPERS \"$h\""
       echo "#define RENE_COND_HEADER \"$c\""
       echo "#define RENE_ANA_ID \"${mh:0:8}-${mc:0:8}-${mv:0:8}\""
@@ -115,9 +129,9 @@ rene_ana_guard() {
    local hd cdir
    hd=$(dirname "$h"); cdir=$(dirname "$c")
    if [ "$hd" = "$cdir" ]; then
-      echo "분석 헤더 : $hd  (helpers ${mh:0:8} · cond ${mc:0:8} · vars ${mv:0:8})"
+      echo "분석 헤더 : $hd  [$prof]  (helpers ${mh:0:8} · cond ${mc:0:8} · vars ${mv:0:8})"
    else
-      echo "분석 헤더 : helpers $h · cond $c  (helpers ${mh:0:8} · cond ${mc:0:8} · vars ${mv:0:8})"
+      echo "분석 헤더 : helpers $h · cond $c  [$prof]  (helpers ${mh:0:8} · cond ${mc:0:8} · vars ${mv:0:8})"
    fi
    #  내보내지 않는다 (export 하면 같은 셸의 다음 호출에서 RENE_ANA_DIR 보다 앞서 버린다)
    RENE_ANA_HELPERS_USED=$h; RENE_ANA_COND_USED=$c

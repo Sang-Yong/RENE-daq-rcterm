@@ -17,8 +17,8 @@
 //  파형 -> NPE 변환(GetPed/GetBinAbove/GetQsum/GetSaturation), 보정 상수,
 //  컷 값은 전부 분석 쪽 essential 의 것을 쓴다. 여기에 베껴 두면 저쪽이
 //  바꿨을 때 이 표만 조용히 틀린 값이 된다 (CLAUDE.md §5.8 과 같은 이유).
-//  기준선은 /home/ojk/analysis3 커밋 8b15280 의 동결본이다 (§11.250). 경로와 md5
-//  대조는 ana-header.sh 가 한다 -- RENE_ANA_DIR · RENE_ANA_HELPERS · RENE_COND.
+//  경로와 md5 대조는 ana-header.sh 가 한다 -- RENE_ANA_DIR · RENE_ANA_HELPERS · RENE_COND.
+//  등록된 판 : ops (운영 표 재현, 기본) · frozen (커밋 8b15280, 메인 분석 기준선).
 //
 //  재현하는 것 (AnalysisStep1.C / AnalysisStep2.C 의 규칙 그대로)
 //     1. globalTime = TCBTRGTime + offset.  TCB 시계가 되감기면 offset 보정.
@@ -45,7 +45,7 @@
 //  경로는 ana-header.sh 가 대조한 뒤 ReneAnaPaths.gen.h 에 적는다 (래퍼가 부른다).
 //  판이 바뀌면 래퍼의 rene_ana_build 가 .so 를 강제로 다시 빌드한다 (ACLiC 의존 검사는
 //  __has_include 로 감싼 이 헤더를 못 잡는다).
-//  래퍼 없이 매크로를 직접 돌리면 아래 기본값(동결본, 커밋 8b15280) 을 쓴다.
+//  래퍼 없이 매크로를 직접 돌리면 아래 기본값(frozen, 커밋 8b15280) 을 쓴다 -- 래퍼의 기본(ops)과 다르다.
 #ifdef __has_include
 #  if __has_include("ReneAnaPaths.gen.h")
 #    include "ReneAnaPaths.gen.h"
