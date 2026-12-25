@@ -443,39 +443,41 @@ PRD ──► clean single ──► 페어링 ──► IBD 후보 수 + R_LL
 베껴 두면 저쪽이 바꿨을 때 이 표만 조용히 틀린 값이 된다(§5.8 에서 production
 매크로를 호출만 한 것과 같은 이유다).
 
-### 6.0.1 어느 판을 읽나 — 동결본 + md5 대조 (`ana-header.sh`, 2026-12-25)
+### 6.0.1 어느 판을 읽나 — 운영 판(ops) · 동결본(frozen) + md5 대조 (`ana-header.sh`, 2026-12-25)
 
 2026-12-08 에 분석 쪽 트리(`/home/ojk/analysis3`)가 `essential/` → `Essential/`,
 `helper_functions.cc` → `HelperFunctions.cc` 로 바뀌고 상수도 달라져 모니터링이
-'file not found' 로 멈췄다(CLAUDE.md §11.247). 사용자 결정(12-24, §11.250)으로
-**그 저장소 커밋 8b15280 의 `essential/` 을 기준선**으로 쓴다. 사본(읽기 전용) :
+'file not found' 로 멈췄다(CLAUDE.md §11.247). 판은 둘을 등록해 둔다 (`ana-header.md5`).
 
-```
-/home/frontend/DAQ/ana-frozen/essential-8b15280/essential/   (MD5SUMS · PROVENANCE.txt 는 한 단계 위)
-```
+| 프로필 | 폴더 | 무엇 |
+|---|---|---|
+| **ops** (기본) | `/home/frontend/DAQ/ana-frozen/essential-8b15280-ops/essential` | 2026-10 ~ 12-08 운영 표를 만든 판. 분석 쪽 작업 트리의 커밋 안 된 상태라 원본이 없어, frozen 에서 두 줄(`S1_E_MAX_MEV` 12 → 10, n-Gd `DT_MIN_US` 1 → 2)을 바꿔 재구성했다. 운영 `metrics_summary.tsv` 163 런 × 2 채널 전 열, legacy `pair_summary` 4365~4379, 일별 표가 그대로 재현된다(실측). 폴더는 `ana-header-mkops.sh` 가 만든다 |
+| frozen | `/home/frontend/DAQ/ana-frozen/essential-8b15280/essential` | 분석 저장소 커밋 8b15280. 메인 검출기 분석 기준선(§11.250). 운영 DST(thr_npe 645.143)와 09 월 legacy 행(4237~4364)이 이 판이다 |
 
 헤더를 컴파일하는 래퍼(`dst-build` · `metrics` · `daily` · `ibd-summary` · `rate-trend` ·
 `tools/psd/psd-source-scan`)는 시작할 때 `ana-header.sh` 의 `rene_ana_guard` 를 부른다.
 
 | 변수 | 뜻 |
 |---|---|
-| `RENE_ANA_DIR` | 헤더 폴더. 기본 위 동결본 |
+| `RENE_ANA_DIR` | 헤더 폴더. 기본 ops |
 | `RENE_ANA_HELPERS` · `RENE_COND` | 파일을 하나씩 따로 줄 때 (폴더보다 앞선다) |
-| `RENE_ANA_ALLOW_OTHER=1` | 기준선과 md5 가 달라도 경고만 남기고 진행 (일부러 다른 판을 쓸 때) |
+| `RENE_ANA_PROFILE` | 그 프로필만 받는다 (예 `ops`) |
+| `RENE_ANA_ALLOW_OTHER=1` | 등록 안 된 판이어도 경고만 남기고 진행 |
 
 - 세 파일(`helper_functions.cc` · `AnalysisCondition.h` · helper 옆 `variables_for_production.hh`)과
-  cond 옆 `PathCondition.h` 가 있는지 보고, 세 파일 md5 를 `ana-header.md5` 와 대조한다.
-  없거나 다르면 경로·기대값·실제값을 찍고 멈춘다(ROOT 를 띄우기 전에). 정상이면 한 줄 :
-  `분석 헤더 : <폴더>  (helpers 2ff6e8dc · cond 5658ecff · vars f427142a)`.
-- 대조를 통과하면 `ReneAnaPaths.gen.h`(추적 안 함)에 두 경로와 md5 를 적는다. 매크로는 이 헤더를
-  `__has_include` 로 읽고, 없으면(래퍼 없이 직접 돌릴 때) 동결본 경로를 기본값으로 쓴다.
+  cond 옆 `PathCondition.h` 가 있는지 보고, 세 파일 md5 가 등록된 프로필 중 하나와 모두 같은지 본다.
+  없거나 다르면 경로·실제값·프로필별 기대값을 찍고 멈춘다(ROOT 를 띄우기 전에). 정상이면 한 줄 :
+  `분석 헤더 : <폴더>  [ops]  (helpers 2ff6e8dc · cond 2cba2a1a · vars f427142a)`.
+- DST 단계는 두 판이 같은 결과를 낸다(DST 가 쓰는 교정 상수·문턱은 안 바뀌었다). 다른 것은 pairing(지표·legacy·daily)이다.
+- 대조를 통과하면 `ReneAnaPaths.gen.h`(추적 안 함)에 두 경로·프로필·md5 를 적는다. 매크로는 이 헤더를
+  `__has_include` 로 읽고, 없으면(래퍼 없이 직접 돌릴 때) **frozen** 경로를 기본값으로 쓴다.
 - **낡은 `.so` 방지** — ACLiC 의 의존 검사는 `__has_include` 로 감싼 생성 헤더를 `.d` 에 넣지
   못해 판이 바뀌어도 옛 `.so` 를 쓴다(실측). 그래서 `rene_ana_build` 가 생성 헤더의 md5 를
   `<매크로>_C.anaid` 에 적어 두고 다르면 강제로 다시 빌드한다. 빌드는 `.aclic.lock` 잠금 아래에서
   하나씩만 한다(병렬 워커가 같은 .C 를 동시에 컴파일하면 서로 지운다, §11.200).
 - 예전에 문서에 있던 `RENE_COND` 는 `rate-trend` · `ibd-summary` 가 **있는지만 보고 매크로에는
   넘기지 않았다** (매크로는 `#ifndef` 기본값을 썼다). 이제 실제로 전달된다.
-- 기준선을 바꾸려면 `ana-header.md5` 를 고치는 커밋을 따로 만들고 DST·지표를 다시 만든다.
+- 판을 바꾸거나 더하려면 `ana-header.md5` 를 고치는 커밋을 따로 만든다.
 - 시험 `tests/monitor-ana-header.test.sh`.
 
 **예외는 페어링 loop 하나뿐이다.** 분석 쪽 `RunBothChannels.C::PairAndSelect`
@@ -673,7 +675,7 @@ livetime 도 두 단계가 맞는다 — 4291 이 1단계 `51,899.941 s`, 2단�
 **추이 그림 공통** — 세로 점선 `THR <런>` 은 veto 문턱값이 바뀐 런(`psd/thr_by_run.tsv`, `tools/psd/thr-history.sh`). rate-trend 는 pair_summary(legacy)에 없는 (run,tag) 를
 metrics_summary(DST) 행으로 보태 그린다 — legacy 페어링(런당 한 시간) 없이도 새 런이 곧바로 실린다.
 
-**배경을 어떻게 고르나 (4d, 날짜 기준. 런별 BuildMetrics 와 같은 정의)** — 컷 값은 분석 헤더 `AnalysisCondition.h`(동결본 8b15280, §6.0.1) 가 정본이고
+**배경을 어떻게 고르나 (4d, 날짜 기준. 런별 BuildMetrics 와 같은 정의)** — 컷 값은 분석 헤더 `AnalysisCondition.h`(운영 판 ops, §6.0.1) 가 정본이고
 DST 단계(`dst-build.sh`)의 muon veto(SADC 패널 위/아래 동시) · after-muon 150 µs · 포화 제거는 이미 걸린 뒤다. 그 위에 :
 
 ```
