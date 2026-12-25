@@ -22,7 +22,14 @@ config/*.map
 *_C.so
 *_C.d
 *_C_ACLiC_dict_rdict.pcm
+*_C.anaid
 .aclic_build/
+# ana-header.sh 의 판별 빌드 자리 (생성 헤더 + 그 판의 ACLiC 산출물, 2026-12-25)
+tools/monitor/.aclic/
+# 예전 판(한 벌 생성 헤더)이 남긴 것
+tools/monitor/ReneAnaPaths.gen.h
+tools/monitor/.ReneAnaPaths.gen.h.*
+tools/monitor/.aclic.lock
 scripts/.*.sh.bak.*
 
 # ★ 자격증명은 절대 추적하지 않는다. 구글 서비스 계정 키 등

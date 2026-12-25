@@ -4,6 +4,7 @@
 #   ③ 표·스펙트럼·그림 32~40 이 나온다 ④ 배경을 뺀 prompt 스펙트럼 적분 ≈ 심은 신호 수.  ROOT 필요, 실자료 무접촉.
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+. "$DIR/tests/lib-ana-ops.sh"; [ "$rene_ana_ops_ok" = 1 ] || { echo "SKIP: 분석 헤더(ops) 를 만들 수 없다 (동결본 없음)"; exit 0; }
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh 2>/dev/null
 command -v root >/dev/null 2>&1 || { echo "SKIP monitor-daily : ROOT 없음"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -80,7 +81,7 @@ cp "$TSV" "$T/daily_default.tsv"
 printf 'daily_psd_nsig = 3.0\nfn_norm_mode = 1\nfn_norm_lo_mev = 8.5\nmu_veto_us = 300\n' > "$T/cuts.params"
 OUT2=$(RUNSUM_OUT="$T/out" MONITORCUTS="$T/cuts.params" "$DIR/tools/monitor/daily.sh" 2>&1); RC2=$?
 [ "$RC2" -eq 0 ] && ok "PSD 컷 + 꼬리 규격화 rc=0" || bad "rc=$RC2" "$(echo "$OUT2" | grep -E 'rror|FATAL' | head -3)"
-echo "$OUT2" | grep -qE '^\[FN  \] n-Gd : sideband [0-9.]+  used [0-9.]+  \(flat, normalized to the 8.5-12 MeV tail' && ok "[FN] 줄 : 꼬리 규격화 문구" || bad "[FN] 줄" "$(echo "$OUT2" | grep FN)"
+echo "$OUT2" | grep -qE '^\[FN  \] n-Gd : sideband [0-9.]+  used [0-9.]+  \(flat, normalized to the 8.5-1[02] MeV tail' && ok "[FN] 줄 : 꼬리 규격화 문구 (상한 = S1_E_MAX_MEV : frozen 12 · ops 10)" || bad "[FN] 줄" "$(echo "$OUT2" | grep FN)"
 FM=$(awk -F'\t' '!/^#/ {print $21}' "$TSV" | sort -u | tr '\n' ' ')
 [ "$FM" = "1 " ] && ok "fn_mode 열 = 1" || bad "fn_mode 열 '$FM'"
 NR=$(awk -F'\t' '!/^#/ && $2=="_nGd"{s+=$20+$22} END{print s+0}' "$TSV")

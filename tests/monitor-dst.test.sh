@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+. "$DIR/tests/lib-ana-ops.sh"; [ "$rene_ana_ops_ok" = 1 ] || { echo "SKIP: 분석 헤더(ops) 를 만들 수 없다 (동결본 없음)"; exit 0; }
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh 2>/dev/null
 command -v root >/dev/null 2>&1 || { echo "SKIP: ROOT 없음"; exit 0; }
 RUN=4220

@@ -15,9 +15,10 @@
 //
 //  ---- 물리는 베끼지 않고 분석 코드를 그대로 include 한다 ----
 //  파형 -> NPE 변환(GetPed/GetBinAbove/GetQsum/GetSaturation), 보정 상수,
-//  컷 값은 전부 /home/ojk/analysis3/essential 의 것을 쓴다. 여기에 베껴 두면
-//  저쪽이 바꿨을 때 이 표만 조용히 틀린 값이 된다 (CLAUDE.md §5.8 과 같은
-//  이유). 경로는 -DRENE_ANA_DIR=... 로 바꿀 수 있다.
+//  컷 값은 전부 분석 쪽 essential 의 것을 쓴다. 여기에 베껴 두면 저쪽이
+//  바꿨을 때 이 표만 조용히 틀린 값이 된다 (CLAUDE.md §5.8 과 같은 이유).
+//  경로와 md5 대조는 ana-header.sh 가 한다 -- RENE_ANA_DIR · RENE_ANA_HELPERS · RENE_COND.
+//  등록된 판 : ops (운영 표 재현, 기본) · frozen (커밋 8b15280, 메인 분석 기준선).
 //
 //  재현하는 것 (AnalysisStep1.C / AnalysisStep2.C 의 규칙 그대로)
 //     1. globalTime = TCBTRGTime + offset.  TCB 시계가 되감기면 offset 보정.
@@ -41,11 +42,20 @@
 
 //  분석 코드의 두 파일을 통째로 include 한다. `#include MACRO "..."` 는
 //  이어 붙지 않으므로 경로를 하나씩 통째로 둔다.
+//  경로는 ana-header.sh 가 대조한 뒤 판마다 따로인 빌드 자리(tools/monitor/.aclic/<id>/)의
+//  ReneAnaId.gen.h 에 적고, 래퍼가 그 자리를 -I 와 ACLiC 빌드 자리로 ROOT 에 준다.
+//  래퍼 없이 root 로 직접 돌리면 그 헤더가 안 보여 아래 기본값(frozen, 커밋 8b15280) 으로
+//  컴파일된다 -- 래퍼의 기본(ops)과 다르다.
+#ifdef __has_include
+#  if __has_include("ReneAnaId.gen.h")
+#    include "ReneAnaId.gen.h"
+#  endif
+#endif
 #ifndef RENE_ANA_HELPERS
-#define RENE_ANA_HELPERS "/home/ojk/analysis3/essential/helper_functions.cc"
+#define RENE_ANA_HELPERS "/home/frontend/DAQ/ana-frozen/essential-8b15280/essential/helper_functions.cc"
 #endif
 #ifndef RENE_COND_HEADER
-#define RENE_COND_HEADER "/home/ojk/analysis3/essential/AnalysisCondition.h"
+#define RENE_COND_HEADER "/home/frontend/DAQ/ana-frozen/essential-8b15280/essential/AnalysisCondition.h"
 #endif
 
 #include <TChain.h>

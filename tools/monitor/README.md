@@ -436,13 +436,53 @@ PRD ──► clean single ──► 페어링 ──► IBD 후보 수 + R_LL
 파형 → NPE 변환, 보정 상수, 컷 값은 전부 분석 쪽 것을 그대로 쓴다.
 
 ```c
-#include "/home/ojk/analysis3/essential/helper_functions.cc"   // GetPed/GetQsum/…
-#include "/home/ojk/analysis3/essential/AnalysisCondition.h"   // DT_*/S2_*/ISO_*
+#include RENE_ANA_HELPERS     // helper_functions.cc  : GetPed/GetQsum/…
+#include RENE_COND_HEADER     // AnalysisCondition.h  : DT_*/S2_*/ISO_*
 ```
 
 베껴 두면 저쪽이 바꿨을 때 이 표만 조용히 틀린 값이 된다(§5.8 에서 production
-매크로를 호출만 한 것과 같은 이유다). 경로는 `RENE_ANA_HELPERS` /
-`RENE_COND_HEADER` 로 바꾼다.
+매크로를 호출만 한 것과 같은 이유다).
+
+### 6.0.1 어느 판을 읽나 — 운영 판(ops) · 동결본(frozen) + md5 대조 (`ana-header.sh`, 2026-12-25)
+
+2026-12-08 에 분석 쪽 트리(`/home/ojk/analysis3`)가 `essential/` → `Essential/`,
+`helper_functions.cc` → `HelperFunctions.cc` 로 바뀌고 상수도 달라져 모니터링이
+'file not found' 로 멈췄다(CLAUDE.md §11.247). 판은 둘을 등록해 둔다 (`ana-header.md5`).
+
+| 프로필 | 폴더 | 무엇 |
+|---|---|---|
+| **ops** (기본) | `/home/frontend/DAQ/ana-frozen/essential-8b15280-ops/essential` | 2026-10 ~ 12-08 운영 표를 만든 판. 분석 쪽 작업 트리의 커밋 안 된 상태라 원본이 없어, frozen 에서 두 줄(`S1_E_MAX_MEV` 12 → 10, n-Gd `DT_MIN_US` 1 → 2)을 바꿔 재구성했다. 운영 `metrics_summary.tsv` 163 런 × 2 채널 전 열, legacy `pair_summary` 4365~4379, 일별 표가 그대로 재현된다(실측). 폴더는 `ana-header-mkops.sh` 가 만든다 |
+| frozen | `/home/frontend/DAQ/ana-frozen/essential-8b15280/essential` | 분석 저장소 커밋 8b15280. 메인 검출기 분석 기준선(§11.250). 운영 DST(thr_npe 645.143)와 09 월 legacy 행(4237~4364)이 이 판이다 |
+
+헤더를 컴파일하는 래퍼(`dst-build` · `metrics` · `daily` · `ibd-summary` · `rate-trend` ·
+`tools/psd/psd-source-scan`)는 시작할 때 `ana-header.sh` 의 `rene_ana_guard` 를 부른다.
+
+| 변수 | 뜻 |
+|---|---|
+| `RENE_ANA_PROFILE=frozen` | **동결본으로 돌리는 한 줄** — 그 프로필의 기본 폴더를 쓰고 그 프로필만 받는다 (로그 `분석 헤더 : …/essential-8b15280/essential  [frozen]  … 빌드 <id>`). `ops` 도 같다 |
+| `RENE_ANA_DIR` | 헤더 폴더를 직접. 기본 ops |
+| `RENE_ANA_HELPERS` · `RENE_COND` | 파일을 하나씩 따로 줄 때 (폴더보다 앞선다) |
+| `RENE_ANA_ALLOW_OTHER=1` | 등록 안 된 판이어도 경고만 남기고 진행 |
+| `RENE_ANA_LOCK_WAIT` | 빌드 잠금 기다림 상한 [초], 기본 1800. 넘으면 rc≠0 |
+
+예 : `RENE_ANA_PROFILE=frozen RUNSUM_OUT=/tmp/x tools/monitor/metrics.sh --list 4334`
+
+- 네 파일(`helper_functions.cc` · `AnalysisCondition.h` · helper 옆 `variables_for_production.hh` · cond 옆
+  `PathCondition.h`) md5 가 등록된 프로필 중 하나와 모두 같은지 본다. 없거나 다르면 경로·실제값·프로필별
+  기대값을 찍고 멈춘다(ROOT 를 띄우기 전에). 정상이면 한 줄 :
+  `분석 헤더 : <폴더>  [ops]  (helpers 2ff6e8dc · cond 2cba2a1a · vars f427142a · path 61a48532)  빌드 <id>`.
+- DST 단계는 두 판이 같은 결과를 낸다(DST 가 쓰는 교정 상수·문턱은 안 바뀌었다). 다른 것은 pairing(지표·legacy·daily)이다.
+- **판별 빌드 자리** `tools/monitor/.aclic/<id>/` (추적 안 함). id 는 생성 헤더 내용(경로·프로필·md5)의 md5 앞 12 자라
+  판이 다르면 자리도 다르다. 그 안에 `ReneAnaId.gen.h`(두 경로)와 그 판의 ACLiC 산출물(.so · .d · .pcm)이 있다.
+  래퍼는 `rene_ana_build`(잠금 아래 컴파일만) 뒤 `rene_ana_root`(실행)로 ROOT 에 `SetBuildDir(<자리>)` 와 `-I<자리>` 를
+  주므로, **판이 다른 두 실행이 어떤 순서로 겹쳐도 각자 자기 판 헤더로 컴파일된 .so 를 쓴다** (검토 B1, 2026-12-25).
+  같은 판 병렬 워커는 그 자리의 `.lock` 으로 한 번만 컴파일한다(§11.200). 컴파일이 실패하면 .so 가 없거나 .C 보다
+  오래돼 다음 회차가 다시 컴파일한다.
+- **래퍼 없이 root 로 직접 돌리면** 생성 헤더가 안 보여 매크로 안의 frozen 기본값으로 컴파일된다(.so 는 매크로 옆, 래퍼의 판 자리와 무관).
+- 예전에 문서에 있던 `RENE_COND` 는 `rate-trend` · `ibd-summary` 가 **있는지만 보고 매크로에는
+  넘기지 않았다** (매크로는 `#ifndef` 기본값을 썼다). 이제 실제로 전달된다.
+- 판을 바꾸거나 더하려면 `ana-header.md5` 를 고치는 커밋을 따로 만든다. 판 자리는 쌓이기만 한다(작다). 지워도 다음 회차가 다시 만든다.
+- 시험 `tests/monitor-ana-header.test.sh` (경합 시험 포함, 가짜 root).
 
 **예외는 페어링 loop 하나뿐이다.** 분석 쪽 `RunBothChannels.C::PairAndSelect`
 는 결과를 파일로 쓰는 것이 목적이라 **세기만 하는 진입점이 없다.** 그래서
@@ -639,7 +679,7 @@ livetime 도 두 단계가 맞는다 — 4291 이 1단계 `51,899.941 s`, 2단�
 **추이 그림 공통** — 세로 점선 `THR <런>` 은 veto 문턱값이 바뀐 런(`psd/thr_by_run.tsv`, `tools/psd/thr-history.sh`). rate-trend 는 pair_summary(legacy)에 없는 (run,tag) 를
 metrics_summary(DST) 행으로 보태 그린다 — legacy 페어링(런당 한 시간) 없이도 새 런이 곧바로 실린다.
 
-**배경을 어떻게 고르나 (4d, 날짜 기준. 런별 BuildMetrics 와 같은 정의)** — 컷 값은 `/home/ojk/analysis3/essential/AnalysisCondition.h` 가 정본이고
+**배경을 어떻게 고르나 (4d, 날짜 기준. 런별 BuildMetrics 와 같은 정의)** — 컷 값은 분석 헤더 `AnalysisCondition.h`(운영 판 ops, §6.0.1) 가 정본이고
 DST 단계(`dst-build.sh`)의 muon veto(SADC 패널 위/아래 동시) · after-muon 150 µs · 포화 제거는 이미 걸린 뒤다. 그 위에 :
 
 ```

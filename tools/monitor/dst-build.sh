@@ -4,6 +4,7 @@
 #          --muon-mode 1 = veto PMT 하나라도 트리거되면 뮤온 · 2 = 1 또는 S_ADC > adc-cut (강한 veto, 2026-09-14). 산출은 dst_m<N>/
 #   환경 : RUNSUM_OUT (기본 /scratch/RunSummary)
 #          RENE_RAW_ROOTS (기본 /Data_ssd/RAW:/data/RAW:/scratch/RAW)
+#          분석 헤더 RENE_ANA_DIR · RENE_ANA_HELPERS · RENE_COND · RENE_ANA_ALLOW_OTHER (ana-header.sh)
 set -u
 DIR=$(cd "$(dirname "$0")" && pwd)
 OUT=${RUNSUM_OUT:-/scratch/RunSummary}
@@ -25,7 +26,9 @@ done
 [ -d "$OUT" ]  || { echo "출력 디렉터리가 없다 : $OUT (/scratch 마운트 확인)"; exit 1; }
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh
 command -v root >/dev/null 2>&1 || { echo "ROOT 를 찾을 수 없다"; exit 1; }
+. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 + 판 빌드 자리 (기본 = 운영 판 ops)
 DSTDIR=dst; [ "$MUMODE" != 0 ] && DSTDIR=dst_m$MUMODE
 echo "DST   : $OUT/$DSTDIR/   런 : $LIST   (muon-mode $MUMODE, adc-cut $ADCCUT)"
 [ "$DRY" = 1 ] && { echo "(dry-run) 여기서 멈춘다"; exit 0; }
-root -l -b -q "$DIR/BuildMonitorDst.C+(\"$LIST\", \"$OUT/\", \"$ROOTS\", 150.0, $FORCE, $MAXSUB, $MUMODE, $ADCCUT)"
+rene_ana_build "$DIR/BuildMonitorDst.C" || exit 1
+rene_ana_root "$DIR/BuildMonitorDst.C" "\"$LIST\", \"$OUT/\", \"$ROOTS\", 150.0, $FORCE, $MAXSUB, $MUMODE, $ADCCUT"
