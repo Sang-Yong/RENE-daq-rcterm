@@ -29,6 +29,7 @@ description: "RENE 런 서머리·모니터링 파이프라인을 돌리고 결�
 - **`--force` 는 DST 만 다시 쓰고 서브런 캐시(`cache_m2/`)는 읽는다.** 파형부터 다시 만들려면 캐시를 `cache_m2.<꼬리표>/` 로 옮긴 뒤. 병렬로 띄우기 전에 `--list 999999` 로 `.so` 를 먼저 만든다(ACLiC 경쟁).
 - **헤더를 고치면 `.C` 를 touch** 한다. ACLiC 는 include 변경을 안 본다.
 - **긴 배치는 setsid nohup + 로그** 로 띄우고 끝나기를 기다리지 않는다. 끝나면 metrics → trend → daily → 웹 폴더 순.
+- **무거운 계산은 메모리 상한 scope 안에서** — `systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -- nice -n 15 <배치>`, 큰 런은 나눠 읽기 · 워커 2 개부터 · 가장 큰 런으로 최대 메모리 먼저 측정. 왜 : 2026-12-25 상한 없는 분석 배치(프로세스당 87~137 GB)가 OOM 10 회를 내 같은 cgroup 의 수집 run 4498 을 끊었다(공백 12 분, §11.252).
 - **legacy(ibd-summary)와 DST 는 veto 정의가 다르다**(패널 AND 대 mode 2). `--verify` 대조는 건너뛰도록 돼 있다. 둘의 차이를 결함으로 읽지 않는다.
 
 ## 3. 그림 규칙 (사용자 지침 2026-09-14 · 09-18)
