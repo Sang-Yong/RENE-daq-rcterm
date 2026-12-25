@@ -3,6 +3,7 @@
 # ROOT 와 실 DST(run 4305) 가 필요하다 -- 표만 임시 사본으로 손댄다. /scratch 의 원본은 읽기만 한다.
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+. "$DIR/tests/lib-ana-ops.sh"; [ "$rene_ana_ops_ok" = 1 ] || { echo "SKIP: 분석 헤더(ops) 를 만들 수 없다 (동결본 없음)"; exit 0; }
 OUT=${RUNSUM_OUT:-/scratch/RunSummary}
 f=$(ls "$OUT/dst/" 2>/dev/null | grep -E 'DST_0*4305\.root' | head -1)
 [ -n "$f" ] && [ -r "$OUT/metrics_summary.tsv" ] || { echo "SKIP metrics-stale : $OUT/dst 의 run 4305 DST 또는 metrics_summary.tsv 가 없다"; exit 0; }

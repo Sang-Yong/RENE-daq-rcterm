@@ -9,11 +9,12 @@
 # 컷 헤더(RENE_COND)는 rate-trend.sh 의 필수 전제라 없으면 SKIP 한다.
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+. "$DIR/tests/lib-ana-ops.sh"; [ "$rene_ana_ops_ok" = 1 ] || { echo "SKIP: 분석 헤더(ops) 를 만들 수 없다 (동결본 없음)"; exit 0; }
 
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh 2>/dev/null
 command -v root >/dev/null 2>&1 || { echo "SKIP: ROOT 없음"; exit 0; }
 
-COND=${RENE_COND:-${RENE_ANA_DIR:-/home/frontend/DAQ/ana-frozen/essential-8b15280/essential}/AnalysisCondition.h}
+COND=${RENE_COND:-${RENE_ANA_DIR:-/home/frontend/DAQ/ana-frozen/essential-8b15280-ops/essential}/AnalysisCondition.h}
 [ -r "$COND" ] || { echo "SKIP: 분석 컷 헤더를 읽을 수 없다 ($COND)"; exit 0; }
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

@@ -13,6 +13,7 @@
 #   아직 만드는 중이라 여기서 기다리지 않는다 -- run 4305 는 이미 있다.
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+. "$DIR/tests/lib-ana-ops.sh"; [ "$rene_ana_ops_ok" = 1 ] || { echo "SKIP: 분석 헤더(ops) 를 만들 수 없다 (동결본 없음)"; exit 0; }
 OUT_REAL=${RUNSUM_OUT:-/scratch/RunSummary}
 
 # ---- 런 자동 선택 ----
