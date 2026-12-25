@@ -42,13 +42,13 @@
 
 //  분석 코드의 두 파일을 통째로 include 한다. `#include MACRO "..."` 는
 //  이어 붙지 않으므로 경로를 하나씩 통째로 둔다.
-//  경로는 ana-header.sh 가 대조한 뒤 ReneAnaPaths.gen.h 에 적는다 (래퍼가 부른다).
-//  판이 바뀌면 래퍼의 rene_ana_build 가 .so 를 강제로 다시 빌드한다 (ACLiC 의존 검사는
-//  __has_include 로 감싼 이 헤더를 못 잡는다).
-//  래퍼 없이 매크로를 직접 돌리면 아래 기본값(frozen, 커밋 8b15280) 을 쓴다 -- 래퍼의 기본(ops)과 다르다.
+//  경로는 ana-header.sh 가 대조한 뒤 판마다 따로인 빌드 자리(tools/monitor/.aclic/<id>/)의
+//  ReneAnaId.gen.h 에 적고, 래퍼가 그 자리를 -I 와 ACLiC 빌드 자리로 ROOT 에 준다.
+//  래퍼 없이 root 로 직접 돌리면 그 헤더가 안 보여 아래 기본값(frozen, 커밋 8b15280) 으로
+//  컴파일된다 -- 래퍼의 기본(ops)과 다르다.
 #ifdef __has_include
-#  if __has_include("ReneAnaPaths.gen.h")
-#    include "ReneAnaPaths.gen.h"
+#  if __has_include("ReneAnaId.gen.h")
+#    include "ReneAnaId.gen.h"
 #  endif
 #endif
 #ifndef RENE_ANA_HELPERS

@@ -273,7 +273,7 @@ if [ "$DRY" -eq 1 ]; then
 fi
 
 rene_ana_build "$MACRO" || exit 1
-root -l -b -q "$MACRO+($ARGS)"
+rene_ana_root "$MACRO" "$ARGS"
 rc=$?
 [ $rc -eq 0 ] && echo "결과를 보려면 : $0 --show"
 exit $rc

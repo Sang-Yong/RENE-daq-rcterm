@@ -16,10 +16,10 @@
 //  사용 : root -l -b -q 'PsdAnalyze.C+("/scratch/RunSummary/psd/psdscan_002821.root", "/scratch/RunSummary/psd/")'
 //         -> 표(stdout, TSV 한 줄/밴드·변수) + psdana_<run>.root (히스토그램)
 // ---------------------------------------------------------------------------
-//  분석 컷 헤더 -- 경로는 tools/monitor/ana-header.sh 가 대조한 뒤 ReneAnaPaths.gen.h 에 적는다
+//  분석 컷 헤더 -- 경로는 tools/monitor/ana-header.sh 가 판 빌드 자리의 ReneAnaId.gen.h 에 적는다 (직접 실행은 frozen)
 #ifdef __has_include
-#  if __has_include("../monitor/ReneAnaPaths.gen.h")
-#    include "../monitor/ReneAnaPaths.gen.h"
+#  if __has_include("ReneAnaId.gen.h")
+#    include "ReneAnaId.gen.h"
 #  endif
 #endif
 #ifndef RENE_COND_HEADER

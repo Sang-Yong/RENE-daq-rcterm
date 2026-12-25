@@ -123,7 +123,7 @@ if [ -n "$LIST" ]; then
    [ -d "$OUT" ] || { echo "출력 디렉터리가 없다 : $OUT (/scratch 마운트 확인)"; exit 1; }
    command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh
    command -v root >/dev/null 2>&1 || { echo "ROOT 를 찾을 수 없다"; exit 1; }
-   . "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 (기준선 = 동결본 8b15280)
+   . "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 + 판 빌드 자리 (기본 = 운영 판 ops)
    echo "지표  : $OUT/metrics_summary.tsv   런 : $LIST   DST : $OUT/$METRICS_DSTSUB/"
    if [ -r "$CUTS" ]; then echo "컷    : $CUTS"; else echo "컷    : 기본값 ($CUTS 없음)"; fi
    [ -n "$IBD_OVR" ] && echo "★ IBD 오버라이드 : $IBD_OVR  (--verify 는 거부된다)"
@@ -132,7 +132,7 @@ if [ -n "$LIST" ]; then
       echo "(dry-run) root -l -b -q '$DIR/BuildMetrics.C+($ARGS)'"
    else
       rene_ana_build "$DIR/BuildMetrics.C" || exit 1
-      root -l -b -q "$DIR/BuildMetrics.C+($ARGS)"
+      rene_ana_root "$DIR/BuildMetrics.C" "$ARGS"
       rc=$?
       [ $rc -eq 0 ] || exit $rc
    fi

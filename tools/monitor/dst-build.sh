@@ -26,9 +26,9 @@ done
 [ -d "$OUT" ]  || { echo "출력 디렉터리가 없다 : $OUT (/scratch 마운트 확인)"; exit 1; }
 command -v root >/dev/null 2>&1 || . /usr/local/bin/thisroot.sh
 command -v root >/dev/null 2>&1 || { echo "ROOT 를 찾을 수 없다"; exit 1; }
-. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 (기준선 = 동결본 8b15280)
+. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 + 판 빌드 자리 (기본 = 운영 판 ops)
 DSTDIR=dst; [ "$MUMODE" != 0 ] && DSTDIR=dst_m$MUMODE
 echo "DST   : $OUT/$DSTDIR/   런 : $LIST   (muon-mode $MUMODE, adc-cut $ADCCUT)"
 [ "$DRY" = 1 ] && { echo "(dry-run) 여기서 멈춘다"; exit 0; }
 rene_ana_build "$DIR/BuildMonitorDst.C" || exit 1
-root -l -b -q "$DIR/BuildMonitorDst.C+(\"$LIST\", \"$OUT/\", \"$ROOTS\", 150.0, $FORCE, $MAXSUB, $MUMODE, $ADCCUT)"
+rene_ana_root "$DIR/BuildMonitorDst.C" "\"$LIST\", \"$OUT/\", \"$ROOTS\", 150.0, $FORCE, $MAXSUB, $MUMODE, $ADCCUT"

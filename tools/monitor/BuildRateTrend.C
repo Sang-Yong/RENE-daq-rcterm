@@ -44,10 +44,10 @@
 //  사용 :
 //     root -l -b -q 'BuildRateTrend.C+()'            전부 다시 그린다
 // ---------------------------------------------------------------------------
-//  경로는 ana-header.sh 가 대조한 뒤 ReneAnaPaths.gen.h 에 적는다 (RenePrdSingles.h 와 같은 규칙)
+//  경로는 ana-header.sh 가 판 빌드 자리의 ReneAnaId.gen.h 에 적는다 (RenePrdSingles.h 와 같은 규칙, 직접 실행은 frozen)
 #ifdef __has_include
-#  if __has_include("ReneAnaPaths.gen.h")
-#    include "ReneAnaPaths.gen.h"
+#  if __has_include("ReneAnaId.gen.h")
+#    include "ReneAnaId.gen.h"
 #  endif
 #endif
 #ifndef RENE_COND_HEADER

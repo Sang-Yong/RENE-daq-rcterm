@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -r "$MACRO" ] || { echo "매크로가 없다 : $MACRO"; exit 1; }
-. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 (기준선 = 동결본 8b15280)
+. "$DIR/ana-header.sh"; rene_ana_guard || exit 1   # 분석 헤더 경로·md5 대조 + 판 빌드 자리 (기본 = 운영 판 ops)
 #  2026-09-15 : pair_summary(legacy) 가 없어도 metrics_summary(DST) 가 있으면 그린다 (매크로가 없는 (run,tag) 를 DST 행으로 보탠다)
 [ -r "$OUT/pair_summary.tsv" ] || [ -r "$OUT/metrics_summary.tsv" ] || {
    echo "pair_summary.tsv 도 metrics_summary.tsv 도 없다. 먼저 :"
@@ -69,4 +69,4 @@ echo "eps_E : $EPSE  (1.0 이면 에너지창 효율은 보정에서 빠진 것�
 [ -n "${RENE_TREND_XMIN:-}" ] && echo "x 축  : $RENE_TREND_XMIN 부터 (trend_xmin_date)"
 
 rene_ana_build "$MACRO" || exit 1
-root -l -b -q "$MACRO+(\"$OUT/\", $EPSE)"
+rene_ana_root "$MACRO" "\"$OUT/\", $EPSE"

@@ -12,7 +12,7 @@
 #     교정 상수(_CAL_P0/_CAL_P1)는 동결본 값 그대로다 (운영 DST thr_npe 645.143, 12-08 까지).
 #
 #  하는 일
-#     <동결본>/  ->  <출력>/essential/  복사, 위 두 줄을 바꾸고, 세 파일 md5 가
+#     <동결본>/  ->  <출력>/essential/  복사, 위 두 줄을 바꾸고, 네 파일 md5 가
 #     ana-header.md5 의 ops 항목과 같은지 보고, 읽기 전용으로 만들고 PROVENANCE.txt 를 쓴다.
 #     출력 폴더가 이미 있으면 md5 만 확인하고 아무것도 바꾸지 않는다.
 #
@@ -39,7 +39,7 @@ want() { awk -v p="$1" -v r="$2" '!/^#/ && $1==p && $3==r {print $2; exit}' "$EX
 md5() { md5sum "$1" 2>/dev/null | awk '{print $1}'; }
 check() {   # check <폴더> <프로필>
    local d=$1 p=$2 bad=0 f r
-   for r in helpers:helper_functions.cc cond:AnalysisCondition.h vars:variables_for_production.hh; do
+   for r in helpers:helper_functions.cc cond:AnalysisCondition.h vars:variables_for_production.hh path:PathCondition.h; do
       f=$d/${r#*:}
       if [ "$(md5 "$f")" != "$(want "$p" "${r%%:*}")" ]; then
          echo "  [md5] ${r#*:} : 기대 $(want "$p" "${r%%:*}")  실제 $(md5 "$f")"; bad=1
