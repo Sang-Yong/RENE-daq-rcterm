@@ -12,7 +12,7 @@
 #
 # 갱신 : scripts/badrun.sh --scan --update-list
 # 사본 : docs/BADRUNS.md  (scripts/badrun.sh --export)
-# 생성 : 2026-11-02 00:14:53
+# 생성 : 2026-12-25 11:52:18
 #
 # 범주
 #   boot_failed     부팅 실패. 런이 시작되지 못했고 데이터가 없다
@@ -28,12 +28,12 @@
 #
 # run  분류일시        범주                 서브런              메모
 # ── 요약 ─────────────────────────────────────────────────────────
-#  문제 런 632 개
+#  문제 런 633 개
 #    not_processed             288
 #    aborted                   255
 #    boot_failed                28
+#    truncated_tail             20
 #    no_data                    20
-#    truncated_tail             19
 #    prd_gap                    16
 #    truncated_tail+prd_gap      6
 #
@@ -63,6 +63,7 @@
 #    run 4396   격리됨      truncated_tail           00598
 #    run 4399   격리됨      truncated_tail           00076
 #    run 4416   격리됨      truncated_tail+prd_gap   00797,00798,00799,00800
+#    run 4498   격리됨      truncated_tail           00630
 # ─────────────────────────────────────────────────────────────────
 #
   27   2026-08-21 03:57:40 aborted                -                      DB onlbit=0
@@ -697,4 +698,5 @@
   4396 2026-10-20 13:38:56 truncated_tail         00598                  원시 파일 2 개를 badrun/ 으로 격리했다. 나머지는 완결 (FADC 598 = PRD 598). 사유는 badrun/README.txt
   4399 2026-10-22 17:06:04 truncated_tail         00076                  원시 파일 2 개를 badrun/ 으로 격리했다. 나머지는 완결 (FADC 76 = PRD 76). 사유는 badrun/README.txt
   4416 2026-11-02 00:14:53 truncated_tail+prd_gap 00797,00798,00799,00800 FADC 800 / PRD 797. 원시 파일 2 개 격리됨(서브런 00800). 서브런 00797 00798 00799 은 원본이 멀쩡하다. 재처리하면 된다
+  4498 2026-12-25 11:52:18 truncated_tail         00630                  원시 파일 2 개를 badrun/ 으로 격리했다. 나머지는 완결 (FADC 630 = PRD 630). 사유는 badrun/README.txt
 ```
