@@ -511,6 +511,13 @@ def judge(a):
                     # 알람 선언 기록 : 열쇠 · 시작 · 선언(창 끝) 시각 · 배수 -- 되돌려 보기와 사후 점검용
                     alert_lines.append('%s\t%s\t%d\t%s\t%d\t%s\t%d\t%.2f' % (
                         run, key, k['since'], fmt_t(k['since']), t1, fmt_t(t1), buf[-1][5], mult or 0))
+                elif k['active'] and qa and k.get('qa_run') != run:
+                    # 새 런의 첫 묶음인데 이미 알림 중인 열쇠 : 런 QA 로 한 번 다시 싣는다 (재알림 시각도 맞춘다 -- 묶음 재알림과 겹치지 않게)
+                    k['qa_run'] = run
+                    k['last_alert'] = t1
+                    desc.update(again=True, since=k['since'], since_sub=k.get('since_sub', buf[0][4]),
+                                since_run=k.get('since_run', run))
+                    items['dq_alarm'].append(desc)
                 if k['active']:
                     k['desc'] = {x: desc[x] for x in desc if x not in ('acked', 'qa', 'eps', 'again')}
             else:
@@ -649,7 +656,7 @@ def write_event(W, ev, run, lst, ri, now):
             where = 'run %s sub %d-%d' % (x['run'], x['sub0'], x['sub1'])
         tail = ''
         if x.get('again'):
-            tail += ' (6 시간 재알림)'
+            tail += ' (새 런 QA · 이미 알림 중)' if x.get('qa') else ' (6 시간 재알림)'
         if x.get('prov'):
             nprov += 1
             tail += ' (잠정 기준 — 이 설정의 첫 %d 묶음, 사람 승인 전)' % W.prov_n

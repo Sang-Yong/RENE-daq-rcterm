@@ -183,6 +183,19 @@ NF_=0 grp 0 0 G:-1:g_unread=1.0:10; jg
 NF_=0 grp 1 1 G:-1:g_unread=1.0:10; jg
 chk "못 읽은 묶음 2 개 -> g_unread dq_alarm" "[ \$(nev dq_alarm) -eq 1 ] && grep -qF 'g_unread' \"\$(lastdetail)\""
 
+echo "[13] 새 런 QA : 이미 알림 중인 열쇠도 새 런 머리로 한 번 다시 (재알림 묶음과 겹치지 않게)"
+fresh 'dqwatch_qa_groups = 3'
+for i in 0 1; do grp $i $i F:0:f_tail=$A; jg; done
+chk "준비 : run 8001 알림" "[ \$(nev dq_alarm) -eq 1 ]"
+R=8002; printf 'run=%s\nstart=%s\ncfgid=cf1\nmthrsm=4\npids=11,12\ngroup=1\n' $R $START > "$W/runinfo/$R.env"
+grp 0 300 F:0:f_tail=$A; jg
+chk "새 런 첫 묶음 : '새 런 8002' 머리로 한 통" "[ \$(nev dq_alarm) -eq 2 ] && grep -qF '새 런 8002' \"\$(lastdetail)\" && grep -qF '새 런 QA · 이미 알림 중' \"\$(lastdetail)\""
+grp 1 301 F:0:f_tail=$A; jg
+chk "같은 런 둘째 묶음 : 다시 안 보냄" "[ \$(nev dq_alarm) -eq 2 ]"
+grp 2 662 F:0:f_tail=$A; jg
+chk "그 뒤 6 시간 재알림은 QA 시각부터 (6 시간 뒤 한 통)" "[ \$(nev dq_alarm) -eq 3 ]"
+R=8001
+
 echo
 echo "통과 $PASS / 실패 $FAIL"
 [ "$FAIL" -eq 0 ]
