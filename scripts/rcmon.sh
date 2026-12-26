@@ -26,6 +26,22 @@ ALARM_STATE=${RCMON_ALARM_STATE:-/Data/LOG/daq-alarm.state}
 #  메일 인증 실패(mailq-send.authfail)도 화면에 ★ 한 줄 -- 메일로는 알릴 수 없는 고장이다 (2026-12-08)
 # shellcheck source=/dev/null
 . "$(cd "$(dirname "$0")" && pwd)/mailauth-lib.sh" 2>/dev/null || mailauth_status_line() { return 1; }
+#  감시의 감시 (2026-12-27) : chainwatch 가 회차마다 쓰는 ★ 줄(낡은 감시 · 메일 막힘)과, chainwatch 자신의 성공 표식 나이
+WATCHDOG_DIR=${WATCHDOG_DIR:-/Data_ssd/LOG/watchdog}
+wd_screen() {
+   local now t a
+   now=$(date +%s)
+   t=$(stat -c %Y "$WATCHDOG_DIR/chainwatch.ok" 2>/dev/null)
+   if [ -n "$t" ] && [ $(( now - t )) -gt 900 ]; then
+      echo "  ★ 감시 멎음 : chainwatch 가 $(( (now - t) / 60 ))분 동안 회차를 마치지 못했다 (cron · /Data_ssd/LOG/chainwatch.log)"
+      return 0          # 그 아래 alerts.txt 도 낡았다
+   fi
+   a=$WATCHDOG_DIR/alerts.txt
+   t=$(stat -c %Y "$a" 2>/dev/null) || return 0
+   [ $(( now - t )) -le 900 ] || return 0
+   sed 's/^/  /' "$a" 2>/dev/null
+   return 0
+}
 
 cleanup() { printf '\033[?25h\n'; exit 0; }   # 커서 복구
 trap cleanup INT TERM
@@ -123,6 +139,7 @@ while true; do
       elif [ "$maxar" -ge "${RCMON_WARN_RATE:-20000}" ]; then echo "  ★ 경고 : 계수율이 높습니다 — ADC 별 최댓값 ${maxar} Hz ≥ ${RCMON_WARN_RATE:-20000} Hz"; fi
    fi
    mailauth_status_line "  " || true
+   wd_screen
    printf '  %s\n' "$hbtxt"
    echo "  Ctrl-C : 이 화면만 종료 (DAQ 는 계속 돈다)"
 
