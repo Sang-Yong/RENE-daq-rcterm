@@ -11,6 +11,9 @@
 // 출력 (탭 구분)
 //   MISSING sub · ZOMBIE sub · NOTREE sub                       그 서브런을 못 읽었다
 //   B  run grp sub0 sub1 nfiles nev live_s                     묶음 머리 (live_s = 파일 안 사건 간격의 합)
+//                                                              못 읽은 파일만 있는 묶음 : nfiles 0, sub0/sub1 = 시도한 범위
+//   E  run grp a0 a1                                           묶음 끝 표식 (a0..a1 = 시도한 서브런). 이 줄이 없는 묶음은
+//                                                              출력이 도중에 잘린 것 -- dqwatch.sh 가 버리고 다음 회차에 다시 읽는다
 //   F  run grp ch metric value n                               FADC 채널
 //   S  run grp ch metric value n                               SADC 채널 (ch = 배열 순서 0..29, 짝 = ch^1)
 //   G  run grp -1 metric value n                               전체 (g_empty = 사건 0 인 PRD 파일 몫)
@@ -51,7 +54,7 @@ struct SCh {
   SCh() : co(MAXCH, 0) {}
 };
 struct Grp {
-  int g = -1, s0 = 1 << 30, s1 = -1, nfiles = 0, nempty = 0;
+  int g = -1, s0 = 1 << 30, s1 = -1, nfiles = 0, nempty = 0, nunread = 0, nexp = 0, a0 = 1 << 30, a1 = -1;
   long nev = 0, nevS = 0, nlow = 0, necho = 0, nfmt = 0;
   double live = 0, gapmax = 0;
   long evt[4] = {0, 0, 0, 0};
@@ -64,8 +67,14 @@ void PV(char x, int run, int g, int ch, const char* m, double v, long n) {
 }
 void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
   if (G.g < 0) return;
-  if (G.nfiles == 0) { printf("B\t%d\t%d\t-1\t-1\t0\t0\t0\n", run, G.g); fflush(stdout); return; }
+  if (G.nfiles == 0) {
+    printf("B\t%d\t%d\t%d\t%d\t0\t0\t0\n", run, G.g, G.a0, G.a1);
+    PV('G', run, G.g, -1, "g_unread", G.nexp ? (double)G.nunread / G.nexp : NAN, G.nexp);
+    printf("E\t%d\t%d\t%d\t%d\n", run, G.g, G.a0, G.a1);
+    fflush(stdout); return;
+  }
   printf("B\t%d\t%d\t%d\t%d\t%d\t%ld\t%.3f\n", run, G.g, G.s0, G.s1, G.nfiles, G.nev, G.live);
+  PV('G', run, G.g, -1, "g_unread", G.nexp ? (double)G.nunread / G.nexp : NAN, G.nexp);
   const double L = G.live > 0 ? G.live : NAN;
   PV('G', run, G.g, -1, "g_rate", G.nev / L, G.nev);
   PV('G', run, G.g, -1, "g_nlow", G.nevS > 0 ? (double)G.nlow / G.nevS : NAN, G.nevS);
@@ -128,6 +137,7 @@ void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
     PV('S', run, G.g, c, "s_topch", (double)top, s.non);
     PV('S', run, G.g, c, "s_bit_hz", s.non / L, s.non);
   }
+  printf("E\t%d\t%d\t%d\t%d\n", run, G.g, G.a0, G.a1);
   fflush(stdout);
 }
 }  // namespace dqx
@@ -145,12 +155,13 @@ void DqExtract(int run, int first, int last, const char* prddir, int group, int 
   for (int s = first; s <= last; s++) {
     const int g = s / group;
     if (g != G->g) { Flush(*G, run, wfdir, ref); delete G; G = new Grp(); G->g = g; }
+    G->nexp++; G->a0 = std::min(G->a0, s); G->a1 = std::max(G->a1, s);
     TString fn = Form("%s/PRD_%06d.%05d.root", prddir, run, s);
-    if (gSystem->AccessPathName(fn)) { printf("MISSING\t%d\n", s); continue; }
+    if (gSystem->AccessPathName(fn)) { printf("MISSING\t%d\n", s); G->nunread++; continue; }
     TFile* f = TFile::Open(fn);
-    if (!f || f->IsZombie()) { printf("ZOMBIE\t%d\n", s); delete f; continue; }
+    if (!f || f->IsZombie()) { printf("ZOMBIE\t%d\n", s); G->nunread++; delete f; continue; }
     TTree* t = (TTree*)f->Get("Event");
-    if (!t) { printf("NOTREE\t%d\n", s); f->Close(); delete f; continue; }
+    if (!t) { printf("NOTREE\t%d\n", s); G->nunread++; f->Close(); delete f; continue; }
     G->nfiles++; G->s0 = std::min(G->s0, s); G->s1 = std::max(G->s1, s);
     UInt_t trg = 0; Int_t evtype = 0, nF = 0, nS = 0; Double_t tcb = 0;
     Int_t fndp[8]; UShort_t fthr[8]; Int_t sid[MAXCH], strg[MAXCH], sadc[MAXCH]; UShort_t sthr[MAXCH]; Double_t spk[MAXCH];

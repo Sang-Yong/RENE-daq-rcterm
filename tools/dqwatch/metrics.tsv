@@ -38,4 +38,5 @@ g_evt1	G	abs	both	0.05	0.15	1000	3	1	mean	EventType 1 몫	gtrig
 g_evt2	G	abs	both	0.05	0.15	1000	3	1	mean	EventType 2 몫	gtrig
 g_evt3	G	abs	both	0.05	0.15	1000	3	1	mean	EventType 3 몫	gtrig
 g_empty	G	level	up	0.2	0.5	5	2	0	mean	사건 0 인 PRD 파일 몫	gempty
+g_unread	G	level	up	0.2	0.5	5	2	0	mean	못 읽은 PRD 파일 몫 (없음·깨짐·트리 없음)	gunread
 g_fmt	G	level	up	1	1	0	1	0	sum	형식 변화 · TrgNum 역행	gfmt
