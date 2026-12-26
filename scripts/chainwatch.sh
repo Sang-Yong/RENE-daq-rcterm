@@ -52,6 +52,7 @@ PARAMS=$DIR/config/notify.params
 #  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
 # shellcheck source=/dev/null
 . "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
+type wd_dur >/dev/null 2>&1 || wd_dur() { local s=${1:-0}; case "$s" in ''|*[!0-9]*) echo "?"; return 0 ;; esac; printf '%d시간 %02d분' $(( s / 3600 )) $(( s % 3600 / 60 )); }   # H1 이 쓴다 (watchdog-lib 없을 때)
 #  망 단절 · 드릴 (감시의 감시 판정 보류용). 없으면 '아님' (보류하지 않는다)
 # shellcheck source=/dev/null
 . "$DIR/scripts/netsync-lib.sh" 2>/dev/null || { netsync_is_down() { return 1; }; drill_active() { return 1; }; }
@@ -117,6 +118,7 @@ SUP_RESTART_MANUAL=0 # 1 이면 사람이 'rcsupervisor stop' 으로 세운 감�
 WATCHDOG_LIST=${CHAINWATCH_WATCHDOG_LIST:-$DIR/config/watchdog.list}   # 없으면 아래 내장 표
 POSTRUN_LAG_MAX=30   # 수집 중 heartbeat 서브런 - 그 런의 PRD 개수가 이보다 크면 (연속 2 회) watchdog_stale postrun_lag
 MAIL_STALL_MIN=120   # 메일 큐의 가장 오래된 메일 · 인증 실패 상태가 이 분을 넘으면 소리 알람 (메일로는 알릴 수 없다)
+IDLE_MIN=60               # 수집이 돌지 않는데 멈춤 파일(hold)도 없이 이 분을 넘으면 daq_idle (2026-12-27 H1)
 MAIL_FAILED_WINDOW_H=24   # 두 큐의 failed/ 에 이 시간 안에 새로 들어온 메일이 있으면 같은 소리 알람 한 번 (mailq-send 가 5 회 뒤 포기한 것)
 POSTRUN_PARAMS=${CHAINWATCH_POSTRUN_PARAMS:-$DIR/config/postrun.params}   # late_wait_min + lag + 5 가 postrun_lag 문턱의 아래 한계
 MAIL_QUEUE=/Data_ssd/LOG/MAILQ                       # daq-notify 가 못 보낸 것 (notify.params 의 mail_queue)
@@ -166,6 +168,7 @@ load_params() {
          chain_postrun_lag_max) POSTRUN_LAG_MAX=$v ;;
          mail_stall_alarm_min) MAIL_STALL_MIN=$v ;;
          mail_failed_window_h) MAIL_FAILED_WINDOW_H=$v ;;
+         chain_idle_alarm_min) IDLE_MIN=$v ;;
          mail_queue)         MAIL_QUEUE=$v ;;
       esac
    done < "$f"
@@ -1066,6 +1069,133 @@ wd_write_alerts() {
    return 0
 }
 
+# ---- H1 : 재부팅 · 수집이 서 있는데 아무도 모르는 경우 (2026-12-27) -------------------------
+#  게이트(gate_on)는 tmux 도 감시자도 없으면 '사람이 세운 것' 으로 보고 아무것도 안 본다. 그런데 PC 가 예기치 않게
+#  재부팅되거나 tmux 세션이 실수로 닫혀도 정확히 그 상태다 -> 수집이 서 있는데 알림 0. 11-05 부터 일부러 세울 때는
+#  chainwatch.hold 를 남기는 것이 규칙(CLAUDE.md 10)이므로 '일부러' 인지는 hold 로 가린다. 게이트·hold 와 무관하게 매 회차.
+REBOOT_HINT="PC 만 켜졌다고 수집을 띄우지 말 것 -- 복구 순서 : 저장소 IPv4 -> /scratch -> HV 망 -> 보드 전원(PDU, TCB 먼저) -> NOTICE -> usbreset 2 회 -> 확인 런 -> HV 채널 -> scripts/daq-tmux.sh (CLAUDE.md 11.225 · 11.244)"
+#  알림 한 통. 실제로 보냈을 때만 0 (표시는 보낸 뒤에만 남긴다)
+h1_notify() {            # $1=이벤트 $2=msg $3=상세 파일
+   if [ "$NONOTIFY" -eq 1 ] || [ "$STATUS" -eq 1 ]; then say "  -> 알림 생략 (--no-notify/--status)"; return 1; fi
+   if [ "$DRY" -eq 1 ]; then say "  -> [DRY] $NOTIFY $1 --msg '$2'"; return 1; fi
+   if "$NOTIFY" --params "$PARAMS" "$1" --msg "$2" --detail-file "$3" >/dev/null 2>&1 9>&-; then return 0; fi
+   log "WARN 알림을 보내지 못했다 ($1) -- 표시를 남기지 않는다, 다음 회차가 다시 시도"
+   return 1
+}
+#  지금 수집 상태 한 줄 (본문용)
+h1_state_lines() {
+   local a
+   echo "tmux 세션 $SESSION : $("$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null && echo 있음 || echo 없음)"
+   echo "감시자 rcsupervisor : $("$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && echo 살아 있음 || echo 없음)"
+   echo "멈춤 파일 $HOLD : $( [ -e "$HOLD" ] && echo "있음 ($(stat -c %y "$HOLD" 2>/dev/null | cut -c1-19))" || echo 없음)"
+   echo "$NFS_ROOT : $(is_mounted "$NFS_ROOT" && echo 마운트됨 || echo '마운트 안 됨')"
+   if a=$(hb_age); then
+      echo "heartbeat : 마지막 갱신 $(date -d @"$(( $(date +%s) - a ))" '+%F %T') ($(wd_dur "$a") 전) · phase=$(hb_field phase) run=$(hb_field run) sub=$(hb_field subrun)"
+   else
+      echo "heartbeat : 파일 없음 ($HB)"
+   fi
+}
+check_host_reboot() {
+   [ "$DRY" -eq 1 ] && return 0
+   case "$BOOT_EPOCH" in ''|*[!0-9]*) return 0 ;; esac
+   local last d det
+   last=$(st_get last_boot)
+   case "$last" in
+      ''|*[!0-9]*) st_set last_boot "$BOOT_EPOCH"; log "부팅 시각을 처음 남긴다 ($(date -d @"$BOOT_EPOCH" '+%F %T')) -- 알리지 않는다"; return 0 ;;
+   esac
+   d=$(( BOOT_EPOCH - last )); [ "$d" -lt 0 ] && d=$(( -d ))
+   [ "$d" -le 2 ] && return 0
+   det=$(mktemp "${TMPDIR:-/tmp}/chainwatch-boot.XXXXXX" 2>/dev/null) || det=/dev/null
+   {
+      echo "부팅 시각 : $(date -d @"$BOOT_EPOCH" '+%F %T')   (직전에 본 부팅 $(date -d @"$last" '+%F %T'))"
+      h1_state_lines
+      echo
+      echo "$REBOOT_HINT"
+   } > "$det" 2>/dev/null
+   local msg="PC 가 다시 켜졌다 ($(date -d @"$BOOT_EPOCH" '+%F %T')) -- 수집 상태를 확인할 것 : tmux $("$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null && echo 있음 || echo 없음) · 감시자 $("$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && echo 있음 || echo 없음) · hold $( [ -e "$HOLD" ] && echo 있음 || echo 없음)"
+   log "host_rebooted : $msg"
+   say "  host_rebooted : $msg"
+   if h1_notify host_rebooted "$msg" "$det"; then st_set last_boot "$BOOT_EPOCH"; fi
+   [ "$det" != /dev/null ] && rm -f "$det"
+   return 0
+}
+#  수집이 돌고 있나. 1 = 돌지 않음. standby(감시자가 스스로 재시도 중)는 '돌고 있음' 으로 본다
+H1_COVERED=""
+daq_running() {
+   "$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && return 0
+   in_standby && return 0
+   local a
+   if [ "$(hb_field phase)" = running ] && a=$(hb_age) && [ "$a" -le "$HB_MAX_AGE" ]; then return 0; fi
+   return 1
+}
+#  '돌지 않게 된 시각' : state 의 idle_since, 없으면 heartbeat mtime(마지막으로 살아 있던 때), 그것도 없으면 지금
+idle_since_now() {
+   local s t
+   s=$(st_get idle_since)
+   case "$s" in ''|*[!0-9]*) ;; *) echo "$s"; return 0 ;; esac
+   t=$(stat -c %Y "$HB" 2>/dev/null)
+   case "$t" in ''|*[!0-9]*) date +%s ;; *) echo "$t" ;; esac
+}
+#  감시자 부재를 이미 다른 사건이 맡고 있나 (gate on 일 때만) : FATAL · 사라짐은 supervisor_down, 하루 상한에 닿은 manual 도 그쪽
+h1_covered() {
+   H1_COVERED=""
+   gate_on || return 1
+   "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null || return 1
+   check_supervisor && return 1
+   case "$SUPKIND" in
+      fatal|gone) H1_COVERED="supervisor_down ($SUPKIND) 이 알린다"; return 0 ;;
+      manual)
+         local day cnt n
+         day=$(date +%Y%m%d); cnt=$(st_get autorestart_supervisor_day)
+         case "$cnt" in "$day":*) n=${cnt#*:} ;; *) n=0 ;; esac
+         [ "$n" -ge "$SUP_RESTART_DAILY" ] && { H1_COVERED="자동 재기동 하루 상한 -- supervisor_down 이 알린다"; return 0; }
+         return 1 ;;
+   esac
+   return 1
+}
+check_daq_idle() {
+   [ "$DRY" -eq 1 ] && return 0
+   if daq_running; then
+      if [ -n "$(st_get idle_since)" ]; then
+         log "수집 재개 -- 서 있던 상태 해소 (idle_since 지움)"; say "  daq_idle : 해소됨"
+         st_set idle_since ""; st_set idle_alert ""
+      fi
+      return 0
+   fi
+   local since now age last det why="" selfend=""
+   now=$(date +%s); since=$(idle_since_now)
+   [ -n "$(st_get idle_since)" ] || st_set idle_since "$since"
+   age=$(( now - since ))
+   if [ -e "$HOLD" ]; then say "  daq_idle : 세워 둠 (hold) $(wd_dur "$age")째 -- 알리지 않는다"; return 0; fi
+   if drill_active; then log "daq_idle 보류 (드릴 중)"; return 0; fi
+   if h1_covered; then say "  daq_idle : $H1_COVERED -- 겹쳐 알리지 않는다"; return 0; fi
+   [ "$age" -ge $(( IDLE_MIN * 60 )) ] || { say "  daq_idle : 서 있음 $(wd_dur "$age")째 (${IDLE_MIN}분 넘으면 알린다)"; return 0; }
+   #  rcmon ★ 줄 : 문턱을 넘은 동안은 매 회차 (알림은 6 시간에 한 번)
+   WD_ALERT_LINES="$WD_ALERT_LINES★ 수집 서 있음 : $(wd_dur "$age")째, 멈춤 파일 없음 -- 일부러면 touch $HOLD, 아니면 scripts/daq-tmux.sh --start"$'\n'
+   last=$(st_get idle_alert)
+   case "$last" in ''|*[!0-9]*) last=0 ;; esac
+   if [ $(( now - last )) -lt ${WATCHDOG_REALERT_SEC:-21600} ]; then return 0; fi
+   #  --max-cycles · --dry-run 으로 스스로 끝난 시험 런이면 문구로 남긴다 (대기 시간은 같다)
+   tail -n 400 "$SUPLOG" 2>/dev/null | grep -a '\[SUP\]' | tail -5 | grep -qE 'max cycles reached|dry-run: stopping' \
+      && selfend=" (감시자는 --max-cycles/--dry-run 시험 런으로 스스로 끝났다)"
+   [ "$BOOT_EPOCH" -gt "$since" ] 2>/dev/null && why=" · 그 사이 PC 가 다시 켜졌다 ($(date -d @"$BOOT_EPOCH" '+%F %T'))"
+   det=$(mktemp "${TMPDIR:-/tmp}/chainwatch-idle.XXXXXX" 2>/dev/null) || det=/dev/null
+   {
+      echo "서 있기 시작한 때 : $(date -d @"$since" '+%F %T') ($(wd_dur "$age")째)$why$selfend"
+      h1_state_lines
+      echo
+      echo "일부러 세운 것이면 : touch $HOLD   (세워 둔 동안 이 알림이 멎는다. 다시 받을 때 rm)"
+      echo "아니면 : scripts/daq-tmux.sh --start   (재부팅 뒤라면 아래 순서부터)"
+      echo "$REBOOT_HINT"
+   } > "$det" 2>/dev/null
+   local msg="수집이 $(wd_dur "$age")째 서 있다 (멈춤 파일 없음) -- 마지막 run $(hb_field run | grep . || echo ?)${why}${selfend}"
+   log "daq_idle : $msg"
+   say "  daq_idle : $msg"
+   if h1_notify daq_idle "$msg" "$det"; then st_set idle_alert "$now"; fi
+   [ "$det" != /dev/null ] && rm -f "$det"
+   return 0
+}
+
 # ---- 한 조건을 처리한다 ----------------------------------------------
 #  연속 CONSEC 회여야 알리고, 이어지는 동안은 REALERT_MIN 간격으로만 알린다.
 handle() {               # $1=이벤트  $2=이상이면 1  $3=사유  [$4=연속 문턱 (기본 CONSEC)]
@@ -1107,6 +1237,8 @@ main() {
    #  ★ 감시의 감시와 메일 막힘은 게이트·멈춤 파일과 무관하게 언제나 본다 (수집을 세워 둔 동안에도 cron 감시는 살아 있어야 한다)
    check_watchdog
    check_mail_stall
+   check_host_reboot
+   check_daq_idle
    wd_write_alerts
    if ! gate_on; then
       say "운용 중이 아니다 (tmux 세션 daq 도 없고 감시자도 없다). 점검하지 않는다."
@@ -1232,6 +1364,14 @@ if [ "$STATUS" -eq 1 ]; then
    mail_stall_eval
    echo "  메일 큐     : $MS_MSG$( [ "$MS_STALL" -eq 1 ] && echo "  ★ ${MAIL_STALL_MIN}분 넘게 막혔다 -- 메일로는 알릴 수 없어 소리 알람 (알람 켬 $(st_get mail_stall_alarmed | grep . || echo 0))" )"
    [ "$MF_N" -gt 0 ] && echo "  ★ 메일 포기 : 최근 ${MAIL_FAILED_WINDOW_H}시간 failed/ 에 ${MF_N} 통 (가장 최근 제목 : ${MF_SUBJ:-?})"
+   #  H1 (읽기 전용 : idle_since 를 심지 않는다)
+   if daq_running; then echo "  수집        : 도는 중"
+   else
+      _s=$(idle_since_now); _a=$(( $(date +%s) - _s ))
+      if [ -e "$HOLD" ]; then echo "  수집        : 서 있음 $(wd_dur "$_a")째 (hold 있음 -- 세워 둠)"
+      else echo "  수집        : ★ 서 있음 $(wd_dur "$_a")째 (hold 없음 -- ${IDLE_MIN}분 넘으면 daq_idle$(h1_covered && echo ", 지금은 $H1_COVERED"))"; fi
+   fi
+   case "$BOOT_EPOCH" in ''|*[!0-9]*) ;; *) echo "  부팅        : $(date -d @"$BOOT_EPOCH" '+%F %T') ($(wd_dur $(( $(date +%s) - BOOT_EPOCH ))) 전)$( [ -n "$(st_get last_boot)" ] && [ "$(st_get last_boot)" != "$BOOT_EPOCH" ] && echo '  ★ 아직 알리지 않은 재부팅')" ;; esac
    echo "  $(ops_guard_line "$DIR")"
    [ -e "$HOLD" ] && echo "  ★ 멈춤 파일 : $HOLD -- pane 자동 재기동을 하지 않는다 (알림은 나간다)"
    echo "  꼬리 마감   : chain_tailfinish=$TAIL_FINISH  (상세 : scripts/tailfinish.sh --status)"

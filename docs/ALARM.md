@@ -186,6 +186,32 @@ postrun    수집 중 heartbeat 서브런 - 그 런의 PRD 개수 > 문턱 이 �
            chainwatch 표식이 15 분 넘게 낡았을 때 한 줄
 ```
 
+### 수집이 서 있는데 아무도 모를 때 — 재부팅 · tmux 닫힘 (2026-12-27 추가, H1)
+
+chainwatch 의 게이트는 tmux 세션 `daq` 도 감시자도 없으면 '사람이 일부러 세운 것' 으로 보고 아무것도 점검하지 않는다. 그런데
+**PC 가 예기치 않게 재부팅되거나 tmux 세션이 실수로 닫혀도 정확히 그 상태**라 수집이 서 있는데 알림이 0 이었다. 11-05 부터
+"일부러 세울 때는 `chainwatch.hold` 를 남긴다" 가 규칙(CLAUDE.md 10)이므로, 이제 '일부러' 인지는 멈춤 파일로 가린다.
+게이트 · 멈춤 파일과 무관하게 매 회차 본다.
+
+```
+host_rebooted  부팅 시각(/proc/stat btime)이 state 의 last_boot 와 다르면 부팅 한 번에 한 통 (알람 + 메일, 기본 both)
+               본문 : 부팅 시각 · 직전 heartbeat 의 런/서브런/시각 · hold · tmux · 감시자 · /scratch · 복구 순서 (11.225 · 11.244)
+               배포 직후 첫 회차는 값만 심고 알리지 않는다. 알림이 실패하거나 --no-notify 면 last_boot 를 안 바꿔 다음 회차가 다시
+daq_idle       수집이 돌지 않는다 = 감시자 없음 그리고 heartbeat 가 running 이 아니거나 낡음 (standby 신선은 '돈다' 로 본다)
+               그 상태가 chain_idle_alarm_min(60) 분을 넘고 멈춤 파일이 없으면 알람 + 메일 (기본 both), 이어지면 6 시간에 한 번
+               '서 있기 시작한 때' = state 의 idle_since, 처음 보면 heartbeat mtime(마지막으로 살아 있던 때)
+               멈춤 파일이 있으면 알리지 않고 --status 에 '세워 둠 (hold) N 시간째' 만. 드릴 중이면 보류
+               tmux 가 있고 감시자가 FATAL · 사라짐(supervisor_down 이 알림) · 자동 재기동 하루 상한이면 겹쳐 알리지 않는다
+               --max-cycles · --dry-run 시험 런으로 스스로 끝난 뒤에도 60 분이 지나면 알린다 (문구에 그 사실)
+화면           chainwatch --status 의 '수집 : 도는 중 / ★ 서 있음 N 분째 (hold 있음|없음)' · '부팅 : <시각> (N 시간 전)' 줄,
+               rcmon 은 alerts.txt 의 '★ 수집 서 있음' 줄
+```
+
+메일이 오면 : 일부러 세운 것이면 `touch /Data_ssd/LOG/chainwatch.hold` (다시 받을 때 `rm`), 아니면 `scripts/daq-tmux.sh --start`.
+재부팅 뒤라면 PC 만 켜졌다고 띄우지 말고 저장소 IPv4 → /scratch → HV 망 → 보드 전원(PDU, TCB 먼저) → NOTICE → usbreset 2 회 →
+확인 런 → HV 채널 → `scripts/daq-tmux.sh` 순서로 (CLAUDE.md 11.225 · 11.244). `host_rebooted` · `daq_idle` 은 문제이므로
+`mail_expert_events` 에 넣어 전문가 목록 + 책임자에게 가게 한다 (예시 파일에 넣어 두었다).
+
 ### 운영 표식 — 시험 사본이 진짜 알람·메일을 내지 못하게 (2026-12-27 추가)
 
 시험·검토자가 가짜를 넘기는 이름을 틀리면(옵션 대신 없는 환경변수 등) 작업 클론에서 돈 스크립트가 **실험실의 진짜 알람을 울린다**

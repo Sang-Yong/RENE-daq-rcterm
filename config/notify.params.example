@@ -96,6 +96,8 @@ on_trigger_fault    = both      # 트리거 다중도 고장 의심 (scripts/fau
 on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일 한 번
 on_faultwatch_stuck = mail      # faultwatch 가 여러 회차 진전 없음 (감시가 멎음). 책임자만 (아래 목록에 넣지 말 것)
 on_watchdog_stale   = both      # 감시의 감시 (2026-12-27) : cron 감시의 성공 표식이 낡았다 · postrun 뒤처짐. 알람 + 책임자 메일 (아래 목록에 넣지 말 것)
+on_host_rebooted    = both      # (2026-12-27 H1) PC 가 다시 켜졌다 -- 부팅 한 번에 한 통. 알람 + 메일 (아래 목록에 넣을 것 : 문제)
+on_daq_idle         = both      # (2026-12-27 H1) 수집이 서 있는데 chainwatch.hold 가 없다 (chain_idle_alarm_min 분, 6 시간마다). 알람 + 메일
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
 #  메일 로그인 거부 (send_mail rc 4 = 535, 2026-12-08). mailq-send.sh 가 읽는다.
 #  인증 실패는 메일 잘못이 아니라 큐를 그대로 두고, 상태 파일 /Data_ssd/LOG/mailq-send.authfail 을 남긴다.
@@ -112,7 +114,7 @@ drill_flag          = /Data_ssd/LOG/drill.active
 
 #  누구에게 가나 (2026-09-09 사용자 지시).  여기 적힌 사건은 전문가 목록 + 책임자,
 #  나머지는 책임자만.  비워 두면 예전 규칙(recovery_failed · fatal 만 전문가).
-mail_expert_events  = restart stale recovered recovery_failed fatal chain_down rate_low resumed supervisor_down disk_low mid_disk_low no_events trigger_fault trigger_fault_resolved
+mail_expert_events  = restart stale recovered recovery_failed fatal chain_down rate_low resumed supervisor_down disk_low mid_disk_low no_events trigger_fault trigger_fault_resolved host_rebooted daq_idle
 
 #  같은 이벤트를 이 간격 안에 여러 번 보내지 않는다 [초]. 도배 방지.
 #  recovery_failed 와 fatal 은 이 제한을 받지 않는다 (놓치면 안 되는 것들이다).
@@ -200,6 +202,8 @@ mail_stall_alarm_min = 120       # 메일 큐(mail_queue · /scratch/MAILQ)의 �
                                  #   큐가 비어도 알람은 스스로 끄지 않는다 (scripts/daq-alarm.sh --silence). 망 단절로 쌓인 큐도 같다.
                                  #   mail_auth_alarm(위) 과는 따로 돈다. ★ 인증 실패도 즉시가 아니라 이 120 분 기준으로 울린다
 mail_failed_window_h = 24        # 두 큐의 failed/(mailq-send 가 5 회 실패 뒤 포기한 것)에 이 시간 안에 새로 들어온 메일이 있으면
+chain_idle_alarm_min = 60        # (2026-12-27 H1) 수집이 돌지 않는데(감시자 없음 + heartbeat 가 running 아님/낡음, standby 는 제외)
+                                 # chainwatch.hold 도 없이 이 분을 넘으면 daq_idle. 게이트(tmux)와 무관하게 본다 -- 재부팅 · tmux 닫힘을 잡으려고
                                  #   같은 소리 알람 한 번 (새 파일이 들어올 때마다). 큐가 비어 위 검사로는 안 보이는 경우다
 #  needs 열(config/watchdog.list) : 망 단절(netsync net=down) · /scratch 빠짐 · 드릴 중에는 그것에 기대는 이름을 판정 보류.
 #  ★ 운영 표식 /Data/LOG/ops-repo.path (DAQ_OPS_MARK) : 운영 저장소 경로 한 줄. 이 저장소가 그 경로가 아니면

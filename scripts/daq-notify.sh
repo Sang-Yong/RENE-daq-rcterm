@@ -42,6 +42,10 @@
 #                      허용 나이보다 낡았다 -- 그 감시가 조용히 멎었다. 또는 postrun 이 수집보다 크게 뒤처졌다(postrun_lag).
 #                      chainwatch 가 보내고, chainwatch 자신이 멎은 것은 netsync 가 보낸다. 기본 both(알람+메일), 책임자만
 #                      (전문가 목록에 넣지 말 것). 한 회차에 여럿이 낡으면 한 통으로 묶는다 (위 300 초 도배 방지)
+#     host_rebooted    ★ (2026-12-27 H1) PC 가 다시 켜졌다 (chainwatch 가 부팅 시각 변화로 본다, 부팅 한 번에 한 통).
+#                      기본 both. 문제 -> 전문가 목록 + 책임자가 정책이라 mail_expert_events 에 넣는 것이 맞다
+#     daq_idle         ★ (2026-12-27 H1) 수집이 chain_idle_alarm_min(60) 분 넘게 서 있는데 멈춤 파일(chainwatch.hold)이 없다
+#                      (tmux 가 닫혔거나 재부팅 뒤). 6 시간에 한 번. 기본 both. mail_expert_events 에 넣는 것이 맞다
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -97,7 +101,8 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [rotate]=mail [resumed]=mail [backup_session]=mail [websummary]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
-                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both )
+                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both \
+                [host_rebooted]=both [daq_idle]=both )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -142,6 +147,8 @@ load_params() {
          on_trigger_fault_resolved) ON[trigger_fault_resolved]=$v ;;
          on_faultwatch_stuck) ON[faultwatch_stuck]=$v ;;
          on_watchdog_stale)  ON[watchdog_stale]=$v ;;
+         on_host_rebooted)   ON[host_rebooted]=$v ;;
+         on_daq_idle)        ON[daq_idle]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -274,6 +281,7 @@ build_body() {
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
             watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
+            host_rebooted|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -385,6 +393,19 @@ build_body() {
             echo "  ※ 메일 막힘(큐 최고령 · 인증 실패가 ${MAIL_STALL_MIN:-120}분 넘음 -- 인증 실패도 즉시가 아니다)은 소리 알람으로 따로 온다"
             echo "  표 전체 :  scripts/chainwatch.sh --status  (감시의 감시 표).  고치면 다음 회차에 표식이 갱신되고 로그에 '해소' 가 남는다"
             echo "  알람을 끄려면 :  scripts/daq-alarm.sh --silence" ;;
+         host_rebooted)
+            echo "  ★ PC 가 다시 켜졌다 (정전 · 멀티탭 쇼트 · 커널 문제 · 사람이 재부팅). 감시자는 이번 부팅 전에 끝난 것을 스스로 다시 띄우지 않는다."
+            echo "  PC 만 켜졌다고 수집을 띄우지 말 것 -- 저장소 IPv4 · HV 망 · 보드 크레이트 · HV 채널이 따로 복구 대상이다 (CLAUDE.md 10)."
+            echo "  1) 저장소 : ping 10.0.0.10 · findmnt /scratch   (안 되면 서버에서 10.0.0.11 로 잘못 설정된 이더넷 프로파일을 지워 달라고)"
+            echo "  2) HV 망 : nmcli connection up \"프로파일 1\" ifname enp0s20f0u1u4   3) 보드 전원 : scripts/pdu-power.sh status (TCB 먼저)"
+            echo "  4) src/NOTICE_CODE_RUN.sh -> src/usbreset 2 회 -> 확인 런(TCB 로그 is aligned 8 줄) -> GECO 로 HV 채널 출력 ON"
+            echo "  5) scripts/daq-tmux.sh --start   (CLAUDE.md 11.225 · 11.244 의 순서)"
+            echo "  재부팅이 일부러였고 수집을 세워 둘 것이면 :  touch /Data_ssd/LOG/chainwatch.hold   (60 분 뒤 daq_idle 이 따로 온다)" ;;
+         daq_idle)
+            echo "  ★ 수집이 서 있는데 멈춤 파일이 없다 -- 사람이 일부러 세운 것인지 알 수 없다 (tmux 세션이 닫혔거나 재부팅 뒤)."
+            echo "  일부러 세운 것이면 :  touch /Data_ssd/LOG/chainwatch.hold   (이 알림이 멎는다. 다시 받을 때 rm)"
+            echo "  아니면 :  scripts/daq-tmux.sh --start   (재부팅 뒤라면 저장소 -> /scratch -> HV 망 -> 보드 전원 -> NOTICE -> usbreset 2 회 -> 확인 런 -> HV 채널 순서부터, CLAUDE.md 11.225)"
+            echo "  상태 :  scripts/chainwatch.sh --status  ('수집' · '부팅' 줄).  이어지면 6 시간마다 다시 온다" ;;
          rotate)
             echo "  정상적인 런 교체다. 할 일은 없다."
             echo "  계수율이 이전 런과 크게 다르면 그때만 볼 것 (위 '런 교체 상세')." ;;
