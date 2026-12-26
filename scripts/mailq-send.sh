@@ -145,7 +145,7 @@ fi
 #  ★ 망이 끊긴 것을 netsync 가 이미 안다면 보내지 않는다. 한 통에 30 초씩 타임아웃을 기다리면
 #    한 회차가 cron 5 분을 넘는다. 큐는 그대로 남고 망이 돌아오면 netsync 가 이것을 부른다.
 #    (상태 파일이 오래됐으면 모르는 것으로 보고 그냥 시도한다 -- netsync-lib.sh)
-if [ "$DRYRUN" -eq 0 ] && netsync_is_down; then wd_ok; exit 0; fi
+if [ "$DRYRUN" -eq 0 ] && netsync_is_down; then NET_DOWN_SKIP=1; else NET_DOWN_SKIP=0; fi
 [ -x "$SENDER" ] || { log "발송기가 없다 : $SENDER"; exit 0; }
 [ -r "$PARAMS" ] || { log "설정을 읽을 수 없다 : $PARAMS"; exit 0; }
 
@@ -155,6 +155,8 @@ mkdir -p "$(dirname "$LOG")" "$(dirname "$LOCK")" 2>/dev/null
 #    겹쳐 돌면 같은 메일을 두 번 보낸다. 잠금으로 막는다.
 { exec 9>"$LOCK"; } 2>/dev/null || exit 0     # ★ { } 로 감싼다 : 맨 exec 의 2>/dev/null 은 스크립트 전체의 stderr 를 지운다
 flock -n 9 2>/dev/null || exit 0
+#  망 단절이면 보내지 않고 끝 -- 성공 표식은 잠금을 얻은 뒤에만 (멎은 인스턴스가 잠금을 쥔 채여도 표식이 찍히면 안 된다, 3 회전)
+[ "$NET_DOWN_SKIP" -eq 1 ] && { wd_ok; exit 0; }
 
 #  ★ 인증 실패가 이어지는 중이면 mail_auth_retry_min 분에 한 번만 다시 로그인한다.
 #    틀린 로그인을 5 분마다 되풀이하면 계정이 더 의심받는다(추정). 조용히 물러난다 (로그도 안 남긴다).

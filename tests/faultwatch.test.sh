@@ -186,8 +186,10 @@ chk "cron 환경 묶음 3 개" '[ "$(grep -vc "^#" "$FAULTWATCH_DIR/groups.tsv")
 
 # [12] 동시 실행은 잠금으로 건너뜀
 exec 8> "$FAULTWATCH_DIR/.lock"; flock -n 8
+mkdir -p "$WATCHDOG_DIR"; touch -d '2 hours ago' "$WATCHDOG_DIR/faultwatch.ok"; WDM0=$(stat -c %Y "$WATCHDOG_DIR/faultwatch.ok")
 hb 4478 52 running; : > "$FW_ARGS"; "$FW"
 chk "잠금 중이면 건너뜀" '[ ! -s "$FW_ARGS" ]'
+chk "잠금에 막힌 회차는 성공 표식을 안 바꾼다 (3 회전)" '[ "$(stat -c %Y "$WATCHDOG_DIR/faultwatch.ok")" = "$WDM0" ]'
 exec 8>&-
 
 # [13] --install-cron (가짜 crontab)

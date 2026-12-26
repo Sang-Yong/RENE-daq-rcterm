@@ -442,6 +442,23 @@ chk "5 회 뒤 poison 은 failed/" "$(nfail)" "1"
 chk "큐가 비었다" "$(nq)" "0"
 teardown
 
+echo ""; echo "[wd] 성공 표식은 잠금을 얻은 회차에만 (망 단절 분기 포함, 3 회전)"
+setup 0
+mkmail w1 "잠금 시험" routine "본문"
+mkdir -p "$WATCHDOG_DIR"; touch -d '2 hours ago' "$WATCHDOG_DIR/mailq-send.ok"; m0=$(stat -c %Y "$WATCHDOG_DIR/mailq-send.ok")
+printf 'net=down\nnet_since=%s\nupdated=%s\n' "$(date +%s)" "$(date +%s)" > "$T/netsync.state"
+exec 7>"$T/.mailq.lock"; flock -n 7
+NETSYNC_STATE=$T/netsync.state run_sut
+chk "잠금 중 (망 단절) : 표식 그대로"       "$(stat -c %Y "$WATCHDOG_DIR/mailq-send.ok")" "$m0"
+run_sut
+chk "잠금 중 (보통) : 표식 그대로"          "$(stat -c %Y "$WATCHDOG_DIR/mailq-send.ok")" "$m0"
+chk "잠금 중 : 보내지 않았다"               "$(ncall)" "0"
+exec 7>&-
+NETSYNC_STATE=$T/netsync.state run_sut
+chk "잠금 풀리면 (망 단절) : 표식 갱신"     "$( [ "$(stat -c %Y "$WATCHDOG_DIR/mailq-send.ok")" -gt "$m0" ] && echo y)" "y"
+chk "망 단절 : 보내지 않았다"               "$(ncall)" "0"
+teardown
+
 echo ""; echo "[ops] send_mail rc 7 (운영 사본 아님, 2026-12-27) : 세지 않고 큐에 둔 채 그 회차를 끝낸다"
 setup 7
 mkmail b1 "운영 아님 1" routine "본문"; mkmail b2 "운영 아님 2" routine "본문"
