@@ -167,8 +167,8 @@ load_params() {
          chain_watchdog_list) WATCHDOG_LIST=$v ;;
          chain_postrun_lag_max) POSTRUN_LAG_MAX=$v ;;
          mail_stall_alarm_min) MAIL_STALL_MIN=$v ;;
-         mail_failed_window_h) MAIL_FAILED_WINDOW_H=$v ;;
-         chain_idle_alarm_min) IDLE_MIN=$v ;;
+         mail_failed_window_h) case "$v" in ''|*[!0-9]*) ;; *) MAIL_FAILED_WINDOW_H=$v ;; esac ;;
+         chain_idle_alarm_min) case "$v" in ''|*[!0-9]*) ;; *) IDLE_MIN=$v ;; esac ;;
          mail_queue)         MAIL_QUEUE=$v ;;
       esac
    done < "$f"
@@ -1110,12 +1110,16 @@ check_host_reboot() {
       echo "부팅 시각 : $(date -d @"$BOOT_EPOCH" '+%F %T')   (직전에 본 부팅 $(date -d @"$last" '+%F %T'))"
       h1_state_lines
       echo
+      if [ -e "$HOLD" ]; then echo "멈춤 파일이 있어 계획된 작업으로 봅니다 (소리 알람 없이 책임자 메일만). 수집을 다시 받을 때 rm $HOLD"
+      else echo "수집이 서 있으면 : 일부러면 touch $HOLD, 아니면 아래 순서로 다시 띄운다 (안 띄우면 ${IDLE_MIN}분 뒤 daq_idle 이 따로 온다)"; fi
       echo "$REBOOT_HINT"
    } > "$det" 2>/dev/null
+   local ev=host_rebooted; [ -e "$HOLD" ] && ev=host_rebooted_hold
    local msg="PC 가 다시 켜졌다 ($(date -d @"$BOOT_EPOCH" '+%F %T')) -- 수집 상태를 확인할 것 : tmux $("$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null && echo 있음 || echo 없음) · 감시자 $("$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && echo 있음 || echo 없음) · hold $( [ -e "$HOLD" ] && echo 있음 || echo 없음)"
-   log "host_rebooted : $msg"
-   say "  host_rebooted : $msg"
-   if h1_notify host_rebooted "$msg" "$det"; then st_set last_boot "$BOOT_EPOCH"; fi
+   log "$ev : $msg"
+   say "  $ev : $msg"
+   #  알린 회차에는 정지 시계를 지금으로 -- 같은 회차의 daq_idle 과 겹치지 않게 (본문에 다시 띄우는 법이 있다). 60 분 뒤에도 서 있으면 daq_idle
+   if h1_notify "$ev" "$msg" "$det"; then st_set last_boot "$BOOT_EPOCH"; st_set idle_since "$(date +%s)"; fi
    [ "$det" != /dev/null ] && rm -f "$det"
    return 0
 }
@@ -1153,21 +1157,49 @@ h1_covered() {
    esac
    return 1
 }
+#  운영이 잘못 잠긴 것을 드러낸다 (3 회전) : 표식이 있고 다른 경로를 가리키면 진짜 알람·메일이 전부 조용히 안 나간다.
+#  chainwatch 자신이 '운영 아님' 이면 1 시간에 한 번 로그 ★ + 매 회차 alerts 줄(rcmon). 알림은 낼 수 없다(잠겨 있으므로)
+check_ops_mark() {
+   [ "$DRY" -eq 1 ] && return 0
+   type ops_guard_eval >/dev/null 2>&1 || return 0
+   ops_guard_eval "$DIR"
+   local now last
+   now=$(date +%s)
+   if [ -n "${OPS_WARN:-}" ]; then
+      last=$(st_get ops_warn_logged); case "$last" in ''|*[!0-9]*) last=0 ;; esac
+      [ $(( now - last )) -ge 3600 ] && { log "★ $OPS_WARN ($OPS_MARK)"; st_set ops_warn_logged "$now"; }
+   fi
+   [ "$OPS_STATE" = nonops ] || return 0
+   WD_ALERT_LINES="$WD_ALERT_LINES★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다 ($OPS_MARK -> $OPS_MARK_REPO, 이 판 $OPS_SELF)"$'\n'
+   last=$(st_get ops_mark_logged); case "$last" in ''|*[!0-9]*) last=0 ;; esac
+   [ $(( now - last )) -ge 3600 ] || return 0
+   log "★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다 : $OPS_MARK -> $OPS_MARK_REPO (이 판 $OPS_SELF). 운영이면 표식을 고칠 것"
+   st_set ops_mark_logged "$now"
+   return 0
+}
 check_daq_idle() {
    [ "$DRY" -eq 1 ] && return 0
    if daq_running; then
       if [ -n "$(st_get idle_since)" ]; then
          log "수집 재개 -- 서 있던 상태 해소 (idle_since 지움)"; say "  daq_idle : 해소됨"
-         st_set idle_since ""; st_set idle_alert ""
+         st_set idle_since ""; st_set idle_alert ""; st_set idle_hold_since ""
       fi
       return 0
    fi
-   local since now age last det why="" selfend=""
-   now=$(date +%s); since=$(idle_since_now)
+   local since now age last det why="" selfend="" hs
+   now=$(date +%s)
+   #  ★ hold · 드릴 동안은 정지 시계를 매 회차 지금으로 다시 심는다 -- hold 를 지운 때부터 잰다 (3 회전 B2 :
+   #    72 시간 세워 둔 뒤 rm 하는 순간 72 시간짜리 daq_idle 이 나갔다). 세워 둔 기간은 idle_hold_since 로 따로 보인다
+   if [ -e "$HOLD" ]; then
+      hs=$(st_get idle_hold_since); case "$hs" in ''|*[!0-9]*) hs=$(idle_since_now); st_set idle_hold_since "$hs" ;; esac
+      st_set idle_since "$now"
+      say "  daq_idle : 세워 둠 (hold) $(wd_dur $(( now - hs )))째 -- 알리지 않는다"; return 0
+   fi
+   [ -n "$(st_get idle_hold_since)" ] && st_set idle_hold_since ""
+   if drill_active; then st_set idle_since "$now"; log "daq_idle 보류 (드릴 중)"; return 0; fi
+   since=$(idle_since_now)
    [ -n "$(st_get idle_since)" ] || st_set idle_since "$since"
    age=$(( now - since ))
-   if [ -e "$HOLD" ]; then say "  daq_idle : 세워 둠 (hold) $(wd_dur "$age")째 -- 알리지 않는다"; return 0; fi
-   if drill_active; then log "daq_idle 보류 (드릴 중)"; return 0; fi
    if h1_covered; then say "  daq_idle : $H1_COVERED -- 겹쳐 알리지 않는다"; return 0; fi
    [ "$age" -ge $(( IDLE_MIN * 60 )) ] || { say "  daq_idle : 서 있음 $(wd_dur "$age")째 (${IDLE_MIN}분 넘으면 알린다)"; return 0; }
    #  rcmon ★ 줄 : 문턱을 넘은 동안은 매 회차 (알림은 6 시간에 한 번)
@@ -1237,6 +1269,7 @@ main() {
    #  ★ 감시의 감시와 메일 막힘은 게이트·멈춤 파일과 무관하게 언제나 본다 (수집을 세워 둔 동안에도 cron 감시는 살아 있어야 한다)
    check_watchdog
    check_mail_stall
+   check_ops_mark
    check_host_reboot
    check_daq_idle
    wd_write_alerts
@@ -1368,11 +1401,12 @@ if [ "$STATUS" -eq 1 ]; then
    if daq_running; then echo "  수집        : 도는 중"
    else
       _s=$(idle_since_now); _a=$(( $(date +%s) - _s ))
-      if [ -e "$HOLD" ]; then echo "  수집        : 서 있음 $(wd_dur "$_a")째 (hold 있음 -- 세워 둠)"
+      _h=$(st_get idle_hold_since); case "$_h" in ''|*[!0-9]*) ;; *) _a=$(( $(date +%s) - _h )) ;; esac
+      if [ -e "$HOLD" ]; then echo "  수집        : 서 있음 $(wd_dur "$_a")째 (hold 있음 -- 세워 둠, hold 를 지우면 그때부터 ${IDLE_MIN}분을 잰다)"
       else echo "  수집        : ★ 서 있음 $(wd_dur "$_a")째 (hold 없음 -- ${IDLE_MIN}분 넘으면 daq_idle$(h1_covered && echo ", 지금은 $H1_COVERED"))"; fi
    fi
    case "$BOOT_EPOCH" in ''|*[!0-9]*) ;; *) echo "  부팅        : $(date -d @"$BOOT_EPOCH" '+%F %T') ($(wd_dur $(( $(date +%s) - BOOT_EPOCH ))) 전)$( [ -n "$(st_get last_boot)" ] && [ "$(st_get last_boot)" != "$BOOT_EPOCH" ] && echo '  ★ 아직 알리지 않은 재부팅')" ;; esac
-   echo "  $(ops_guard_line "$DIR")"
+   echo "  $(ops_guard_line "$DIR")$( type ops_guard_eval >/dev/null 2>&1 && ops_guard_eval "$DIR" && [ "$OPS_STATE" = nonops ] && echo '  ★ 알람·메일이 잠겨 있다 -- 운영이면 표식을 고칠 것')"
    [ -e "$HOLD" ] && echo "  ★ 멈춤 파일 : $HOLD -- pane 자동 재기동을 하지 않는다 (알림은 나간다)"
    echo "  꼬리 마감   : chain_tailfinish=$TAIL_FINISH  (상세 : scripts/tailfinish.sh --status)"
    echo "  자동 재기동 : postrun/dataflow chain_autorestart=$AUTORESTART · 감시자 chain_sup_autorestart=$SUP_AUTORESTART (하루 ${SUP_RESTART_DAILY} 회, 끝난 뒤 ${SUP_RESTART_AFTER_MIN}분) · 마지막 $(for k in postrun dataflow supervisor; do t=$(st_get autorestart_$k); printf '%s=%s ' $k "$( [ -n "$t" ] && date -d @"$t" '+%m-%d %H:%M' || echo -)"; done)"

@@ -97,6 +97,7 @@ on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일
 on_faultwatch_stuck = mail      # faultwatch 가 여러 회차 진전 없음 (감시가 멎음). 책임자만 (아래 목록에 넣지 말 것)
 on_watchdog_stale   = both      # 감시의 감시 (2026-12-27) : cron 감시의 성공 표식이 낡았다 · postrun 뒤처짐. 알람 + 책임자 메일 (아래 목록에 넣지 말 것)
 on_host_rebooted    = both      # (2026-12-27 H1) PC 가 다시 켜졌다 -- 부팅 한 번에 한 통. 알람 + 메일 (아래 목록에 넣을 것 : 문제)
+on_host_rebooted_hold = mail    # (3 회전) 재부팅인데 chainwatch.hold 가 있다 = 계획된 작업. 책임자 메일만 (아래 목록에 넣지 말 것)
 on_daq_idle         = both      # (2026-12-27 H1) 수집이 서 있는데 chainwatch.hold 가 없다 (chain_idle_alarm_min 분, 6 시간마다). 알람 + 메일
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
 #  메일 로그인 거부 (send_mail rc 4 = 535, 2026-12-08). mailq-send.sh 가 읽는다.

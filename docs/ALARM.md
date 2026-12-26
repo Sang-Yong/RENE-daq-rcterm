@@ -197,10 +197,14 @@ chainwatch 의 게이트는 tmux 세션 `daq` 도 감시자도 없으면 '사람
 host_rebooted  부팅 시각(/proc/stat btime)이 state 의 last_boot 와 다르면 부팅 한 번에 한 통 (알람 + 메일, 기본 both)
                본문 : 부팅 시각 · 직전 heartbeat 의 런/서브런/시각 · hold · tmux · 감시자 · /scratch · 복구 순서 (11.225 · 11.244)
                배포 직후 첫 회차는 값만 심고 알리지 않는다. 알림이 실패하거나 --no-notify 면 last_boot 를 안 바꿔 다음 회차가 다시
+               그 회차에는 daq_idle 을 내지 않는다 (본문에 다시 띄우는 법이 있다). 60 분 뒤에도 서 있으면 daq_idle
+host_rebooted_hold  재부팅 때 멈춤 파일이 있으면 = 계획된 작업 : 소리 알람 없이 책임자 메일만 (기본 mail, 전문가 목록 밖)
 daq_idle       수집이 돌지 않는다 = 감시자 없음 그리고 heartbeat 가 running 이 아니거나 낡음 (standby 신선은 '돈다' 로 본다)
                그 상태가 chain_idle_alarm_min(60) 분을 넘고 멈춤 파일이 없으면 알람 + 메일 (기본 both), 이어지면 6 시간에 한 번
                '서 있기 시작한 때' = state 의 idle_since, 처음 보면 heartbeat mtime(마지막으로 살아 있던 때)
                멈춤 파일이 있으면 알리지 않고 --status 에 '세워 둠 (hold) N 시간째' 만. 드릴 중이면 보류
+               ★ hold · 드릴 동안은 정지 시계를 매 회차 지금으로 다시 심는다 -- hold 를 지운 때부터 60 분을 잰다
+                 (오래 세워 둔 뒤 rm 하자마자 알림이 나가지 않게. 그 사이 감시자가 다시 뜨면 0 건)
                tmux 가 있고 감시자가 FATAL · 사라짐(supervisor_down 이 알림) · 자동 재기동 하루 상한이면 겹쳐 알리지 않는다
                --max-cycles · --dry-run 시험 런으로 스스로 끝난 뒤에도 60 분이 지나면 알린다 (문구에 그 사실)
 화면           chainwatch --status 의 '수집 : 도는 중 / ★ 서 있음 N 분째 (hold 있음|없음)' · '부팅 : <시각> (N 시간 전)' 줄,
@@ -226,6 +230,9 @@ daq_idle       수집이 돌지 않는다 = 감시자 없음 그리고 heartbeat
            mailq-send.sh 는 rc 7 을 횟수에 세지 않고 큐에 둔 채 그 회차를 끝낸다 · daq-notify.sh 는 큐에도 쌓지 않고 로그만
 풀기      DAQ_ALLOW_NONOPS=1 (시험 전용 -- 같은 시험이 소리·SMTP 가 가짜인지 먼저 확인할 것)
 화면      daq-alarm.sh --status · chainwatch.sh --status 의 '운영 표식 : <경로> (이 판은 운영 | 운영 아님 -- 실제 알람·메일 잠김 | 표식 없음)'
+           표식 내용이 절대 경로가 아니면 cwd 에 따라 판정이 갈리므로 '표식 없음' 으로 보고(잠그지 않음) 경고 한 줄
+드러내기  cron 이 부른 chainwatch 가 자신을 '운영 아님' 으로 보면 chainwatch.log 에 1 시간에 한 번 ★, rcmon alerts 줄
+           '★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다', --status ★. 표식이 낡으면 진짜 알람·메일이 전부 조용히 안 나간다
 ```
 
 새 PC · 운영 디렉터리를 옮겼을 때 한 번 :

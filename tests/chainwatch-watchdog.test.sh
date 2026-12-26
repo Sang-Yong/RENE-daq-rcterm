@@ -123,7 +123,7 @@ echo "[5] 되살아나면 로그에 해소, 다시 낡으면 곧바로 알린다
 touch "$WATCHDOG_DIR/mailq-send.ok"; run
 check "해소 로그"                  'grep -Fq "watchdog mailq-send 해소" "$LOG"'
 check "알림 없음"                  '[ "$(nwd)" = 0 ]'
-check "alerts.txt 비었다"          '[ ! -s "$WATCHDOG_DIR/alerts.txt" ]'
+check "alerts.txt 에 감시 줄 없음 (운영 표식 줄은 이 시험이 일부러 다른 경로를 두어 있다)" '[ -z "$(grep -v "운영 표식이 이 저장소가 아니다" "$WATCHDOG_DIR/alerts.txt" 2>/dev/null)" ]'
 age mailq-send 45; run
 check "다시 알림"                  '[ "$(nwd)" = 1 ]'
 

@@ -44,6 +44,8 @@
 #                      (전문가 목록에 넣지 말 것). 한 회차에 여럿이 낡으면 한 통으로 묶는다 (위 300 초 도배 방지)
 #     host_rebooted    ★ (2026-12-27 H1) PC 가 다시 켜졌다 (chainwatch 가 부팅 시각 변화로 본다, 부팅 한 번에 한 통).
 #                      기본 both. 문제 -> 전문가 목록 + 책임자가 정책이라 mail_expert_events 에 넣는 것이 맞다
+#     host_rebooted_hold  재부팅을 봤는데 멈춤 파일(chainwatch.hold)이 있다 = 계획된 작업. 기본 mail(알람 없음), 책임자만
+#                      (전문가 목록에 넣지 말 것)
 #     daq_idle         ★ (2026-12-27 H1) 수집이 chain_idle_alarm_min(60) 분 넘게 서 있는데 멈춤 파일(chainwatch.hold)이 없다
 #                      (tmux 가 닫혔거나 재부팅 뒤). 6 시간에 한 번. 기본 both. mail_expert_events 에 넣는 것이 맞다
 #
@@ -102,7 +104,7 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
                 [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both \
-                [host_rebooted]=both [daq_idle]=both )
+                [host_rebooted]=both [host_rebooted_hold]=mail [daq_idle]=both )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -148,6 +150,7 @@ load_params() {
          on_faultwatch_stuck) ON[faultwatch_stuck]=$v ;;
          on_watchdog_stale)  ON[watchdog_stale]=$v ;;
          on_host_rebooted)   ON[host_rebooted]=$v ;;
+         on_host_rebooted_hold) ON[host_rebooted_hold]=$v ;;
          on_daq_idle)        ON[daq_idle]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
@@ -281,7 +284,7 @@ build_body() {
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
             watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
-            host_rebooted|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
+            host_rebooted|host_rebooted_hold|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -401,6 +404,10 @@ build_body() {
             echo "  4) src/NOTICE_CODE_RUN.sh -> src/usbreset 2 회 -> 확인 런(TCB 로그 is aligned 8 줄) -> GECO 로 HV 채널 출력 ON"
             echo "  5) scripts/daq-tmux.sh --start   (CLAUDE.md 11.225 · 11.244 의 순서)"
             echo "  재부팅이 일부러였고 수집을 세워 둘 것이면 :  touch /Data_ssd/LOG/chainwatch.hold   (60 분 뒤 daq_idle 이 따로 온다)" ;;
+         host_rebooted_hold)
+            echo "  멈춤 파일이 있어 계획된 작업으로 봅니다 -- PC 가 다시 켜졌다 (소리 알람 없이 책임자에게만)."
+            echo "  작업이 끝나 수집을 다시 받을 때 : 저장소 -> /scratch -> HV 망 -> 보드 전원 -> NOTICE -> usbreset 2 회 -> 확인 런 -> HV 채널 -> scripts/daq-tmux.sh --start"
+            echo "  그리고 rm /Data_ssd/LOG/chainwatch.hold   (지운 뒤 60 분 넘게 서 있으면 daq_idle 이 온다)" ;;
          daq_idle)
             echo "  ★ 수집이 서 있는데 멈춤 파일이 없다 -- 사람이 일부러 세운 것인지 알 수 없다 (tmux 세션이 닫혔거나 재부팅 뒤)."
             echo "  일부러 세운 것이면 :  touch /Data_ssd/LOG/chainwatch.hold   (이 알림이 멎는다. 다시 받을 때 rm)"

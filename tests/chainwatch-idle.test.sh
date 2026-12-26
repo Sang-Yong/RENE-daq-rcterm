@@ -214,7 +214,66 @@ reset; seed; hb ended 200
      CHAINWATCH_WATCHDOG_LIST="$CHAINWATCH_WATCHDOG_LIST" CHAINWATCH_POSTRUN_PARAMS="$CHAINWATCH_POSTRUN_PARAMS" WATCHDOG_CRONTAB_FILE="$WATCHDOG_CRONTAB_FILE" \
      MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" NETSYNC_STATE="$NETSYNC_STATE" DRILL_FLAG="$DRILL_FLAG" CHAINWATCH_BTIME=$(( BOOT0 + 1800 )) \
      "$CW" --params "$P" --gate off --heartbeat "$HB" --state "$ST" --log "$LOG" --dbfile "$T/none.db" --notify "$T/notify.sh" > "$T/out" 2>&1 )
-check "env -i : host_rebooted · daq_idle 둘 다"  '[ "$(nev host_rebooted)" = 1 ] && [ "$(nev daq_idle)" = 1 ]'
+check "env -i : host_rebooted 1 (같은 회차 daq_idle 은 겹치지 않게 0)"  '[ "$(nev host_rebooted)" = 1 ] && [ "$(nev daq_idle)" = 0 ]'
+
+echo "[17] B2 : 72 시간 hold 뒤 rm -> 그 회차 0 건, 59 분 뒤 0 건, 61 분 뒤 1 건 (3 회전)"
+reset; seed; hb ended $(( 72*60 )); touch "$T/hold"
+setst idle_since $(( $(date +%s) - 72*3600 )); run
+check "hold 중 : 알림 0"                       '[ "$(nev daq_idle)" = 0 ]'
+check "hold 중 : idle_since 를 지금으로 다시 심음" '[ $(( $(date +%s) - $(sed -n s/^idle_since=//p "$ST") )) -le 5 ]'
+run --status
+check "--status : 세워 둔 기간 (72 시간대)"     'grep "수집 " "$T/out" | grep -Fq "72시간" && grep "수집 " "$T/out" | grep -Fq "hold 를 지우면 그때부터"'
+rm -f "$T/hold"; run
+check "rm 직후 회차 : 알림 0"                   '[ "$(nev daq_idle)" = 0 ]'
+check "idle_hold_since 지움"                    '[ -z "$(sed -n s/^idle_hold_since=//p "$ST")" ]'
+setst idle_since $(( $(date +%s) - 59*60 )); run
+check "rm 뒤 59 분 : 알림 0"                    '[ "$(nev daq_idle)" = 0 ]'
+setst idle_since $(( $(date +%s) - 61*60 )); run
+check "rm 뒤 61 분 : 알림 1"                    '[ "$(nev daq_idle)" = 1 ]'
+reset; seed; hb ended $(( 72*60 )); touch "$T/hold"; run; rm -f "$T/hold"
+setst idle_since $(( $(date +%s) - 30*60 )); hb running; run
+setst idle_since $(( $(date +%s) - 61*60 )) 2>/dev/null; hb running; run
+check "그 사이 자동 재기동으로 수집이 돌면 0 건" '[ "$(nev daq_idle)" = 0 ] && [ -z "$(sed -n s/^idle_since=//p "$ST")" ]'
+reset; seed; hb ended 200
+pst() { awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$1/stat"; }
+printf 'pid=%s\npstart=%s\n' "$$" "$(pst $$)" > "$T/drill.active"
+setst idle_since $(( $(date +%s) - 72*3600 )); run; rm -f "$T/drill.active"; run
+check "드릴이 끝난 직후도 0 건 (드릴 동안 시계를 다시 심음)" '[ "$(nev daq_idle)" = 0 ]'
+
+echo "[18] 재부팅을 알린 회차에는 daq_idle 을 내지 않고, 60 분 뒤에도 서 있으면 낸다"
+reset; seed; hb ended 300
+CHAINWATCH_BTIME=$(( BOOT0 + 3000 )) run
+check "host_rebooted 1 · daq_idle 0"           '[ "$(nev host_rebooted)" = 1 ] && [ "$(nev daq_idle)" = 0 ]'
+check "본문에 다시 띄우는 법 · hold"           'grep -Fq "일부러면 touch $T/hold" "$CALLS.detail"'
+setst idle_since $(( $(date +%s) - 61*60 )); CHAINWATCH_BTIME=$(( BOOT0 + 3000 )) run
+check "60 분 뒤 : daq_idle 1"                   '[ "$(nev daq_idle)" = 1 ] && [ "$(nev host_rebooted)" = 0 ]'
+
+echo "[19] 재부팅 때 hold 가 있으면 host_rebooted_hold (계획된 작업, 책임자 메일만)"
+reset; seed; hb ended 300; touch "$T/hold"
+CHAINWATCH_BTIME=$(( BOOT0 + 3600 )) run
+check "host_rebooted_hold 1 · host_rebooted 0" '[ "$(nev host_rebooted_hold)" = 1 ] && [ "$(nev host_rebooted)" = 0 ]'
+check "본문 '계획된 작업으로 봅니다'"           'grep -Fq "멈춤 파일이 있어 계획된 작업으로 봅니다" "$CALLS.detail"'
+out=$("$NT" --params "$T/nt.params" host_rebooted_hold --msg "계획" --dry-run 2>&1)
+check "daq-notify : 기본 메일만 (알람 없음)"    'printf "%s" "$out" | grep -q "메일 -> routine : host_rebooted_hold - 계획" && ! printf "%s" "$out" | grep -q "\[DRY\] 알람"'
+out=$("$NT" --params "$T/nt2.params" host_rebooted_hold --msg "목록밖" --dry-run 2>&1)
+check "mail_expert_events 밖이면 책임자만"     'printf "%s" "$out" | grep -q "메일 -> routine : host_rebooted_hold"'
+
+echo "[20] chainwatch 자신이 '운영 아님' 이면 드러낸다 (로그 1 시간 1 회 · alerts 매 회차 · --status ★)"
+reset; seed; hb running; run
+check "로그 ★ 한 줄"                            '[ "$(grep -Fc "운영 표식이 이 저장소가 아니다" "$LOG")" = 1 ]'
+check "alerts 줄"                               'grep -Fq "★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다" "$WATCHDOG_DIR/alerts.txt"'
+run
+check "다음 회차 로그는 안 늘고 alerts 는 그대로" '[ "$(grep -Fc "운영 표식이 이 저장소가 아니다" "$LOG")" = 1 ] && grep -Fq "★ 운영 표식이" "$WATCHDOG_DIR/alerts.txt"'
+run --status
+check "--status ★"                              'grep "운영 표식" "$T/out" | grep -Fq "★ 알람·메일이 잠겨 있다"'
+echo "$DIR" > "$T/ops-mark.self"
+reset; seed; hb running; DAQ_OPS_MARK=$T/ops-mark.self run
+check "표식 = 이 저장소 : 로그·alerts 없음"      '! grep -Fq "운영 표식이 이 저장소가" "$LOG" && ! grep -Fq "운영 표식이" "$WATCHDOG_DIR/alerts.txt"'
+echo "relative/path" > "$T/ops-mark.rel"
+reset; seed; hb running; DAQ_OPS_MARK=$T/ops-mark.rel run
+check "상대 경로 표식 : 잠그지 않음 · 경고 로그"  '! grep -Fq "운영 표식이 이 저장소가" "$LOG" && grep -Fq "절대 경로가 아니다" "$LOG"'
+DAQ_OPS_MARK=$T/ops-mark.rel run --status
+check "상대 경로 표식 : --status 표식 없음 + ★"  'grep "운영 표식" "$T/out" | grep -Fq "표식 없음" && grep "운영 표식" "$T/out" | grep -Fq "절대 경로가 아니다"'
 
 echo "[16] 운영 자리 무접촉"
 check "/Data_ssd/LOG/chainwatch.log 에 시험 흔적 없음" '! grep -Fq "$T" /Data_ssd/LOG/chainwatch.log 2>/dev/null'
