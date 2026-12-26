@@ -169,7 +169,8 @@ lock_holders() {
 
 # ---- 런 정보 (faultwatch 와 같은 방식) -----------------------------------
 #  /scratch 는 hard NFS 다. 마운트가 끊겼으면 stat 이 D 상태로 멎으므로 mountpoint 로 먼저 본다
-dir_ok() { case "$1" in /scratch|/scratch/*) mountpoint -q /scratch 2>/dev/null ;; *) return 0 ;; esac; }
+#  hard NFS 가 멎으면 mountpoint 자체가 stat 에서 멎는다 -- 5 초 안에 답이 없으면 마운트 아님으로 본다
+dir_ok() { case "$1" in /scratch|/scratch/*) timeout 5 mountpoint -q /scratch 2>/dev/null ;; *) return 0 ;; esac; }
 find_file() { local d IFS=:; for d in $1; do dir_ok "$d" || continue; [ -r "$d/$2" ] && { echo "$d/$2"; return 0; }; done; return 1; }
 run_config() { find_file "$CONFIG_DIRS" "$(printf '%06d' "$1").config"; }
 run_mthrsm() {
