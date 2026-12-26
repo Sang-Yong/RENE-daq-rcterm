@@ -9,7 +9,7 @@ S=$REPO/scripts/dqwatch.sh
 J=$REPO/tools/dqwatch/dqjudge.py
 FX=$REPO/tests/fixtures/dqwatch
 T=$(mktemp -d "${TMPDIR:-/tmp}/dqwatch-test.XXXXXX")
-trap 'rm -rf "$T"' EXIT INT TERM
+trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT INT TERM
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -293,6 +293,26 @@ out=$(cd / && env -i PATH=/usr/bin:/bin HOME=$HOME DQWATCH_WORK=$W DQWATCH_PARAM
       DQWATCH_DB=$T/none.db DQWATCH_EXTRACT=$T/extract DQWATCH_CONFIG_DIRS=$T/cfg DQWATCH_RAW_ROOTS=$T/raw WATCHDOG_DIR=$T/wd \
       DQWATCH_OPS_DIR=/nonexistent-ops NOTIFY_CALLS=$NOTIFY_CALLS bash "$S" 2>&1; echo "rc=$?")
 chk "env -i 회차 : 종료 0, 묶음 20" "printf '%s' \"\$out\" | grep -qx 'rc=0' && [ \$(grep -c '^B' $W/fp/7001.tsv) -eq 20 ]"
+export DQWATCH_WORK=$T/work
+
+echo "[23] N2 : PRD 폴더를 못 찾는 회차는 정상으로 끝나지 않는다 (표식 안 찍음 · noprog · 6 회째 dqwatch_stuck)"
+nsb w23; hb 205
+mkdir -p "$T/wd23"; touch -d '2 hours ago' "$T/wd23/dqwatch.ok"; okm=$(stat -c %Y "$T/wd23/dqwatch.ok")
+for i in 1 2 3 4 5 6 7; do DQWATCH_RAW_ROOTS=$T/nonexistent1:$T/nonexistent2 WATCHDOG_DIR=$T/wd23 bash "$S"; done
+chk "7 회차 : ok 표식 mtime 그대로" "[ \$(stat -c %Y $T/wd23/dqwatch.ok) -eq $okm ]"
+chk "noprog 7" "grep -qx 'noprog=7' $W/state"
+chk "dqwatch_stuck 한 통 (6 회째)" "[ \$(grep -c '^dqwatch_stuck' $NOTIFY_CALLS) -eq 1 ] && grep '^dqwatch_stuck' $NOTIFY_CALLS | grep -qF 'PRD 폴더 없음'"
+chk "로그 : 진전 없음 PRD 폴더 없음" "grep -F '진전 없음' $W/dqwatch.log | grep -qF 'PRD 폴더 없음'"
+nsb w23b; hb 205
+DQWATCH_RAW_ROOTS=$T/nonexistent1 WATCHDOG_DIR=$T/wd23 bash "$S"
+chk "런 시작 직후 한 회차 : 알림 없음 (noprog 1)" "[ ! -s $NOTIFY_CALLS ] && grep -qx 'noprog=1' $W/state"
+prd_upto 210; mkdir -p "$T/raw23"; cp -a "$T/raw/007001" "$T/raw23/"; DQWATCH_RAW_ROOTS=$T/raw23 WATCHDOG_DIR=$T/wd23 bash "$S"
+chk "PRD 가 생기면 진전 -> noprog 0 · ok 표식" "grep -qx 'noprog=0' $W/state && [ \$(stat -c %Y $T/wd23/dqwatch.ok) -gt $okm ]"
+#  옛 런(7001)의 PRD 를 못 찾음 -> 새 런(7002)으로 넘어간다
+printf 'time=%s\npid=1\nphase=running\nrun=7002\nsubrun=5\ndaqtime=300\ndaq0=FADCDAQ n=1 sr=1.4 ar=1.4\n' "$(date +%s)" > "$T/hb"
+rm -rf "$T/raw23/007001"     # 옛 런이 옮겨짐
+DQWATCH_RAW_ROOTS=$T/raw23 WATCHDOG_DIR=$T/wd23 bash "$S"
+chk "옛 런 PRD 없음 -> 로그 남기고 새 런 7002 로" "grep -qF '옛 런 7001 의 PRD 폴더가 없다' $W/dqwatch.log && grep -qx 'run=7002' $W/state"
 export DQWATCH_WORK=$T/work
 
 echo "[11] 추출기 (진짜 ROOT, 합성 PRD)"

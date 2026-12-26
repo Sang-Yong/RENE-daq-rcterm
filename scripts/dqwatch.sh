@@ -512,7 +512,21 @@ fi
 is_int "$RUN" || quit "판정할 런이 없다 (phase=${PHASE:-?})"
 PD=$(ri_get "$RUN" prddir)
 if [ ! -d "${PD:-/nonexistent}" ]; then write_runinfo "$RUN" "$(ri_get "$RUN" group)"; PD=$(ri_get "$RUN" prddir); fi
-[ -d "${PD:-/nonexistent}" ] || quit "PRD 폴더 없음 (run $RUN)"
+if [ ! -d "${PD:-/nonexistent}" ]; then
+   if [ "$OLD" -eq 1 ]; then
+      #  옛 런의 PRD 를 못 찾는다 (옮겨졌거나 뿌리가 빠짐) : 그 런의 남은 묶음은 포기하고 새 런으로
+      log "★ 옛 런 $RUN 의 PRD 폴더가 없다 (${PD:-?}) -- 남은 묶음(..$(st_get last_sub) 뒤)을 건너뛰고 새 런 $HRUN 으로"
+      exec 9>&-
+      [ "$DRY" -eq 1 ] && { trap - EXIT; rm -rf "$WORK"; }
+      DQWATCH_SWITCHED=$RUN exec "$0" "${ORIGARGS[@]}"
+   fi
+   if [ "$PHASE" = running ]; then
+      #  수집 중인데 PRD 폴더가 없다 : 런 시작 직후 몇 분은 정상 (noprog 가 다음 회차에 풀린다).
+      #  계속이면 RAW 뿌리 오기 · /scratch 빠짐 -- 표식을 찍지 않고 NOPROG_MAX 회째에 dqwatch_stuck
+      GOOD=0; noprog "PRD 폴더 없음 (run $RUN, ${PD:-?})"
+   fi
+   quit "PRD 폴더 없음 (run $RUN)"
+fi
 judge_pass() {      # 판정기 + 알림. JRC = 판정기 종료코드
    local ev="$WORK/events.pass.$$"; : > "$ev"
    judge judge --run "$RUN" --events "$ev" --now "$NOW" >> "$LOG" 2>&1
