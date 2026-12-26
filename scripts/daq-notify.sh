@@ -435,7 +435,7 @@ build_body() {
             echo "     scripts/dqwatch.sh --bless --run <런> --from <S> --to <E> --part <fadc|sadc|glob|cfg> --reason \"<사유>\""
             echo "  3) 알려진 문제로 당분간 접어 두려면 : scripts/dqwatch.sh --ack <열쇠> --until <날짜> --reason \"<사유>\" (메일만 멈춘다)"
             echo "  4) 이 구간은 /Data_ssd/LOG/dqwatch/dq_flags.tsv 에 남아 분석에서 가를 수 있다. 고쳐지면 dq_resolved 가 스스로 온다"
-            echo "  상태 :  scripts/dqwatch.sh --status   (2026-06-14 PMT A 파형 일그러짐을 192 일 동안 몰랐던 일의 재발 방지)" ;;
+            echo "  상태 :  scripts/dqwatch.sh --status   (2026-06-14 PMT A 파형 일그러짐을 195 일 동안 몰랐던 일의 재발 방지)" ;;
          dq_resolved)
             echo "  자료 품질 지표가 기준으로 돌아와 연속 판정 창이 OK 다. 할 일은 없다. 표 :  scripts/dqwatch.sh --status" ;;
          dq_intermittent)
