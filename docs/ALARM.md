@@ -150,6 +150,35 @@ scripts/netsync.sh --install-cron # crontab 에 */5 한 줄 (기존은 ~/crontab
 scripts/mailq-send.sh --status    # 두 큐를 다 보인다
 ```
 
+### 감시가 멎은 것을 본다 — 감시의 감시 (watchdog, 2026-12-27 추가)
+
+올해 사고의 절반은 고장이 아니라 **감시가 조용히 멎은 것**이었다 — 메일 인증 실패 11 일(§11.247), 웹 발행 27 일(§11.212),
+faultwatch 9 시간 50 분(§11.251), tailfinish 한 달(§11.245). 감시는 이상이 있을 때만 말하므로 침묵이 정상처럼 보였다.
+
+```
+성공 표식  cron 감시 스크립트가 회차를 제대로 마칠 때마다 /Data_ssd/LOG/watchdog/<이름>.ok 를 touch (scripts/watchdog-lib.sh)
+           할 일이 없는 정상 회차도 남긴다. 잠금에 막힌 회차 · 실패한 회차 · --dry-run · --status 는 남기지 않는다
+           chainwatch · mailq-send · netsync · faultwatch · minerwatch · sheetlog-auto · backup-sheetlog · reactor-power-log
+           · websummary (dqwatch 는 그쪽이 남긴다)
+판정       chainwatch (*/5) 가 표 config/watchdog.list (없으면 내장 표, 예시 config/watchdog.list.example) 의 나이를 본다
+             mailq-send 20 · netsync 20 · faultwatch 40 · dqwatch 40 · minerwatch 40 · sheetlog-auto 150 · backup-sheetlog 150
+             · reactor-power-log 150 · mpvwatch 150 (mtime:/Data_ssd/LOG/mpvwatch/mpvwatch.log) · websummary 480  [분]
+           chainwatch 자신은 netsync 가 본다 (15 분, NETSYNC_CHAINWATCH_MAX_MIN)
+           낡으면 watchdog_stale = 알람 + 책임자 메일. 같은 이름은 6 시간에 한 번, 한 회차의 여럿은 한 통.
+           되살아나면 로그에 '해소'. crontab 에 그 줄이 없으면 판정하지 않는다 (일부러 뺀 것).
+           표식이 처음부터 없으면 처음 본 시각(.seen.<이름>)부터 잰다 = 배포 뒤 유예
+           ★ '운용 중' 게이트 · 멈춤 파일(chainwatch.hold)과 무관하게 언제나 본다
+postrun    수집 중 heartbeat 서브런 - 그 런의 PRD 개수 > chain_postrun_lag_max(30) 가 연속 2 회면 watchdog_stale postrun_lag
+메일 막힘  두 큐(mail_queue · /scratch/MAILQ)의 가장 오래된 메일이나 메일 인증 실패 상태가 mail_stall_alarm_min(120 분)을 넘으면
+           소리 알람 한 번 (메일이 막혔으니 메일로는 못 알린다). 큐가 비어도 알람은 스스로 끄지 않는다 -- 로그에 '해소' 만.
+           mail_auth_alarm(mailq-send 의 인증 실패 알람)과는 따로 돈다
+화면       chainwatch --status 의 '감시의 감시' 표 + '메일 큐' 줄. rcmon 은 /Data_ssd/LOG/watchdog/alerts.txt 의 ★ 줄과
+           chainwatch 표식이 15 분 넘게 낡았을 때 한 줄
+```
+
+알림이 오면 : `scripts/<이름>.sh --status` → 로그 끝 → `fuser -v <잠금 파일>` (알람 루프가 잠금을 물려받은 12-25 사고) →
+`crontab -l | grep <이름>`. 고치면 다음 회차에 표식이 갱신되고 '해소' 가 남는다. 알람은 `scripts/daq-alarm.sh --silence`.
+
 ---
 
 ## 2. 구성 요소
