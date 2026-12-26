@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# tests/dqjudge-state.test.sh -- dqwatch 판정기(tools/dqwatch/dqjudge.py)의 상태 기계 단위 시험.
+#   합성 지문(fp)과 --now 로 연속 조건 · 빠른 2 창 · 런 QA · 잠정 기준 · 재알림 묶음 · 해소 · 짧은 이상 · 기준 불변 ·
+#   줄 중복 · NA 공백 · 상태 깨짐 · 접어 두기를 하나씩 본다. 파일은 전부 임시 폴더 안. 메일 · 운영 폴더 무접촉.
+#   DQJUDGE=<다른 dqjudge.py> 로 변이(mutant) 판을 시험할 수 있다.
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+J=${DQJUDGE:-$REPO/tools/dqwatch/dqjudge.py}
+T=$(mktemp -d "${TMPDIR:-/tmp}/dqjudge-test.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "  ok   $1"; }
+bad() { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
+chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+M=$T/metrics.tsv
+printf '%s\n' '# metric part mode dir warn alarm minn consec cfgdep combine name hint' \
+  "$(printf 'f_tail\tF\tabs\tboth\t0.015\t0.04\t50\t3\t0\tmean\t꼬리 몫\tfshape')" \
+  "$(printf 'g_rate\tG\trel\tboth\t0.30\t1.0/0.5\t100\t3\t1\trate\t사건 율\tgrate')" \
+  "$(printf 'g_unread\tG\tlevel\tup\t0.2\t0.5\t5\t2\t0\tmean\t못 읽은 몫\tgunread')" > "$M"
+START=1800000000
+R=8001
+fresh() {    # $1 = params 줄들 (qa 끄기가 기본)
+   W=$T/w$((++NW)); mkdir -p "$W/fp" "$W/ref" "$W/runinfo"
+   P=$W/p.params; printf 'dqwatch_qa_groups = 0\n%s\n' "${1:-}" > "$P"
+   printf 'run=%s\nstart=%s\ncfgid=cf1\nmthrsm=4\npids=11,12\ngroup=1\n' $R $START > "$W/runinfo/$R.env"
+   printf '#part\tid\tmetric\tref\tngroups\tstatus\tsource\nF\tc0\tf_tail\t0.30\t10\tblessed\tt\nF\tc1\tf_tail\t0.30\t10\tblessed\tt\n' > "$W/ref/persistent.tsv"
+   EV=$W/events.tsv; : > "$EV"
+}
+NW=0
+# grp GI SUB [ch=c0 f_tail value] ... : 묶음 하나 (B 줄 + 지표 줄들). 인자 "F:0:f_tail=0.36" "G:-1:g_rate=300:1000"
+grp() {
+   local gi=$1 sub=$2 nf=${NF_:-1} x part ch rest met val n; shift 2
+   printf 'B\t%s\t%s\t%s\t%s\t%s\t1000\t60\n' $R "$gi" "$sub" "$sub" "$nf" >> "$W/fp/$R.tsv"
+   for x in "$@"; do
+      part=${x%%:*}; rest=${x#*:}; ch=${rest%%:*}; rest=${rest#*:}
+      met=${rest%%=*}; rest=${rest#*=}; val=${rest%%:*}; n=100
+      case "$rest" in *:*) n=${rest#*:} ;; esac
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$part" $R "$gi" "$ch" "$met" "$val" "$n" >> "$W/fp/$R.tsv"
+   done
+}
+jg() {      # 판정 한 번. 시각 = 마지막 묶음 끝
+   python3 "$J" judge --work "$W" --params "$P" --metrics "$M" --run $R --events "$EV" --now "${1:-$START}" > "$W/out.txt" 2>&1
+}
+nev()  { grep -c "^$1	" "$EV" 2>/dev/null; }
+lastdetail() { tail -1 "$EV" | cut -f4; }
+A=0.36; BIG=0.50; OK=0.30
+
+echo "[1] 연속 3 창 : 2 창으로는 알리지 않는다"
+fresh
+grp 0 0 F:0:f_tail=$A; jg; grp 1 1 F:0:f_tail=$A; jg
+chk "알람 창 2 개 -> 알림 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+grp 2 2 F:0:f_tail=$A; jg
+chk "3 째 창 -> dq_alarm 한 통" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "본문 : 시작 · 선언 서브런 (sub 0 시작 · 2 선언)" "grep -qF 'sub 0 시작 · 2 선언' \"\$(lastdetail)\""
+chk "alerts.tsv 한 줄" "[ \$(wc -l < $W/alerts.tsv) -eq 1 ]"
+md5p=$(md5sum < "$W/ref/persistent.tsv")
+grp 3 3 F:1:f_tail=0.31; jg
+chk "기준 없는 열쇠도, 판정도 persistent 기준을 바꾸지 않는다 (md5)" "[ \"\$(md5sum < $W/ref/persistent.tsv)\" = '$md5p' ]"
+grp 4 4 F:9:f_tail=0.33; jg
+chk "기준 없는 채널(c9)은 판정 못 함 (NA), 기준이 생기지 않는다" "! grep -q 'c9' $W/ref/persistent.tsv && [ \"\$(md5sum < $W/ref/persistent.tsv)\" = '$md5p' ]"
+W1=$W
+
+echo "[2] 빠른 2 창 (경고폭 2.5 배 넘음)"
+fresh
+grp 0 0 F:0:f_tail=$BIG; jg
+chk "큰 창 1 개 -> 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+grp 1 1 F:0:f_tail=$BIG; jg
+chk "큰 창 2 개 -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+
+echo "[3] 런 QA : 새 런의 첫 3 묶음은 2 창이면 알린다"
+fresh 'dqwatch_qa_groups = 3'
+grp 0 0 F:0:f_tail=$A; jg
+chk "QA 1 창 -> 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+grp 1 1 F:0:f_tail=$A; jg
+chk "QA 2 창 -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "본문 : '새 런' 머리" "grep -qF '새 런 $R' \"\$(lastdetail)\""
+chk "runqa.tsv 에 ALARM" "grep -qP '\tALARM\t' $W/runqa.tsv 2>/dev/null || (grp 2 2 F:0:f_tail=$OK; jg; grep -qP '\tALARM\t' $W/runqa.tsv)"
+
+echo "[4] 잠정 기준 (설정 의존 지표) : 알람은 나가고 표시가 붙는다, 값은 bless 전까지 고정"
+fresh 'dqwatch_provisional_groups = 5'
+for i in 0 1 2 3 4; do grp $i $i G:-1:g_rate=100:1000; jg; done
+chk "5 묶음 뒤 잠정 기준 provisional" "grep -qP '^G\t-\tg_rate\t100\t5\tprovisional' $W/ref/cfg-cf1.tsv"
+md5c=$(md5sum < "$W/ref/cfg-cf1.tsv")
+for i in 5 6; do grp $i $i G:-1:g_rate=300:1000; jg; done
+chk "잠정 기준 대비 +200 % 2 창 -> 아직 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+grp 7 7 G:-1:g_rate=300:1000; jg
+chk "3 창 -> dq_alarm (잠정 기준도 알람)" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "본문 : (잠정 기준 — 이 설정의 첫 5 묶음, 사람 승인 전)" "grep -qF '(잠정 기준 — 이 설정의 첫 5 묶음, 사람 승인 전)' \"\$(lastdetail)\""
+chk "본문 : --bless --part cfg 안내" "grep -qF -- '--part cfg' \"\$(lastdetail)\""
+chk "잠정 기준 값은 판정으로 안 바뀐다 (md5)" "[ \"\$(md5sum < $W/ref/cfg-cf1.tsv)\" = '$md5c' ]"
+st=$(python3 "$J" status --work "$W" --params "$P" --metrics "$M" --now $START 2>&1)
+chk "status : 잠정 기준 N 개 줄" "printf '%s' \"\$st\" | grep -qF '잠정 기준 1 개'"
+
+echo "[5] 재알림 6 시간 · 묶어 보내기 (알림 중인 열쇠 전부 한 통)"
+fresh
+for i in 0 1 2; do grp $i $i F:0:f_tail=$A; jg; done
+chk "c0 알림" "[ \$(nev dq_alarm) -eq 1 ]"
+grp 3 180 F:0:f_tail=$A F:1:f_tail=$A; jg
+grp 4 181 F:0:f_tail=$A F:1:f_tail=$A; jg
+grp 5 182 F:0:f_tail=$A F:1:f_tail=$A; jg
+chk "c1 새 알림 (3 시간 뒤) -> 2 통째, 재알림은 아직" "[ \$(nev dq_alarm) -eq 2 ] && ! grep -qF '6 시간 재알림' \"\$(lastdetail)\""
+grp 6 300 F:0:f_tail=$A F:1:f_tail=$A; jg
+chk "5 시간 : 재알림 없음" "[ \$(nev dq_alarm) -eq 2 ]"
+grp 7 362 F:0:f_tail=$A F:1:f_tail=$A; jg
+chk "6 시간 : 재알림 한 통" "[ \$(nev dq_alarm) -eq 3 ]"
+chk "재알림 한 통에 c0 · c1 둘 다" "d=\$(lastdetail); grep -q 'F:c0:f_tail' \"\$d\" && grep -q 'F:c1:f_tail' \"\$d\" && grep -qF '6 시간 재알림' \"\$d\""
+grp 8 545 F:0:f_tail=$A F:1:f_tail=$A; jg
+chk "c1 의 원래 재알림 시각(9 시간)에 따로 안 나간다" "[ \$(nev dq_alarm) -eq 3 ]"
+grp 9 725 F:0:f_tail=$A F:1:f_tail=$A; jg
+chk "12 시간 : 다음 재알림 한 통" "[ \$(nev dq_alarm) -eq 4 ]"
+
+echo "[6] 해소 : OK 10 창"
+fresh
+for i in 0 1 2; do grp $i $i F:0:f_tail=$A; jg; done
+for i in $(seq 3 11); do grp $i $i F:0:f_tail=$OK; jg; done
+chk "OK 9 창 -> 아직" "[ \$(nev dq_resolved) -eq 0 ]"
+grp 12 12 F:0:f_tail=$OK; jg
+chk "OK 10 창 -> dq_resolved" "[ \$(nev dq_resolved) -eq 1 ]"
+
+echo "[7] 짧은 이상 2 번 / 24 시간 -> dq_intermittent"
+fresh
+grp 0 0 F:0:f_tail=$A; jg; grp 1 1 F:0:f_tail=$A; jg; grp 2 2 F:0:f_tail=$OK; jg
+chk "짧은 구간 1 번 -> 없음" "[ \$(nev dq_intermittent) -eq 0 ]"
+grp 3 100 F:0:f_tail=$A; jg; grp 4 101 F:0:f_tail=$A; jg; grp 5 102 F:0:f_tail=$OK; jg
+chk "짧은 구간 2 번 -> dq_intermittent" "[ \$(nev dq_intermittent) -eq 1 ]"
+chk "dq_alarm 은 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+
+echo "[8] 같은 묶음 줄이 두 번 들어가도 한 창"
+fresh
+grp 0 0 F:0:f_tail=$A
+printf 'F\t%s\t0\t0\tf_tail\t%s\t100\n' $R $A >> "$W/fp/$R.tsv"
+jg; grp 1 1 F:0:f_tail=$A; jg
+chk "중복 줄 + 1 묶음 = 2 창 -> 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+grp 2 2 F:0:f_tail=$A; jg
+chk "3 묶음 -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+
+echo "[9] NA 창은 연속을 끊지 않는다 -- 다만 공백이 상한(6 시간)을 넘으면 끊는다"
+fresh
+grp 0 0 F:0:f_tail=$A; jg; grp 1 1 F:0:f_tail=NA; jg; grp 2 2 F:0:f_tail=$A; jg; grp 3 3 F:0:f_tail=$A; jg
+chk "A NA A A (짧은 공백) -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+fresh
+grp 0 0 F:0:f_tail=$A; jg; grp 1 1 F:0:f_tail=NA; jg; grp 2 400 F:0:f_tail=$A; jg; grp 3 401 F:0:f_tail=$A; jg
+chk "A [6.6 시간 공백] A A -> 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+grp 4 402 F:0:f_tail=$A; jg
+chk "공백 뒤 3 창 -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+
+echo "[10] 상태 깨짐 : .bak 로 잇고, 둘 다 없으면 조용히 다시 판정 (옛 알림을 다시 안 낸다)"
+fresh
+for i in 0 1 2; do grp $i $i F:0:f_tail=$A; jg; done
+chk "준비 : 알림 1 통" "[ \$(nev dq_alarm) -eq 1 ]"
+grp 3 3 F:0:f_tail=$A; jg
+chk "state.json.bak 이 있다" "[ -s $W/state.json.bak ]"
+echo '{broken' > "$W/state.json"
+grp 4 4 F:0:f_tail=$A; jg; rc=$?
+chk "깨진 state : 종료 0" "[ $rc -eq 0 ]"
+chk "깨진 state : .bak 로 이어 알림 중 -> 새 알림 없음" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "로그 : .bak 으로 이어 간다" "grep -qF 'state.json.bak' $W/dqjudge.log"
+rm -f "$W/state.json" "$W/state.json.bak"
+grp 5 5 F:0:f_tail=$A; jg
+chk "state 둘 다 없음 : 옛 묶음 조용히 -> 알림 다시 안 냄" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "alerts.tsv 중복 없음 (1 줄)" "[ \$(wc -l < $W/alerts.tsv) -eq 1 ]"
+chk "로그 : 조용히 다시 판정" "grep -qF '조용히 다시 판정' $W/dqjudge.log"
+chk "counts.tsv 에 묶음 0~5 각 한 줄" "[ \$(cut -f2 $W/counts.tsv | sort -u | wc -l) -eq 6 ] && [ \$(wc -l < $W/counts.tsv) -eq 6 ]"
+
+echo "[11] 접어 둔 열쇠는 메일이 없다"
+fresh
+printf 'F:c0:f_tail\t%d\tt\ttest ack\n' $((START + 86400 * 30)) > "$W/acks.tsv"
+for i in 0 1 2; do grp $i $i F:0:f_tail=$A; jg; done
+chk "알림 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+chk "로그에 접어 둠" "grep -qF '접어 둠(ack) dq_alarm F:c0:f_tail' $W/dqjudge.log"
+
+echo "[12] 나쁜 줄 · 못 읽은 묶음"
+fresh
+grp 0 0 F:0:f_tail=$A
+printf 'F\t%s\t0\t0\tf_tail\t0.31\t\nF\t%s\t1\t0\tf_tail\t1e\nB\t%s\t1\n' $R $R $R >> "$W/fp/$R.tsv"
+grp 1 1 F:0:f_tail=$A; grp 2 2 F:0:f_tail=$A; jg; rc=$?
+chk "나쁜 줄이 있어도 종료 0" "[ $rc -eq 0 ]"
+chk "나쁜 줄을 건너뛰고 판정 -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "로그 : 나쁜 줄 3 개" "grep -qF '나쁜 줄 3 개' $W/dqjudge.log"
+fresh
+NF_=0 grp 0 0 G:-1:g_unread=1.0:10; jg
+NF_=0 grp 1 1 G:-1:g_unread=1.0:10; jg
+chk "못 읽은 묶음 2 개 -> g_unread dq_alarm" "[ \$(nev dq_alarm) -eq 1 ] && grep -qF 'g_unread' \"\$(lastdetail)\""
+
+echo
+echo "통과 $PASS / 실패 $FAIL"
+[ "$FAIL" -eq 0 ]

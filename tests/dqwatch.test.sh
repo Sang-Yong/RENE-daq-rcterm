@@ -9,7 +9,7 @@ S=$REPO/scripts/dqwatch.sh
 J=$REPO/tools/dqwatch/dqjudge.py
 FX=$REPO/tests/fixtures/dqwatch
 T=$(mktemp -d "${TMPDIR:-/tmp}/dqwatch-test.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf "$T"' EXIT INT TERM
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -31,7 +31,12 @@ chmod +x "$T/notify"
 # 가짜 추출기 : 픽스처에서 요청 서브런 범위의 묶음만 낸다 (인자는 진짜 추출기와 같다)
 cat > "$T/extract" <<EOF
 #!/bin/bash
-awk -F'\t' -v A="\$2" -v B="\$3" -v G="\$5" '\$1 ~ /^[BFSG]\$/ { g = \$3; if (g * G >= A && (g + 1) * G - 1 <= B) print }' "$FX/fp_7001.tsv"
+# 진짜 추출기처럼 묶음마다 끝 표식(E run grp a0 a1)을 붙인다. FAKE_TRUNC=1 이면 마지막 묶음의 표식을 빼고 줄을 자른다
+awk -F'\t' -v A="\$2" -v B="\$3" -v G="\$5" -v TR="\${FAKE_TRUNC:-0}" '
+  BEGIN { cur = -1 }
+  function fl() { if (cur >= 0) print "E\t" run "\t" cur "\t" cur * G "\t" (cur + 1) * G - 1 }
+  \$1 ~ /^[BFSG]\$/ { g = \$3; if (g * G >= A && (g + 1) * G - 1 <= B) { if (g != cur) { fl(); cur = g } run = \$2; print } }
+  END { if (TR == 1 && cur >= 0) print "F\t" run "\t" cur "\t0\tf_tail\t0.31\t"; else fl() }' "$FX/fp_7001.tsv"
 EOF
 chmod +x "$T/extract"
 hb() { printf 'time=%s\npid=1\nphase=running\nrun=7001\nsubrun=%s\ndaqtime=50000\ndaq0=FADCDAQ n=1 sr=1.4 ar=1.4\n' "$(date +%s)" "$1" > "$T/hb"; }
@@ -45,7 +50,7 @@ echo "[1] 문법"
 chk "bash -n dqwatch.sh"            "bash -n $S"
 chk "bash -n daq-notify.sh"         "bash -n $REPO/scripts/daq-notify.sh"
 chk "python 문법"                   "python3 -c 'import ast,sys; ast.parse(open(\"$J\").read())'"
-chk "metrics.tsv 30 지표"           "[ \$(grep -vc '^#' $REPO/tools/dqwatch/metrics.tsv) -eq 30 ]"
+chk "metrics.tsv 31 지표"           "[ \$(grep -vc '^#' $REPO/tools/dqwatch/metrics.tsv) -eq 31 ]"
 
 echo "[2] daq-notify 의 dq 사건 (dry-run, 책임자만 = routine)"
 for ev in dq_alarm dq_resolved dq_intermittent dq_digest dqwatch_stuck; do
@@ -148,6 +153,146 @@ chk "ch0 (60/묶음, minn 500) : 9 묶음을 이어 첫 판정" "grep -P '^9\tS:
 chk "ch1 (5/묶음, 기준 없음) : 판정 못 함" "! grep -qP '^9\tS:P27:s_tag_med' $A/firstjudge.tsv"
 chk "상한 6 시간을 넘긴 창은 NA 줄" "grep -P '\tS:P27:s_tag_med\t' $A/judged.tsv | grep -qP '\tNA\t'"
 
+# ---- 2 회전 : 검토 지적 M1~M3 · 보강 B ----------------------------------
+# 새 샌드박스 하나 (run 7001 픽스처). nsb <이름> 으로 작업 폴더를 새로 만든다
+nsb() {
+   W=$T/$1; mkdir -p "$W"; export DQWATCH_WORK=$W
+   : > "$NOTIFY_CALLS"
+}
+
+echo "[12] M1 : 실제 daq-notify (기록기 mailer) -- 300 초 안 서로 다른 dq_alarm 둘 다 나간다"
+DN=$T/dn; mkdir -p "$DN"
+cat > "$DN/mailer.py" <<'EOF'
+import sys, os
+open(os.environ['DN_REC'], 'a').write(' '.join(sys.argv[1:]) + '\n')
+EOF
+printf '#!/bin/bash\necho "$*" >> "$DN_ALARM_REC"\nexit 0\n' > "$DN/alarm.sh"; chmod +x "$DN/alarm.sh"
+echo "d" > "$DN/d.txt"
+dnrun() { DN_REC=$DN/mail.rec DN_ALARM_REC=$DN/alarm.rec NOTIFY_LOG=$DN/nl.log NOTIFY_MAILQ=$DN/q NOTIFY_MAILER=$DN/mailer.py \
+          NOTIFY_ALARM=$DN/alarm.sh NOTIFY_ALARM_STATE=$DN/alarm.state NETSYNC_STATE=$DN/netsync.state DRILL_FLAG=$DN/drill \
+          bash "$REPO/scripts/daq-notify.sh" --params /dev/null "$@" >/dev/null 2>&1; }
+dnrun dq_alarm --run 7001 --msg A1 --detail-file "$DN/d.txt"
+chk "첫 실행 뒤 가짜 mailer 가 불렸다" "[ -s $DN/mail.rec ]"
+dnrun dq_alarm --run 7001 --msg B2-other --detail-file "$DN/d.txt"
+dnrun dq_resolved --run 7001 --msg R1 --detail-file "$DN/d.txt"
+dnrun dq_resolved --run 7001 --msg R2 --detail-file "$DN/d.txt"
+chk "dq_alarm 두 통 (도배 방지 밖)" "[ \$(grep -c 'dq_alarm' $DN/mail.rec) -eq 2 ]"
+chk "dq_resolved 두 통" "[ \$(grep -c 'dq_resolved' $DN/mail.rec) -eq 2 ]"
+dnrun rotate --run 7001 --msg r1; dnrun rotate --run 7001 --msg r2
+chk "대조 : rotate 는 여전히 300 초 도배 방지 (한 통)" "[ \$(grep -c 'rotate' $DN/mail.rec) -eq 1 ]"
+chk "가짜 알람만 (dq 는 알람 없음)" "[ ! -s $DN/alarm.rec ]"
+
+echo "[13] 알림 실패는 다음 회차에 다시 (events.pending)"
+nsb w13; hb 205; prd_upto 210
+bash "$S" >/dev/null 2>&1
+for p in fadc sadc glob cfg; do bash "$S" --bless --run 7001 --from 0 --to 199 --part $p --reason t >/dev/null 2>&1; done
+cat > "$T/notify_fail" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$NOTIFY_CALLS"
+[ -e "$NOTIFY_FAIL_FLAG" ] && { rm -f "$NOTIFY_FAIL_FLAG"; exit 1; }
+exit 0
+EOF
+chmod +x "$T/notify_fail"
+touch "$T/fail.flag"
+hb 405; prd_upto 410
+NOTIFY_FAIL_FLAG=$T/fail.flag DQWATCH_NOTIFY=$T/notify_fail bash "$S"
+chk "첫 시도 실패 -> events.pending 에 남음" "[ -s $W/events.pending ]"
+chk "로그 : ★ 알림 실패" "grep -qF '★ 알림 실패' $W/dqwatch.log"
+NOTIFY_FAIL_FLAG=$T/fail.flag DQWATCH_NOTIFY=$T/notify_fail bash "$S"
+chk "다음 회차에 다시 보냄 (dq_alarm 두 번 시도), pending 비움" "[ \$(grep -c '^dq_alarm' $NOTIFY_CALLS) -ge 2 ] && [ ! -s $W/events.pending ]"
+
+echo "[14] M2 : 요약은 잠금을 기다렸다 보낸다 (cron 줄 7 9 * * *)"
+: > "$NOTIFY_CALLS"
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(3)' "$W/.lock" &
+holder=$!; sleep 0.5
+t0=$(date +%s); bash "$S" --digest; t1=$(date +%s)
+wait "$holder" 2>/dev/null
+chk "잠금이 풀린 뒤 dq_digest 한 통" "[ \$(grep -c '^dq_digest' $NOTIFY_CALLS) -eq 1 ]"
+chk "기다렸다 (2 초 이상)" "[ \$(( t1 - t0 )) -ge 2 ]"
+chk "--install-cron 의 요약 줄은 '7 9 * * *'" "grep -qF \"printf '7 9 * * * \" $S"
+
+echo "[15] M3 : 판정기가 실패하면 진전 없음으로 세고 dqwatch.ok 를 남기지 않는다"
+nsb w15; hb 205; prd_upto 210; rm -f "$T/wd/dqwatch.ok"
+DQWATCH_METRICS=$T/no-such-metrics.tsv bash "$S"
+chk "판정기 실패 : dqwatch.ok 없음" "[ ! -e $T/wd/dqwatch.ok ]"
+chk "판정기 실패 : noprog 1" "grep -qx 'noprog=1' $W/state"
+chk "판정기 실패 : 종료코드 0 (다시 돌려도)" "DQWATCH_METRICS=$T/no-such-metrics.tsv bash $S; [ \$? -eq 0 ]"
+for i in 3 4 5 6; do DQWATCH_METRICS=$T/no-such-metrics.tsv bash "$S"; done
+chk "판정기 6 회 실패 -> dqwatch_stuck 한 번" "[ \$(grep -c '^dqwatch_stuck' $NOTIFY_CALLS) -eq 1 ]"
+hb 305; prd_upto 310; bash "$S"
+chk "판정기 회복 -> dqwatch.ok · noprog 0" "[ -e $T/wd/dqwatch.ok ] && grep -qx 'noprog=0' $W/state"
+
+echo "[16] M3 : 추출기 출력이 묶음 도중 잘리면 그 묶음을 버리고 다음 회차에 다시 읽는다"
+nsb w16; hb 205; prd_upto 210
+FAKE_TRUNC=1 bash "$S"
+chk "잘린 마지막 묶음(19)은 fp 에 없다" "[ \$(grep -c '^B' $W/fp/7001.tsv) -eq 19 ] && ! grep -qP '^B\t7001\t19\t' $W/fp/7001.tsv"
+chk "last_sub = 받은 마지막 묶음 끝 (189)" "grep -qx 'last_sub=189' $W/state"
+chk "로그 : 끝 표식 없는 묶음을 버렸다" "grep -qF '끝 표식 없는 묶음 1 개' $W/dqwatch.log"
+chk "잘린 줄은 fp 에 들어가지 않는다" "! grep -qP '\t0.31\t\$' $W/fp/7001.tsv"
+bash "$S"
+chk "다음 회차에 묶음 19 를 한 번만 받는다" "[ \$(grep -cP '^B\t7001\t19\t' $W/fp/7001.tsv) -eq 1 ] && grep -qx 'last_sub=199' $W/state"
+
+echo "[17] B-1 : 다음 PRD 가 있어도 아직 바뀌는 파일은 닫히지 않은 것으로 본다"
+nsb w17; hb 205; prd_upto 210
+touch "$T/raw/007001/PRD/PRD_007001.00105.root"      # 쓰는 중 (방금 바뀜)
+bash "$S"
+chk "새 파일(sub 105) 앞에서 멈춘다 -> last_sub 99" "grep -qx 'last_sub=99' $W/state"
+touch -d '1 hour ago' "$T/raw/007001/PRD/PRD_007001.00105.root"
+
+echo "[18] B-4 : --seed (판정 · 사건 · 상태 무변경, 이미 있는 묶음 건너뜀)"
+nsb w18; hb 205; prd_upto 210
+bash "$S" >/dev/null 2>&1
+mkdir -p "$T/raw/007003/PRD"; cp "$FX/007001.config" "$T/cfg/007003.config"
+for i in $(seq 0 99); do f=$(printf '%s/PRD_007003.%05d.root' "$T/raw/007003/PRD" $i); : > "$f"; done
+chk "지금 판정 중인 런(7001)은 거부" "bash $S --seed --run 7001 2>&1 | grep -qF '거부'"
+chk "fp 없는 런의 bless 는 --seed 를 안내" "bash $S --bless --run 7003 --from 0 --to 99 --part sadc --reason t 2>&1 | grep -qF -- '--seed'"
+sj=$(md5sum < "$W/state.json"); sc=$(md5sum < "$W/counts.tsv"); ns=$(wc -l < "$NOTIFY_CALLS")
+bash "$S" --seed --run 7003 --group 10 >/dev/null 2>&1
+chk "seed : fp/7003.tsv 묶음 10 개" "[ \$(grep -c '^B' $W/fp/7003.tsv) -eq 10 ]"
+chk "seed : state.json · counts.tsv · 알림 무변경" "[ \"\$(md5sum < $W/state.json)\" = '$sj' ] && [ \"\$(md5sum < $W/counts.tsv)\" = '$sc' ] && [ \$(wc -l < $NOTIFY_CALLS) -eq $ns ]"
+bash "$S" --seed --run 7003 --group 10 >/dev/null 2>&1
+chk "seed 두 번 : 묶음이 늘지 않는다" "[ \$(grep -c '^B' $W/fp/7003.tsv) -eq 10 ]"
+chk "seed 뒤 bless 가능" "bash $S --bless --run 7003 --from 0 --to 99 --part sadc --reason t 2>&1 | grep -qE 'BLESS sadc persistent : 열쇠 [1-9]'"
+
+echo "[19] B-10 : 확인 런 (run >= 900000) 은 런 전환이 아니다"
+printf 'time=%s\npid=1\nphase=running\nrun=999999\nsubrun=3\ndaqtime=200\n' "$(date +%s)" > "$T/hb"
+bash "$S"
+chk "state 의 런은 7001 그대로" "grep -qx 'run=7001' $W/state"
+chk "로그 : 확인 런" "grep -qF '확인 런 999999' $W/dqwatch.log"
+
+echo "[20] B-11 : --status 는 폴더를 만들지 않고, --dry-run 은 임시 폴더를 남기지 않는다"
+chk "없는 작업 폴더 --status : 만들지 않는다" "DQWATCH_WORK=$T/nothere bash $S --status >/dev/null 2>&1; [ ! -e $T/nothere ]"
+nsb w20; hb 205; prd_upto 210; bash "$S" >/dev/null 2>&1
+before=$(ls -d "$T"/dqwatch-dry.* 2>/dev/null | wc -l)
+hb 305; prd_upto 310; TMPDIR=$T bash "$S" --dry-run >/dev/null 2>&1
+chk "dry-run 뒤 임시 폴더 없음" "[ \$(ls -d $T/dqwatch-dry.* 2>/dev/null | wc -l) -eq $before ]"
+chk "dry-run 이 작업 폴더를 안 바꿈 (last_sub 199)" "grep -qx 'last_sub=199' $W/state"
+
+echo "[21] B-15 : 요약 첫머리 '수집 상태'"
+nsb w21; hb 205; prd_upto 210; bash "$S" >/dev/null 2>&1
+printf 'time=%s\npid=1\nphase=running\nrun=7001\nsubrun=205\ndaqtime=500\ndaq0=FADCDAQ n=10 sr=23 ar=23.1\n' "$(date +%s)" > "$T/hb"
+: > "$NOTIFY_CALLS"; DQWATCH_SUP_ALIVE=1 bash "$S" --digest
+chk "running : '수집 : run 7001 running sub 205 · FADC 23.1 Hz · 감시자 살아 있음'" "grep '^dq_digest' $NOTIFY_CALLS | grep -qF '수집 : run 7001 running sub 205 · FADC 23.1 Hz · 감시자 살아 있음'"
+chk "running : 제목에 '수집 서 있음' 없음" "! grep '^dq_digest' $NOTIFY_CALLS | grep -qF '수집 서 있음'"
+printf 'time=%s\npid=1\nphase=ended\nrun=4450\nsubrun=10\n' $(( $(date +%s) - 17 * 3600 )) > "$T/hb"
+printf 'hold by user test\n' > "$T/hold"; touch -d '5 hours ago' "$T/hold"
+printf 'chain_hold_file = %s\n' "$T/hold" > "$T/p21.params"
+: > "$NOTIFY_CALLS"; DQWATCH_PARAMS=$T/p21.params DQWATCH_SUP_ALIVE=0 bash "$S" --digest
+chk "ended+hold : '서 있음 — heartbeat phase=ended run 4450 (17 시간 전) · 감시자 없음'" "grep '^dq_digest' $NOTIFY_CALLS | grep -qF '수집 : 서 있음 — heartbeat phase=ended run 4450 (17 시간 전) · 감시자 없음'"
+chk "ended+hold : 멈춤 파일 줄" "grep '^dq_digest' $NOTIFY_CALLS | grep -qF '★ 멈춤 파일이 있습니다 (5 시간째)' && grep '^dq_digest' $NOTIFY_CALLS | grep -qF 'hold by user test'"
+chk "ended+hold : 제목 '(수집 서 있음 · hold 5 시간)'" "grep '^dq_digest' $NOTIFY_CALLS | cut -f1 | grep -qF '(수집 서 있음 · hold 5 시간)'"
+rm -f "$T/hb"
+: > "$NOTIFY_CALLS"; DQWATCH_SUP_ALIVE=0 bash "$S" --digest
+chk "heartbeat 없음 : 요약은 나간다, '읽지 못함'" "grep '^dq_digest' $NOTIFY_CALLS | grep -qF 'heartbeat 를 읽지 못함'"
+
+echo "[22] cron 환경(env -i, cd /)에서 회차 한 번"
+nsb w22; hb 205; prd_upto 210
+out=$(cd / && env -i PATH=/usr/bin:/bin HOME=$HOME DQWATCH_WORK=$W DQWATCH_PARAMS=/dev/null DQWATCH_HB=$T/hb DQWATCH_NOTIFY=$T/notify \
+      DQWATCH_DB=$T/none.db DQWATCH_EXTRACT=$T/extract DQWATCH_CONFIG_DIRS=$T/cfg DQWATCH_RAW_ROOTS=$T/raw WATCHDOG_DIR=$T/wd \
+      DQWATCH_OPS_DIR=/nonexistent-ops NOTIFY_CALLS=$NOTIFY_CALLS bash "$S" 2>&1; echo "rc=$?")
+chk "env -i 회차 : 종료 0, 묶음 20" "printf '%s' \"\$out\" | grep -qx 'rc=0' && [ \$(grep -c '^B' $W/fp/7001.tsv) -eq 20 ]"
+export DQWATCH_WORK=$T/work
+
 echo "[11] 추출기 (진짜 ROOT, 합성 PRD)"
 if command -v root >/dev/null 2>&1 || [ -f /usr/local/bin/thisroot.sh ]; then
    R=$T/root; mkdir -p "$R/raw/008001/PRD" "$R/cfg"
@@ -163,6 +308,10 @@ if command -v root >/dev/null 2>&1 || [ -f /usr/local/bin/thisroot.sh ]; then
    tail0=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_tail" {print $6}' "$RW/fp/8001.tsv")
    chk "정상 합성 ch0 f_tail 0.1~0.45 ($tail0)" "awk -v x='$tail0' 'BEGIN{exit !(x>0.1 && x<0.45)}'"
    chk "평균 파형 파일" "[ -s $RW/wf/8001/g00000.root ]"
+   chk "추출기 : 묶음마다 g_unread 0" "[ \$(awk -F'\t' '\$5==\"g_unread\" && \$6==0' $RW/fp/8001.tsv | wc -l) -eq 3 ]"
+   : > "$R/raw/008001/PRD/PRD_008001.00009.root"
+   bash "$S" --replay --run 8001 --from 9 --to 9 --out "$R/wz" --group 1 > "$R/rz.out" 2>&1
+   chk "깨진 PRD 만 있는 묶음 : B nfiles 0 + g_unread 1" "grep -qP '^B\t8001\t9\t9\t9\t0\t' $R/wz/fp/8001.tsv && awk -F'\t' '\$5==\"g_unread\" && \$6==1' $R/wz/fp/8001.tsv | grep -q ."
    for p in fadc sadc glob; do DQWATCH_WORK=$RW bash "$S" --bless --run 8001 --from 0 --to 2 --part $p --reason t >/dev/null 2>&1; done
    chk "기준 파형 ref/wf.root" "[ -s $RW/ref/wf.root ]"
    bash "$S" --replay --run 8001 --from 3 --to 8 --out "$RW" > "$R/r2.out" 2>&1
