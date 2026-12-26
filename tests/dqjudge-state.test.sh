@@ -203,6 +203,11 @@ grp 2 662 F:0:f_tail=$A; jg
 chk "그 뒤 6 시간 재알림은 QA 시각부터 (6 시간 뒤 한 통)" "[ \$(nev dq_alarm) -eq 3 ]"
 R=8001
 
+echo "[15] QA 창에서 선언한 열쇠는 같은 런 QA 창에서 다시 안 싣는다 (참고 1)"
+fresh 'dqwatch_qa_groups = 4'
+for i in 0 1 2 3; do grp $i $i F:0:f_tail=$A; jg; done
+chk "QA 창 4 묶음 내내 ALARM -> dq_alarm 한 통" "[ \$(nev dq_alarm) -eq 1 ] && ! grep -qF '이미 알림 중' \"\$(lastdetail)\""
+
 echo "[14] 한 회차 실패 (증거 쓰기 실패 · 사건 파일 실패) : 그 회차의 선언 · 해소는 다음 회차에 한 번만 (N1)"
 fresh
 grp 0 0 F:0:f_tail=$A; jg $((START+60)); grp 1 1 F:0:f_tail=$A; jg $((START+120))

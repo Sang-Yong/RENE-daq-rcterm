@@ -521,6 +521,8 @@ def judge(a):
                     k['since_sub'] = k.get('ep_sub', buf[0][4])
                     k['since_run'] = k.get('ep_run', run)
                     k['last_alert'] = t1
+                    if qa:
+                        k['qa_run'] = run       # 이 런의 QA 창에서 선언했다 -- 같은 QA 창에서 '이미 알림 중' 으로 또 싣지 않는다
                     desc['since'] = k['since']
                     desc['since_sub'] = k['since_sub']
                     desc['since_run'] = k['since_run']
