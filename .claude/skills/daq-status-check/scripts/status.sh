@@ -9,9 +9,9 @@ sec "감시자"; printf 'rcsupervisor pid: %s\n' "$(pgrep -x rcsupervisor | tr '
 sec "DRAM·USB (run $run)"; printf 'aligned=%s fail=%s libusb=%s\n' "$(grep -c 'is aligned' /Data_ssd/LOG/TCB_$rr.log 2>/dev/null)" "$(grep -c 'Fail to align' /Data_ssd/LOG/TCB_$rr.log 2>/dev/null)" "$(cat /Data_ssd/LOG/{TCB,FADCDAQ,SADCDAQ}_$rr.log 2>/dev/null | grep -c LIBUSB)"
 sec "프로세스·포트"; printf 'rcterm %s · daq %s · tcb %s · merger %s · 포트 %s\n' "$(pgrep -x rcterm|wc -l)" "$(pgrep -x daq|wc -l)" "$(pgrep -x tcb|wc -l)" "$(pgrep -x merger|wc -l)" "$(ss -ltn 2>/dev/null | grep -cE ':780[9]|:781[45]')"
 sec "tmux"; tmux list-panes -t daq:1 -F '#{pane_index} #{pane_current_command}' 2>&1 | tr '\n' ' '; echo
-sec "후처리 사슬 (chainwatch --status)"; timeout 60 "$DIR/scripts/chainwatch.sh" --status 2>&1 | head -15
+sec "후처리 사슬 · 감시의 감시 (chainwatch --status)"; timeout 60 "$DIR/scripts/chainwatch.sh" --status 2>&1 | head -45
 sec "cron"; crontab -l 2>/dev/null | grep -vE '^#|^\s*$' | awk '{print $1,$2,$6}' | sed "s|$DIR/||"
-sec "cron 로그 마지막 줄"; for f in chainwatch sheetlog-auto websummary backup-sheetlog minerwatch reactor-power/reactor-power-log; do printf '%-28s ' "$f"; tail -1 /Data_ssd/LOG/$f.log 2>/dev/null | cut -c1-100 || echo "-"; echo; done
+sec "cron 로그 마지막 줄"; for f in chainwatch netsync mailq-send faultwatch/faultwatch mpvwatch/mpvwatch sheetlog-auto websummary backup-sheetlog minerwatch reactor-power/reactor-power-log; do printf '%-28s ' "$f"; tail -1 /Data_ssd/LOG/$f.log 2>/dev/null | cut -c1-100 || echo "-"; echo; done
 sec "웹 서머리"; timeout 60 "$DIR/tools/monitor/websummary.sh" --status 2>&1 | head -6
 sec "메일 큐"; timeout 30 "$DIR/scripts/mailq-send.sh" --status 2>&1 | head -4
 sec "백업 세션 (store)"; timeout 20 ssh -o ConnectTimeout=8 store 'printf "lock holder: %s\n" "$(fuser ~/sykim/backup_log/.backup.lock 2>/dev/null)"; tail -c 300 ~/sykim/backup_log/code9.log 2>/dev/null | tr "\r" "\n" | tail -2; findmnt -no SOURCE,TARGET /backup_hdd /backup_hdd_2 2>/dev/null' 2>&1 | cut -c1-140
