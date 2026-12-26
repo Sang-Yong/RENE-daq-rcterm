@@ -114,7 +114,7 @@ SADC 채널별 (짝 = 같은 판의 다른 PMT, n = 사건에서 켜진 비트 �
 ### 3.2 기준
 
 - `ref/persistent.tsv` — 설정과 무관한 지표 (FADC 모양 · 기준선, SADC 의 `s_off*` · `s_tag_med` · `s_ineff` · `s_tofs` · `s_pair` · `s_swap`). 런 · 설정이 바뀌어도 이어진다. `dqwatch.sh --bless --run R --from S --to E --part fadc|sadc --reason "…"` 로만 바뀌고 `ref/bless.log` 에 누가 · 언제 · 왜 · 옛 값이 남는다 (append-only).
-- `ref/cfg-<cfgid>.tsv` — 설정에 매달리는 지표 (율 · 비트율 · EventType · 진폭). cfgid = 설정 사본의 PID 순서 + THR + MTHRSM/MTHRF/SWF/SWSM 해시. 새 cfgid 는 첫 묶음 30 개로 '잠정' 기준을 만들고, 잠정 기준으로는 경고까지만 낸다.
+- `ref/cfg-<cfgid>.tsv` — 설정에 매달리는 지표 (율 · 비트율 · EventType · 진폭). cfgid = 설정 사본의 PID 순서 + THR + MTHRSM/MTHRF/SWF/SWSM 해시. 새 cfgid 는 첫 묶음 30 개의 중앙값으로 '잠정' 기준을 만든다. (2 회전 개정) 잠정 기준으로도 ALARM · `dq_alarm` 이 나가고 본문 줄 끝에 `(잠정 기준 — 이 설정의 첫 30 묶음, 사람 승인 전)` 이 붙는다 — 문턱 하나만 바꿔도 새 cfgid 라 '경고까지만' 이면 대부분의 시간이 메일 없이 지나간다(검토 참고 7). 잠정 값은 bless 전까지 고정이다 (P2). 요약 · `--status` 에 "잠정 기준 N 개 : `--bless --part cfg …` 로 승인". 구현의 cfgid 는 설정 사본 전체(주석 뺀)의 해시다.
 - 기준이 없는 부분(part)은 판정하지 않고 `--status` 에 ★ 로 보인다.
 
 ### 3.3 판정과 알림
@@ -125,9 +125,10 @@ SADC 채널별 (짝 = 같은 판의 다른 PMT, n = 사건에서 켜진 비트 �
 해소            알린 뒤 OK 연속 10 묶음                                      → dq_resolved
 짧은 이상       ALARM 이 1 ~ 2 묶음에서 끝남 → episodes.tsv. 24 시간에 2 번이면 → dq_intermittent (책임자)
 런 QA           새 런의 첫 3 묶음 판정을 한 줄로 남기고, 불합격이면 dq_alarm 본문 첫 줄에 "새 런 NNNN 이 기준과 다르다"
-재알림          같은 열쇠는 이어지는 동안 6 시간에 한 번. 여러 열쇠가 한 회차에 걸리면 메일 한 통으로 묶는다
+재알림          알림 중인 열쇠 하나라도 6 시간이 되면 알림 중인 열쇠 전부를 한 통에 싣고 시각을 함께 맞춘다 (하루 최대 4 통)
+NA 와 연속      판정 못 함 창은 알람 연속을 끊지 않는다. 단 알람 창 사이 공백이 dqwatch_window_h(6 시간)를 넘으면 끊는다
 접어 두기       dqwatch.sh --ack <열쇠> --until <날짜> --reason "…"  → 메일만 멈추고 flags · status · 요약에는 남는다
-일일 요약       매일 09:05 dq_digest (책임자) : 지난 24 시간 묶음 수 · OK/WARN/ALARM · 진행 중 알림 · 짧은 이상 · 접어 둔 것 · 기준 상태 · 감시의 감시
+일일 요약       매일 09:07 dq_digest (책임자, */5 회차와 안 겹치게, 잠금을 최대 10 분 기다림) : 수집 상태 두 줄(heartbeat · 감시자 · 멈춤 파일) · 지난 24 시간 묶음 수 · OK/WARN/ALARM · 진행 중 알림 · 짧은 이상 · 접어 둔 것 · 기준 상태 · 감시의 감시
 ```
 
 사건 라우팅 (기존 메일 정책 그대로) : `dq_alarm` · `dq_resolved` = 문제 · 복구 → 전문가 목록 + 책임자. `dq_intermittent` · `dq_digest` · `dqwatch_stuck` = 책임자만. **처음 7 일은 시운전** : `dq_alarm` 도 책임자에게만 (`mail_expert_events` 에 넣지 않는다). 거짓 알림 수를 보고 사용자가 전환을 정한다.
