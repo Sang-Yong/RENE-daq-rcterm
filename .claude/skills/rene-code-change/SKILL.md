@@ -69,6 +69,7 @@ cd /home/frontend/DAQ/RENE-daq-rcterm && git pull -q --ff-only /home/frontend/DA
 왜 : 알림 스크립트는 '실패해도 조용히 rc 0' 이 원칙(금지 4)이라, 가짜를 잘못 넘겨도 아무 오류 없이 진짜가 불린다. 옵션 · 환경변수 이름은 틀릴 수 있으므로 **이름에 기대지 말고 바깥으로 나가는 끝을 파일째 바꾼다.**
 
 1. 구현자가 아닌 실행(검토 · 재현 · 오케스트레이터의 확인)은 격리 사본에서만 한다 : `git archive <커밋> | tar -x -C <스크래치>/<이름>`. worktree · 운영 디렉터리에서는 읽기만. 구현자가 자기 worktree 에서 돌리는 시험 스위트는 스위트가 아래 2~4 를 스스로 지킬 때만 예외다.
-2. 사본에서 무엇이든 돌리기 **전에** `scripts/daq-alarm.sh` 와 `tools/notify/send_mail.py` 를 '불린 사실만 파일에 적고 rc 0' 인 기록기로 바꾼다. 시트 · 드라이브 · crontab · ssh 를 부르는 것도 같은 식으로.
+2. 사본에서 무엇이든 돌리기 **전에** `scripts/daq-alarm.sh` 와 `tools/notify/send_mail.py` 를 '불린 사실만 파일에 적고 rc 0' 인 기록기로 바꾼다. 시트 · 드라이브 · crontab · ssh 를 부르는 것도 같은 식으로. 기록기는 `--dry-run` · `--status` 호출만은 원본으로 넘긴다 — 보내지 않는 호출이고 시험이 그 출력을 읽으므로, 삼키면 통과하던 시험이 실패한다(2026-12-27 : 기록기가 `send_mail.py --dry-run` 을 삼켜 스위트 하나가 54/2 로 보였다).
 3. 가짜를 옵션 · 환경변수로 넘길 때는 소스에서 그 이름을 grep 으로 확인하고, **첫 실행 직후 가짜가 불렸는지(기록 파일)와 운영 흔적이 그대로인지**를 본다. 운영 흔적 = `/Data/LOG/daq-notify.log` 줄 수 · `scripts/daq-alarm.sh --status` · 메일 큐 대기 수 · `crontab -l | md5sum` · 감시 작업 폴더의 mtime. 끝날 때 한 번 더 재서 보고에 전후를 적는다.
 4. 사본 안의 운영 절대 경로(`/Data/LOG` · `/Data_ssd/LOG` · `/scratch`)는 grep 으로 찾아 임시 경로로 넘긴다. 실제 crontab 을 바꾸는 명령(`--install-cron` 류)은 돌리지 않는다.
+5. 마지막 그물 : 운영 표식(`/Data/LOG/ops-repo.path`)이 가리키는 저장소가 아니면 `daq-alarm.sh` 는 소리를 내지 않고(`daq-alarm.nonops.log` 에만 적는다) `send_mail.py` 는 rc 7 로 보내지 않는다. **표식이 없거나 절대 경로가 아니면 잠기지 않으므로(fail-open) 이것만 믿지 않는다** — 1 ~ 4 를 먼저 지킨다. 운영 디렉터리를 옮기면 표식도 고친다(`scripts/chainwatch.sh --status` 의 '운영 표식' 줄이 '이 판은 운영' 이어야 알람 · 메일이 나간다).
