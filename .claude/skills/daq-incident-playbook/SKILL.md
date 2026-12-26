@@ -1,6 +1,6 @@
 ---
 name: daq-incident-playbook
-description: "RENE DAQ 사건의 증상→원인→복구 절차 분기표. 런 중단(exit 2 · aborted), 감시자 restart/FATAL, FADC·TCB LIBUSB_ERROR, DRAM 정렬 실패(Fail to align), 계수율 0 또는 비정상(20 k 이상), OOM, /scratch 마운트 빠짐, postrun·dataflow 죽음(chain_down), rate_low, 보드 전원 재투입 뒤 설정 소실(23 kHz), 감시가 멎었다는 알림(watchdog_stale), PC 재부팅(host_rebooted), 멈춤 파일 없이 수집이 서 있음(daq_idle), 메일 없이 울리는 소리 알람(메일 정체)을 다룬다. 런 파일 복구(ZOMBIE·PRD 결손)는 recovering-aborted-daq-runs 와 같이 쓴다. 정상 로테이션·정상 상태 점검에는 쓰지 않는다."
+description: "RENE DAQ 사건의 증상→원인→복구 절차 분기표. 런 중단(exit 2 · aborted), 감시자 restart/FATAL, FADC·TCB LIBUSB_ERROR, DRAM 정렬 실패(Fail to align), 계수율 0 또는 비정상(20 k 이상), OOM, /scratch 마운트 빠짐, postrun·dataflow 죽음(chain_down), rate_low, 보드 전원 재투입 뒤 설정 소실(23 kHz), 감시가 멎었다는 알림(watchdog_stale), PC 재부팅(host_rebooted), 멈춤 파일 없이 수집이 서 있음(daq_idle), 메일 없이 울리는 소리 알람(메일 정체), 자료 품질 알림(dq_alarm · dq_intermittent — 채널의 파형 · 기준선 · 시각 · 신호 크기 · 짝이 기준과 다르다)과 그 감시의 정지(dqwatch_stuck)를 다룬다. 런 파일 복구(ZOMBIE·PRD 결손)는 recovering-aborted-daq-runs 와 같이 쓴다. 정상 로테이션·정상 상태 점검에는 쓰지 않는다."
 ---
 
 # DAQ 사건 플레이북 — 먼저 볼 것, 그 다음 할 것
@@ -36,12 +36,26 @@ pgrep -x rcsupervisor; pgrep -x rcterm; pgrep -x daq | wc -l; pgrep -x tcb; ss -
 | `host_rebooted` (PC 가 다시 켜졌다) | `last -x \| head`, heartbeat 가 0 바이트인가, dmesg 의 XFS recovery, 저장소 서버 · HV 망 · 보드 lsusb | 정전(§11.225) / 사람이 재부팅 / 커널 문제 | **수집은 저절로 안 뜬다.** 정전 뒤 복구 순서(§11.225 : 저장소 IPv4 → HV 망 → 보드 전원 → NOTICE → usbreset → 확인 런 → HV 채널 출력)를 밟고, 끊긴 런은 §4 로 마감한다. `host_rebooted_hold`(멈춤 파일이 있던 재부팅)는 계획된 작업으로 본다 |
 | `daq_idle` (멈춤 파일 없이 60 분 넘게 섰다) | 감시자 로그 끝 5 줄, `tmux ls`, `ls /Data_ssd/LOG/chainwatch.hold` | 재부팅 뒤 방치 / tmux 닫힘 / `--max-cycles` 시험 런 뒤 방치 / 자동 재기동 상한 | 마감 로그의 USB 오류 · lsusb 로 보드 상태를 본 뒤 `scripts/daq-tmux.sh --start`. 일부러 세운 것이면 `touch /Data_ssd/LOG/chainwatch.hold` (알림이 멎는다, 다시 받을 때 `rm`) |
 | 실험실 소리 알람이 울리는데 메일이 없다 | `scripts/daq-alarm.sh --status` 의 사유, `scripts/mailq-send.sh --status`, `scripts/netsync.sh --status` | 메일 정체 — 큐의 가장 오래된 메일이나 인증 실패가 `mail_stall_alarm_min`(120 분)을 넘었다. SMTP 인증 거부(§11.247) / 망 단절 | 새 앱 비밀번호는 사용자. 고친 뒤 `MAILQ_AUTH_RETRY_MIN=0 scripts/mailq-send.sh` 로 큐를 비우고 `daq-alarm.sh --silence`. 메일이 막힌 동안의 다른 알림은 큐에 쌓여 있다 |
+| `dq_alarm` FADC 파형 (`f_tail` · `f_es` · `f_w50` · `f_shape` · `f_pkd` · `f_base` · `f_base_w` · `f_brms`) | 메일의 표, 증거 폴더 `/Data_ssd/LOG/dqwatch/evidence/<시각>_dq_alarm_run<런>/` 의 `wf_now.root` 대 `wf_ref.root`(채널 평균 파형), 그 시각의 현장 작업 | 신호 경로(커넥터 · 케이블 · 종단 · 분배기 · 스코프) / FADC 입력단 / PMT 베이스 | 현장(사용자). 가르는 법 : FADC 입력에서 두 PMT 케이블을 맞바꿔 일그러짐이 PMT 를 따라가는지. 고친 뒤 새 런의 런 QA 로 확인 (§11.259 · §11.262) |
+| `dq_alarm` `s_off50` · `s_off_med` (한 채널) | 짝 PMT 는 정상인가, 낮밤 주기가 있나, 문턱을 방금 바꿨나 | 케이블 접촉(§11.248 · §11.250) / 빛샘(§11.226) / 기준선 이동 / 문턱 변경(의도한 변화) | 현장 재체결(먼저 hold). 빛이면 차광. 문턱 변경이면 사용자 확인 뒤 기준 승인(§2a) |
+| `dq_alarm` `s_tofs` (한 채널이 늦다) | 크기도 0.3 배로 줄었나 (`s_tag_med`) | H7195 의 Dynode 단자에 꽂힘(§11.248) / 긴 케이블 | 현장 : 뒷면 가운데 BNC(A1) |
+| `dq_alarm` `s_swap` · `s_pair` | 설정의 PID 순서 대 실제 배선, 짝 PMT 의 비트율(`s_bit_hz`) | 입력 뒤바뀜(§11.245) / 짝 PMT 한쪽의 잡음(짝 비율만 내려간다) | 현장 케이블 또는 설정 PID |
+| `dq_alarm` `s_tag_med` · `s_ineff` (신호 크기 · 효율) | GECO 의 그 채널 HV 전압 · 전류, 온도, 짝 PMT 가 조용한가 | HV 저하 / 광결합(§11.238) / 짝 PMT 의 잡음이 표본을 흐림(11-19 PMT 17 의 알람은 짝 PMT 16 의 잡음이었다) | HV 는 사용자. 짝 쪽이 원인이면 그 채널의 행으로 |
+| `dq_alarm` `g_nlow` · `g_rate`, faultwatch `trigger_fault` | n 분포, 뮤온형(n≥7) 율은 그대로인가 | 트리거 다중도 판단 고장(§11.246) / 문턱 · HV 변화 | 재초기화 전에 레지스터 · `--status` 저장 → usbreset 만 → NOTICE 만 (NOTICE 는 사용자 확인) |
+| `dq_alarm` `g_unread` · `g_empty` · `g_fmt` | merge · production 로그 끝, `/scratch` | 후처리 실패 / 깨진 PRD / 런 도중 설정 변화 | `recovering-aborted-daq-runs` |
+| `dq_intermittent` (짧은 이상이 하루 두 번 이상) | 그 시각의 현장 작업 기록, 증거 폴더 | 굳기 전의 접촉 불량 — 2026-06-14 PMT A 는 14:36 · 16:04 에 두 번 나타났다 사라진 뒤 19:41 런부터 굳었다 | 그날 안에 사용자에게 보고, 증거 폴더 보존 |
+| `dqwatch_stuck` (자료 품질 감시가 멎었다) | `scripts/dqwatch.sh --status`, `/Data_ssd/LOG/dqwatch/build/extract.log`, `dqjudge.log` 끝 | ROOT 환경 · 매크로 컴파일 / PRD 폴더를 못 찾음(RAW 뿌리 · `/scratch`) / 잠금 보유자 / 판정기 예외 | 코드 결함이면 코드 갈래. 그동안 채널 이상을 못 본다는 것을 보고에 적는다 |
 
 ## 2. 하드웨어 조치의 권한 (사용자 결정, 2026-10-10)
 
 - **자동으로 한다**: 감시자 TERM 정상 종료, `killdaq.sh -b <bindir>` 로 고아 정리, `src/usbreset`, 확인 런, 감시자 재기동. 전부 §11.119 에 문서화된 절차다.
 - **★ 감시자를 TERM 하기 전에 `touch /Data_ssd/LOG/chainwatch.hold`, 재기동한 뒤 `rm`** (2026-11-05). chainwatch 는 `chain_sup_restart_manual=1` 이라 사람이 세운 감시자도 30 분 뒤 다시 띄운다 -- usbreset·NOTICE·PDU·확인 런 도중에 끼어들면 안 된다. 세워 둔 채 끝내는 경우도 hold 를 남겨야 되살아나지 않는다(지우면 30 분 뒤 수집이 자동 재개된다).
 - **사용자 확인 뒤에만**: 보드 크레이트 전원 재투입, HV 조작, `NOTICE_CODE_RUN.sh`(보드를 재설정하므로 수집 중이면 런이 깨진다), 설정 파일 변경, 다른 계정 프로세스 종료, root 가 필요한 모든 것.
+
+## 2a. 하드웨어를 만진 뒤에는 첫 런의 런 QA 를 보고 끝낸다
+
+HV · 케이블 · 전원 · 보드 재초기화 · 문턱 변경 뒤의 첫 런은 `scripts/dqwatch.sh --status` 끝의 '런 QA' 줄(새 런의 첫 3 묶음을 마지막으로 승인된 기준과 견준 결과 — 계수율 200 Hz 이상이면 런 시작 15 분쯤, 동굴처럼 낮으면 45 분쯤 뒤)이 `OK` 인 것을 본 뒤에 작업을 끝낸다. 어긋나면 : 의도한 변화(문턱 · HV 조정)라면 사용자 확인 뒤 사유를 적어 기준을 다시 승인하고(`scripts/dqwatch.sh --bless --run <R> --from <S> --to <E> --part <fadc|sadc|glob|cfg> --reason "…"`), 아니면 그 자리에서 사건이다.
+왜 : 2026 년의 PMT A 파형 일그러짐(192 일) · PMT 10·23·21 단자(5 일) · PMT 33 접촉(11 일) · 입력 뒤바뀜(1.5 일)은 전부 사람이 하드웨어를 만진 직후에 생겼고, 첫 런을 기준과 견준 사람이 없었다. 계수율과 DRAM 정렬은 이 가운데 어느 것도 잡지 못한다.
 
 ## 3. 표준 복구 절차 (usbreset 경로)
 
@@ -62,7 +76,7 @@ grep '\[STAT\]' /Data_ssd/LOG/FADCDAQ_999999.log | tail -1      # 계수율
 rm -rf /Data_ssd/RAW/999999
 DESC=$(grep -v '^[[:space:]]*#' config/rundesc.txt | grep -m1 '[^[:space:]]')
 tmux send-keys -t daq:1.2 "/home/frontend/DAQ/RENE-daq-rcterm/install/bin/rcsupervisor --params '/home/frontend/DAQ/RENE-daq-rcterm/config/rcsupervisor.params' -- --desc '$DESC'" C-m
-# 5 검증 (45 초 뒤) : 새 런 번호 · aligned 8 · LIBUSB 0 · ar · DB config 열 · notify= 줄이 (off) 가 아닌지
+# 5 검증 (45 초 뒤) : 새 런 번호 · aligned 8 · LIBUSB 0 · ar · DB config 열 · notify= 줄이 (off) 가 아닌지 · 그리고 런 QA 줄(§2a)
 ```
 
 ## 4. 죽은 런의 뒷정리
