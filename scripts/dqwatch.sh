@@ -11,17 +11,22 @@
 #     dqwatch.sh --status             읽기 전용. 판정 범위(coverage) · 알림 중 · 판정 못 함 · 기준 상태
 #     dqwatch.sh --dry-run            회차를 계산만 한다. 상태 · 표 · 알림 무접촉 (임시 사본에서 돈다)
 #     dqwatch.sh --no-notify          회차는 그대로, 알림만 로그로 대신한다
-#     dqwatch.sh --digest             일일 요약 (dq_digest, cron 09:05)
+#     dqwatch.sh --digest             일일 요약 (dq_digest, cron 09:07 -- */5 회차와 겹치지 않게. 잠금은 최대 10 분 기다린다)
 #     dqwatch.sh --bless --run R --from S --to E --part fadc|sadc|glob|cfg|all --reason "…"   기준 승인 (bless.log 에 남는다)
 #     dqwatch.sh --ack <열쇠> --until YYYY-MM-DD --reason "…"     알려진 문제를 접어 둔다 (메일만 멈춘다)
 #     dqwatch.sh --unack <열쇠>
 #     dqwatch.sh --replay --run R [--from S] [--to E] --out DIR [--group N]
 #                                     손 실행 되돌려 보기. DIR 이 작업 폴더가 된다 (운영 상태 · 알림 무접촉)
-#     dqwatch.sh --install-cron       운영 디렉터리에서만. '*/5' 회차 + '5 9 * * *' 요약
+#     dqwatch.sh --seed --run R [--from S --to E] [--group N]
+#                                     기준 승인(bless) 전에 지난 런의 지문만 운영 작업 폴더에 뽑는다
+#                                     (판정 · 사건 · 상태 무변경, 이미 있는 묶음은 건너뜀, 지금 판정 중인 런은 거부)
+#     dqwatch.sh --install-cron       운영 디렉터리에서만. '*/5' 회차 + '7 9 * * *' 요약
 #
 #  ★ 죽지 않는다. 종료코드는 언제나 0. 알림을 부를 때는 잠금 fd 9 를 닫는다 (12-24 faultwatch 사고).
 #  ★ PRD · DB · 설정 사본은 읽기만 한다. ROOT 는 nice 15 · ionice · 주소공간 상한(ulimit -v) 안에서 돈다.
-#  ★ 회차를 정상으로 마치면 ${WATCHDOG_DIR:-/Data_ssd/LOG/watchdog}/dqwatch.ok 를 touch 한다 (감시의 감시).
+#  ★ 회차를 정상으로 마치면 ${WATCHDOG_DIR:-/Data_ssd/LOG/watchdog}/dqwatch.ok 를 남긴다 (감시의 감시 :
+#    scripts/watchdog-lib.sh 가 있으면 wd_stamp dqwatch, 없으면 touch). 판정기가 실패한 회차는 남기지 않는다.
+#  ★ 확인 런(run >= 900000, usb-recover 등)은 런 전환으로 보지 않는다.
 # ---------------------------------------------------------------------
 set -u
 ORIGARGS=("$@")
@@ -98,6 +103,7 @@ while [ $# -gt 0 ]; do
       --reason)    need "$@"; A_REASON=$2; shift 2 ;;
       --part)      need "$@"; A_PART=$2; shift 2 ;;
       --replay)    MODE=replay; shift ;;
+      --seed)      MODE=seed; shift ;;
       --run)       need "$@"; A_RUN=$2; shift 2 ;;
       --from)      need "$@"; A_FROM=$2; shift 2 ;;
       --to)        need "$@"; A_TO=$2; shift 2 ;;
@@ -121,7 +127,7 @@ if [ "$INSTALL" -eq 1 ]; then
    { [ -n "$cur" ] && printf '%s\n' "$cur"
      printf '# 자료 품질 감시 (dqwatch). 상태 : scripts/dqwatch.sh --status\n'
      printf '*/5 * * * * %s/scripts/dqwatch.sh >/dev/null 2>&1\n' "$DIR"
-     printf '5 9 * * * %s/scripts/dqwatch.sh --digest >/dev/null 2>&1\n' "$DIR"; } | crontab - && echo "등록했다 (*/5 + 09:05 요약, $DIR)"
+     printf '7 9 * * * %s/scripts/dqwatch.sh --digest >/dev/null 2>&1\n' "$DIR"; } | crontab - && echo "등록했다 (*/5 + 09:07 요약, $DIR)"
    exit 0
 fi
 
@@ -162,7 +168,9 @@ lock_holders() {
 }
 
 # ---- 런 정보 (faultwatch 와 같은 방식) -----------------------------------
-find_file() { local d IFS=:; for d in $1; do [ -r "$d/$2" ] && { echo "$d/$2"; return 0; }; done; return 1; }
+#  /scratch 는 hard NFS 다. 마운트가 끊겼으면 stat 이 D 상태로 멎으므로 mountpoint 로 먼저 본다
+dir_ok() { case "$1" in /scratch|/scratch/*) mountpoint -q /scratch 2>/dev/null ;; *) return 0 ;; esac; }
+find_file() { local d IFS=:; for d in $1; do dir_ok "$d" || continue; [ -r "$d/$2" ] && { echo "$d/$2"; return 0; }; done; return 1; }
 run_config() { find_file "$CONFIG_DIRS" "$(printf '%06d' "$1").config"; }
 run_mthrsm() {
    local f m
@@ -192,7 +200,7 @@ run_cfgid() {   # 설정 사본(주석 · 빈 줄 · 공백 차이 뺀 것)의 �
 run_prddir() {
    local r6 d IFS=:
    r6=$(printf '%06d' "$1")
-   for d in $RAW_ROOTS; do [ -d "$d/$r6/PRD" ] && { echo "$d/$r6/PRD"; return 0; }; done
+   for d in $RAW_ROOTS; do dir_ok "$d" || continue; [ -d "$d/$r6/PRD" ] && { echo "$d/$r6/PRD"; return 0; }; done
    return 1
 }
 run_start() {
@@ -247,22 +255,35 @@ extract() {     # run first last prddir group mthrsm  -> 추출기 줄
      ulimit -v "$VMEM_KB" 2>/dev/null
      nice -n 15 ionice -c2 -n7 root -l -b -q \
         "DqExtract.C+($run,$f,$t,\"$pd\",$g,$m,\"$wfd\",\"$ref\",$NMAXF)" 2> "$WORK/build/extract.log" ) \
-     | grep -E '^(B|F|S|G|MISSING|ZOMBIE|NOTREE)[[:space:]]'
+     | grep -E '^(B|F|S|G|E|MISSING|ZOMBIE|NOTREE)[[:space:]]'
    return 0
 }
-store_fp() {    # stdin = 추출기 줄 -> fp/<run>.tsv 에 B/F/S/G 만 붙인다. 출력 : 읽은 B 줄 수
-   local run=$1 tmp="$WORK/build/fp.tmp.$$"
+store_fp() {    # stdin = 추출기 줄 -> fp/<run>.tsv 에 끝 표식(E)이 있는 묶음의 B/F/S/G 만 붙인다
+               # 출력 : "받은묶음 읽은묶음 마지막서브런"  (읽은묶음 = nfiles > 0, 마지막서브런 = 마지막 E 의 a1, 없으면 -1)
+               # $2 = 1 이면 fp 에 이미 있는 묶음은 건너뛴다 (--seed)
+   local run=$1 skipex=${2:-0} tmp="$WORK/build/fp.tmp.$$" out="$WORK/build/fp.add.$$" res
    mkdir -p "$WORK/fp" "$WORK/build" 2>/dev/null
    cat > "$tmp" 2>/dev/null
-   grep -E '^(B|F|S|G)[[:space:]]' "$tmp" >> "$WORK/fp/$run.tsv" 2>/dev/null
+   res=$(awk -F'\t' -v OUT="$out" -v EX="$WORK/fp/$run.tsv" -v SKIPEX="$skipex" '
+      BEGIN { if (SKIPEX == 1) while ((getline l < EX) > 0) { split(l, c, "\t"); if (c[1] == "B") have[c[3]] = 1 } }
+      $1 ~ /^[BFSG]$/ { buf[$3] = buf[$3] $0 "\n"; if ($1 == "B") nf[$3] = $6; next }
+      $1 == "E" {
+         g = $3; last = $5
+         if (g in buf && !(g in have)) { printf "%s", buf[g] > OUT; nb++; if (nf[g] + 0 > 0) nr++ }
+         delete buf[g]; next }
+      END { printf "%d %d %d\n", nb + 0, nr + 0, (last == "" ? -1 : last) }' "$tmp")
+   [ -s "$out" ] && cat "$out" >> "$WORK/fp/$run.tsv" 2>/dev/null
    grep -E '^(MISSING|ZOMBIE|NOTREE)[[:space:]]' "$tmp" | head -5 | while read -r k sb; do log "run $run sub $sb : $k"; done
-   grep -cE '^B[[:space:]]' "$tmp" 2>/dev/null || true
-   rm -f "$tmp"
+   n=$(grep -cE '^B[[:space:]]' "$tmp" 2>/dev/null); m=${res%% *}
+   [ "${n:-0}" -gt "${m:-0}" ] && log "★ run $run : 끝 표식 없는 묶음 $(( n - m )) 개를 버렸다 (추출기 출력이 잘렸다) -- 다음 회차에 다시 읽는다"
+   rm -f "$tmp" "$out"
+   echo "${res:-0 0 -1}"
 }
-
-notify_events() {   # $1 = 사건 파일 (사건 \t 런 \t 내용 \t 상세)
-   local ev run msg det
-   [ -s "$1" ] || return 0
+notify_events() {   # $1 = 사건 파일 (사건 \t 런 \t 내용 \t 상세). 못 보낸 것은 events.pending 에 남겨 다음 회차에 다시
+   local ev run msg det rc src="$1" pend="$WORK/events.pending" all="$WORK/events.all.$$"
+   { [ "$DRY" -ne 1 ] && [ -s "$pend" ] && cat "$pend"; [ -s "$src" ] && cat "$src"; } > "$all" 2>/dev/null
+   [ "$DRY" -ne 1 ] && rm -f "$pend"
+   [ -s "$all" ] || { rm -f "$all"; return 0; }
    while IFS=$'\t' read -r ev run msg det; do
       [ -n "$ev" ] || continue
       if [ "$DRY" -eq 1 ]; then echo "[DRY] 알림 $ev run $run : $msg"
@@ -270,9 +291,18 @@ notify_events() {   # $1 = 사건 파일 (사건 \t 런 \t 내용 \t 상세)
       elif [ -x "$NOTIFY" ]; then
          if [ "$run" = "-" ]; then "$NOTIFY" "$ev" --msg "$msg" --detail-file "$det" >/dev/null 2>&1 9>&-
          else "$NOTIFY" "$ev" --run "$run" --msg "$msg" --detail-file "$det" >/dev/null 2>&1 9>&-; fi
-         log "알림 $ev run $run : $msg (rc=$?)"
-      else log "WARN 알림 스크립트가 없다 ($NOTIFY)"; fi
-   done < "$1"
+         rc=$?
+         if [ "$rc" -eq 0 ]; then log "알림 $ev run $run : $msg (rc=0)"
+         else
+            log "★ 알림 실패 $ev run $run (rc=$rc) -- 다음 회차에 다시 : $msg"
+            printf '%s\t%s\t%s\t%s\n' "$ev" "$run" "$msg" "$det" >> "$pend"
+         fi
+      else
+         log "★ 알림 스크립트가 없다 ($NOTIFY) -- 다음 회차에 다시 : $ev run $run"
+         printf '%s\t%s\t%s\t%s\n' "$ev" "$run" "$msg" "$det" >> "$pend"
+      fi
+   done < "$all"
+   rm -f "$all"
    return 0
 }
 
@@ -300,7 +330,7 @@ if [ "$MODE" = replay ]; then
    s=$FROM
    while [ "$s" -le "$TO" ]; do
       e=$(( s + CH - 1 )); [ "$e" -gt "$TO" ] && e=$TO
-      nb=$(extract "$A_RUN" "$s" "$e" "$PD" "$G" "$MT" | store_fp "$A_RUN")
+      res=$(extract "$A_RUN" "$s" "$e" "$PD" "$G" "$MT" | store_fp "$A_RUN"); nb=${res%% *}
       judge judge --run "$A_RUN" --events "$WORK/events.tsv" | grep -E '^EVENT' | sed 's/^/   /'
       echo "#   sub $s..$e 묶음 $nb"
       s=$(( e + 1 ))
@@ -326,16 +356,26 @@ fi
 
 # ---- 잠금이 필요한 명령 · cron 회차 -----------------------------------
 if [ "$DRY" -eq 1 ]; then
+   #  판정에 필요한 작은 것만 임시 폴더로 (회전 없는 fp · wf · evidence 전체는 복사하지 않는다)
    SRC=$WORK
    WORK=$(mktemp -d "${TMPDIR:-/tmp}/dqwatch-dry.XXXXXX") || exit 0
-   [ -d "$SRC" ] && cp -rp "$SRC"/. "$WORK"/ 2>/dev/null
-   LOG=/dev/stdout
    trap 'rm -rf "$WORK"' EXIT
+   if [ -d "$SRC" ]; then
+      for f in state state.json state.json.bak acks.tsv counts.tsv; do [ -e "$SRC/$f" ] && cp -p "$SRC/$f" "$WORK/" 2>/dev/null; done
+      for d in ref runinfo; do [ -d "$SRC/$d" ] && cp -rp "$SRC/$d" "$WORK/" 2>/dev/null; done
+      mkdir -p "$WORK/fp"
+      for r in "$(sed -n 's/^run=//p' "$SRC/state" 2>/dev/null | head -1)" "$(hb_get run)"; do
+         is_int "$r" && [ -e "$SRC/fp/$r.tsv" ] && cp -p "$SRC/fp/$r.tsv" "$WORK/fp/" 2>/dev/null
+      done
+   fi
+   LOG=/dev/stdout
 else
    mkdir -p "$WORK" 2>/dev/null || exit 0
 fi
 exec 9> "$WORK/.lock" 2>/dev/null || exit 0
-if ! flock -n 9 2>/dev/null; then
+#  cron 회차는 기다리지 않는다. 사람이 친 명령과 요약은 기다린다 (요약이 안 오는 날 = 감시가 멎은 날이므로)
+case "$MODE" in cron) LKW="-n" ;; *) LKW="-w ${DQWATCH_LOCK_WAIT:-600}" ;; esac
+if ! flock $LKW 9 2>/dev/null; then
    exec 9>&-; close_extra_fds
    log "이전 회차가 아직 돈다. 건너뛴다 ($MODE)"
    C=$(st_get checked); NOW=$(now)
@@ -384,20 +424,82 @@ case "$MODE" in
       judge unack --key "$A_KEY"; exit 0 ;;
    digest)
       ev="$WORK/events.digest.$$"; : > "$ev"
-      judge digest --events "$ev" >/dev/null 2>&1
+      judge digest --events "$ev" --hb "$HB" >/dev/null 2>&1 || log "★ 요약 판정기가 실패했다 (rc=$?)"
       notify_events "$ev"; rm -f "$ev"; exit 0 ;;
+   seed)
+      is_int "$A_RUN" || { echo "--seed 는 --run R [--from S --to E] [--group N] 가 필요하다"; exit 0; }
+      CUR=$(st_get run)
+      if [ "$A_RUN" = "$CUR" ] || { [ "$(hb_get phase)" = running ] && [ "$(hb_get run)" = "$A_RUN" ]; }; then
+         echo "거부 : run $A_RUN 은 지금 cron 이 판정하는 런이다 (--seed 는 지난 런만)"; exit 0
+      fi
+      [ -r "$WORK/runinfo/$A_RUN.env" ] && [ -z "$A_GROUP" ] || write_runinfo "$A_RUN" "$A_GROUP"
+      PD=$(ri_get "$A_RUN" prddir); G=$(ri_get "$A_RUN" group); MT=$(ri_get "$A_RUN" mthrsm)
+      is_int "$G" && [ "$G" -ge 1 ] || G=1; is_int "$MT" || MT=0
+      [ -d "${PD:-/nonexistent}" ] || { echo "PRD 폴더를 못 찾았다 (run $A_RUN)"; exit 0; }
+      r6=$(printf '%06d' "$A_RUN")
+      LASTF=$(ls "$PD" 2>/dev/null | sed -n "s/^PRD_$r6\.\([0-9]*\)\.root$/\1/p" | sort -n | tail -1 | sed 's/^0*//')
+      is_int "$LASTF" || LASTF=0
+      FROM=${A_FROM:-0}; TO=${A_TO:-$LASTF}; is_int "$FROM" || FROM=0; is_int "$TO" || TO=$LASTF
+      [ "$TO" -gt "$LASTF" ] && TO=$LASTF
+      FROM=$(( FROM / G * G ))
+      HAVE=" $(awk -F'\t' '$1=="B" {printf "%s ", $3}' "$WORK/fp/$A_RUN.tsv" 2>/dev/null)"
+      echo "# seed run $A_RUN sub $FROM..$TO 묶음 $G -> $WORK (판정 안 함)"
+      CH=$(( G * 60 )); TOT=0; s=$FROM
+      while [ "$s" -le "$TO" ]; do
+         e=$(( s + CH - 1 )); [ "$e" -gt "$TO" ] && e=$TO
+         miss=0; g=$(( s / G ))
+         while [ $(( g * G )) -le "$e" ]; do case "$HAVE" in *" $g "*) ;; *) miss=1 ;; esac; g=$(( g + 1 )); done
+         if [ "$miss" -eq 1 ]; then
+            res=$(extract "$A_RUN" "$s" "$e" "$PD" "$G" "$MT" | store_fp "$A_RUN" 1); TOT=$(( TOT + ${res%% *} ))
+         fi
+         s=$(( e + 1 ))
+      done
+      echo "# 새로 뽑은 묶음 $TOT. 다음 : scripts/dqwatch.sh --bless --run $A_RUN --from $FROM --to $TO --part <fadc|sadc|glob|cfg> --reason \"…\""
+      exit 0 ;;
 esac
 
 NOW=$(now)
+GOOD=1          # 0 이면 이번 회차는 '정상' 이 아니다 (판정기 실패 등) -- dqwatch.ok 를 남기지 않는다
+stamp_ok() {
+   [ "$DRY" -eq 1 ] && return 0
+   if [ -r "$DIR/scripts/watchdog-lib.sh" ]; then
+      # shellcheck source=/dev/null
+      . "$DIR/scripts/watchdog-lib.sh" 2>/dev/null
+      if type wd_stamp >/dev/null 2>&1; then wd_stamp dqwatch >/dev/null 2>&1; return 0; fi
+   fi
+   mkdir -p "$WATCHDOG_DIR" 2>/dev/null && touch "$WATCHDOG_DIR/dqwatch.ok" 2>/dev/null
+   return 0
+}
 quit() {
    st_set checked "$NOW"; st_set note "$1"; [ -n "${2:-}" ] && log "$2"
    if [ -e "$WORK/lock_stuck_sent" ]; then rm -f "$WORK/lock_stuck_sent"; log "잠금 풀림 -- 회차가 다시 돈다"; fi
-   if [ "$DRY" -ne 1 ]; then mkdir -p "$WATCHDOG_DIR" 2>/dev/null && touch "$WATCHDOG_DIR/dqwatch.ok" 2>/dev/null; fi
+   [ "$GOOD" -eq 1 ] && stamp_ok
    exit 0
+}
+noprog() {      # $1 = 사유. 연속 NOPROG_MAX 회면 dqwatch_stuck 한 번
+   local det
+   NP=$(st_get noprog); is_int "$NP" || NP=0
+   NP=$(( NP + 1 )); st_set noprog "$NP"
+   log "진전 없음 ($NP 회째) : $1"
+   if [ "$NP" -ge "$NOPROG_MAX" ] && [ "$(st_get stuck_sent)" != 1 ]; then
+      STUCKMSG="dqwatch 가 $NP 회차 연속 진전이 없다 (run $RUN) -- 자료 품질 감시가 멎어 있다 : $1"
+      det="$WORK/detail.$$"
+      { echo "$STUCKMSG"; echo; echo "추출기 stderr 끝 :"; tail -20 "$WORK/build/extract.log" 2>/dev/null
+        echo; echo "판정기 로그 끝 :"; tail -10 "$WORK/dqjudge.log" 2>/dev/null; } > "$det" 2>/dev/null
+      if [ "$DRY" -eq 1 ]; then echo "[DRY] 알림 dqwatch_stuck : $STUCKMSG"
+      elif [ "$NONOTIFY" -eq 1 ]; then log "알림 생략(--no-notify) dqwatch_stuck : $STUCKMSG"
+      elif [ -x "$NOTIFY" ]; then "$NOTIFY" dqwatch_stuck --run "$RUN" --msg "$STUCKMSG" --detail-file "$det" >/dev/null 2>&1 9>&-; log "알림 dqwatch_stuck (rc=$?)"; fi
+      rm -f "$det"; st_set stuck_sent 1
+   fi
 }
 
 [ -r "$HB" ] || quit "heartbeat 없음"
 PHASE=$(hb_get phase); HRUN=$(hb_get run); HSUB=$(hb_get subrun)
+if is_int "$HRUN" && [ "$HRUN" -ge 900000 ]; then
+   #  확인 런 (usb-recover · 손 확인 런) : 런 전환이 아니다. 지난 런 상태를 그대로 두고 남은 묶음만 본다
+   [ "$(st_get confirm_run)" = "$HRUN" ] || { log "확인 런 $HRUN -- 런 전환으로 보지 않는다"; st_set confirm_run "$HRUN"; }
+   PHASE=confirm-run; HRUN=""; HSUB=""
+fi
 RUN=$(st_get run)
 OLD=0
 if [ "$PHASE" = running ] && is_int "$HRUN" && [ "$HRUN" != "$RUN" ] && is_int "$RUN" && [ "${DQWATCH_SWITCHED:-}" != "$RUN" ]; then
@@ -411,23 +513,27 @@ is_int "$RUN" || quit "판정할 런이 없다 (phase=${PHASE:-?})"
 PD=$(ri_get "$RUN" prddir)
 if [ ! -d "${PD:-/nonexistent}" ]; then write_runinfo "$RUN" "$(ri_get "$RUN" group)"; PD=$(ri_get "$RUN" prddir); fi
 [ -d "${PD:-/nonexistent}" ] || quit "PRD 폴더 없음 (run $RUN)"
+judge_pass() {      # 판정기 + 알림. JRC = 판정기 종료코드
+   local ev="$WORK/events.pass.$$"; : > "$ev"
+   judge judge --run "$RUN" --events "$ev" --now "$NOW" >> "$LOG" 2>&1
+   JRC=$?
+   notify_events "$ev"; rm -f "$ev"
+}
 G=$(ri_get "$RUN" group); is_int "$G" && [ "$G" -ge 1 ] || G=1
 MT=$(ri_get "$RUN" mthrsm); is_int "$MT" || MT=0
 LAST=$(st_get last_sub); is_int "$LAST" || LAST=-1
 r6=$(printf '%06d' "$RUN")
 CAP=999999
 [ "$PHASE" = running ] && [ "$HRUN" = "$RUN" ] && is_int "$HSUB" && CAP=$(( HSUB - LAG ))
-#  닫힌 서브런 : 이어진 PRD 가 있고 (다음 파일이 있거나 PRD_AGE 초 넘게 안 바뀜) CAP 안.
-#  빠진 파일이 있어도 그 뒤 GAP_SKIP 개가 이미 있으면 빠진 것으로 보고 넘어간다
+#  닫힌 서브런 : PRD 가 있고 PRD_AGE 초 넘게 안 바뀌었고 CAP 안. 다음 파일이 있어도 나이를 본다 --
+#  postrun 은 production 을 --jobs 3 으로 최종 이름에 바로 쓰므로 i+1 이 먼저 생길 수 있다.
+#  빠진 파일이 있어도 그 뒤 GAP_SKIP 개가 이미 있으면 빠진 것으로 보고 넘어간다 (g_unread 에 잡힌다).
 K=$LAST; i=$(( LAST + 1 )); NOWS=$(date +%s)
 while [ "$i" -le "$CAP" ]; do
    f=$(printf '%s/PRD_%s.%05d.root' "$PD" "$r6" "$i")
    if [ -e "$f" ]; then
-      nf=$(printf '%s/PRD_%s.%05d.root' "$PD" "$r6" $(( i + 1 )))
-      if [ ! -e "$nf" ]; then
-         mt=$(stat -c %Y "$f" 2>/dev/null || echo "$NOWS")
-         [ $(( NOWS - mt )) -ge "$PRD_AGE" ] || break
-      fi
+      mt=$(stat -c %Y "$f" 2>/dev/null || echo "$NOWS")
+      [ $(( NOWS - mt )) -ge "$PRD_AGE" ] || break
       K=$i
    else
       ahead=$(printf '%s/PRD_%s.%05d.root' "$PD" "$r6" $(( i + GAP_SKIP )))
@@ -444,31 +550,31 @@ if [ "$FROM" -gt "$TO" ]; then
       #  옛 런은 다 판정했다 -> 잠금을 놓고 같은 회차를 새 런으로 다시 (잠금 fd 를 물려주지 않는다)
       log "런 $RUN 판정 끝 (..$LAST). 새 런 $HRUN 으로"
       exec 9>&-
+      [ "$DRY" -eq 1 ] && { trap - EXIT; rm -rf "$WORK"; }     # exec 는 trap 을 돌리지 않는다
       DQWATCH_SWITCHED=$RUN exec "$0" "${ORIGARGS[@]}"
    fi
+   #  새 묶음이 없어도 판정기는 돌린다 : 지난 회차에 판정기가 실패한 묶음 · 못 보낸 알림을 이어서 처리한다
+   judge_pass
+   if [ "$JRC" -ne 0 ]; then GOOD=0; noprog "판정기 실패 (rc=$JRC) -- $WORK/dqwatch.log 의 Traceback"; fi
    quit "새 묶음 없음 (run $RUN, 판정 ..$LAST, 닫힌 ..$K)"
 fi
 
-NB=$(extract "$RUN" "$FROM" "$TO" "$PD" "$G" "$MT" | store_fp "$RUN")
-NP=$(st_get noprog); is_int "$NP" || NP=0
-if is_int "$NB" && [ "$NB" -gt 0 ]; then
-   st_set last_sub "$TO"; NP=0
-   [ "$(st_get stuck_sent)" = 1 ] && { log "진전 회복 (run $RUN ..$TO)"; st_set stuck_sent 0; }
+RES=$(extract "$RUN" "$FROM" "$TO" "$PD" "$G" "$MT" | store_fp "$RUN")
+read -r NB NREAD LASTA <<< "$RES"
+is_int "$NB" || NB=0; is_int "$NREAD" || NREAD=0; is_int "$LASTA" || LASTA=-1
+#  last_sub 는 받은 (끝 표식이 있는) 마지막 묶음의 끝 서브런 -- 잘려 버린 묶음은 다음 회차에 다시 읽는다
+[ "$NB" -gt 0 ] && [ "$LASTA" -ge "$FROM" ] && st_set last_sub "$LASTA"
+judge_pass
+if [ "$JRC" -ne 0 ]; then
+   GOOD=0
+   noprog "판정기 실패 (rc=$JRC) -- $WORK/dqwatch.log 의 Traceback"
+elif [ "$NB" -eq 0 ]; then
+   GOOD=0
+   noprog "추출기 출력 없음 (run $RUN sub $FROM-$TO) -- ROOT 환경·매크로 컴파일을 볼 것 ($WORK/build/extract.log)"
+elif [ "$NREAD" -eq 0 ]; then
+   noprog "묶음 $NB 개 전부 PRD 를 못 읽었다 (run $RUN sub $FROM-$TO, g_unread)"
 else
-   NP=$(( NP + 1 ))
-   log "추출기 출력 없음 (run $RUN sub $FROM-$TO, $NP 회째) -- ROOT 환경·매크로 컴파일을 볼 것 ($WORK/build/extract.log)"
-   if [ "$NP" -ge "$NOPROG_MAX" ] && [ "$(st_get stuck_sent)" != 1 ]; then
-      STUCKMSG="dqwatch 가 $NP 회차 연속 묶음을 못 읽었다 (run $RUN sub $FROM-$TO) -- 자료 품질 감시가 멎어 있다"
-      det="$WORK/detail.$$"
-      { echo "$STUCKMSG"; echo; echo "추출기 stderr 끝 :"; tail -20 "$WORK/build/extract.log" 2>/dev/null; } > "$det" 2>/dev/null
-      if [ "$DRY" -eq 1 ]; then echo "[DRY] 알림 dqwatch_stuck : $STUCKMSG"
-      elif [ "$NONOTIFY" -eq 1 ]; then log "알림 생략(--no-notify) dqwatch_stuck : $STUCKMSG"
-      elif [ -x "$NOTIFY" ]; then "$NOTIFY" dqwatch_stuck --run "$RUN" --msg "$STUCKMSG" --detail-file "$det" >/dev/null 2>&1 9>&-; log "알림 dqwatch_stuck (rc=$?)"; fi
-      rm -f "$det"; st_set stuck_sent 1
-   fi
+   st_set noprog 0
+   [ "$(st_get stuck_sent)" = 1 ] && { log "진전 회복 (run $RUN ..$(st_get last_sub))"; st_set stuck_sent 0; }
 fi
-st_set noprog "$NP"
-EV="$WORK/events.pass.$$"; : > "$EV"
-judge judge --run "$RUN" --events "$EV" --now "$NOW" >> "$LOG" 2>&1
-notify_events "$EV"; rm -f "$EV"
-quit "run $RUN sub ..$(st_get last_sub) (묶음 $NB)"
+quit "run $RUN sub ..$(st_get last_sub) (묶음 $NB, 읽음 $NREAD)"
