@@ -44,6 +44,8 @@ prd_upto() { local i; for ((i=0;i<=$1;i++)); do f=$(printf '%s/PRD_007001.%05d.r
 export DQWATCH_WORK=$W DQWATCH_PARAMS=/dev/null DQWATCH_HB=$T/hb DQWATCH_NOTIFY=$T/notify DQWATCH_DB=$T/none.db \
        DQWATCH_EXTRACT=$T/extract DQWATCH_CONFIG_DIRS=$T/cfg DQWATCH_RAW_ROOTS=$T/raw WATCHDOG_DIR=$T/wd \
        DQWATCH_OPS_DIR=/nonexistent-ops NOTIFY_CALLS NOTIFY_LOG=$T/notify.log
+# 운영 표식(/Data/LOG/ops-repo.path)이 있으면 daq-notify 가 '운영 사본 아님' 으로 메일 · 알람을 잠근다 -- 시험은 임시 표식으로
+export DAQ_OPS_MARK="$T/ops-mark.none"
 md5w() { find "$W" -type f ! -name '*.log' -print0 2>/dev/null | sort -z | xargs -0 md5sum 2>/dev/null | md5sum; }
 
 echo "[1] 문법"
