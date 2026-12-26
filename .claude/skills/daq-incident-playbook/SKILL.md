@@ -1,11 +1,11 @@
 ---
 name: daq-incident-playbook
-description: "RENE DAQ 사건의 증상→원인→복구 절차 분기표. 런 중단(exit 2 · aborted), 감시자 restart/FATAL, FADC·TCB LIBUSB_ERROR, DRAM 정렬 실패(Fail to align), 계수율 0 또는 비정상(20 k 이상), OOM, /scratch 마운트 빠짐, postrun·dataflow 죽음(chain_down), rate_low, 보드 전원 재투입 뒤 설정 소실(23 kHz) 을 다룬다. 런 파일 복구(ZOMBIE·PRD 결손)는 recovering-aborted-daq-runs 와 같이 쓴다. 정상 로테이션·정상 상태 점검에는 쓰지 않는다."
+description: "RENE DAQ 사건의 증상→원인→복구 절차 분기표. 런 중단(exit 2 · aborted), 감시자 restart/FATAL, FADC·TCB LIBUSB_ERROR, DRAM 정렬 실패(Fail to align), 계수율 0 또는 비정상(20 k 이상), OOM, /scratch 마운트 빠짐, postrun·dataflow 죽음(chain_down), rate_low, 보드 전원 재투입 뒤 설정 소실(23 kHz), 감시가 멎었다는 알림(watchdog_stale), PC 재부팅(host_rebooted), 멈춤 파일 없이 수집이 서 있음(daq_idle), 메일 없이 울리는 소리 알람(메일 정체)을 다룬다. 런 파일 복구(ZOMBIE·PRD 결손)는 recovering-aborted-daq-runs 와 같이 쓴다. 정상 로테이션·정상 상태 점검에는 쓰지 않는다."
 ---
 
 # DAQ 사건 플레이북 — 먼저 볼 것, 그 다음 할 것
 
-이 스킬은 `daq-incident-responder` 가 따른다. 2026-08~10 의 사건 기록(CLAUDE.md §11.49 · 11.119 · 11.130 · 11.131 · 11.169 · 11.171 · 11.179 · 11.208)에서 뽑았다. 왜 분기표인가: 같은 증상(계수 0, exit 2)이 서로 다른 원인에서 나고, 보드를 파기 전에 HV 를 봤어야 한 날이 있었다(30 분 손실).
+이 스킬은 `daq-incident-responder` 가 따른다. 2026-08~12 의 사건 기록(CLAUDE.md §11.49 · 11.119 · 11.130 · 11.131 · 11.169 · 11.171 · 11.179 · 11.208 · 11.225 · 11.251)에서 뽑았다. 왜 분기표인가: 같은 증상(계수 0, exit 2)이 서로 다른 원인에서 나고, 보드를 파기 전에 HV 를 봤어야 한 날이 있었다(30 분 손실).
 
 ## 0. 사건을 받으면 먼저 (5 분, 읽기 전용)
 
@@ -29,8 +29,13 @@ pgrep -x rcsupervisor; pgrep -x rcterm; pgrep -x daq | wc -l; pgrep -x tcb; ss -
 | FADC `LIBUSB_ERROR_TIMEOUT → OVERFLOW/IO`, 로테이션 직후 | lsusb 에 NKFADC500 이 있나 | USB 링크 꼬임(보통) / 보드 떨어짐(가끔) | 있으면 §3. 없으면 보드 전원 재투입(사용자) → NOTICE_CODE_RUN → usbreset ×2 |
 | TCB `USB3TCBWrite LIBUSB_ERROR_TIMEOUT` ×N, 부팅 5 회 실패 | — | 보드 내부 상태 (usbreset 으로 안 풀림) | 보드 전원 재투입(사용자) → NOTICE_CODE_RUN → usbreset ×2 → 확인 런 |
 | chainwatch `chain_down` | `mountpoint /scratch`, pane 의 postrun·dataflow | /scratch 빠짐 / 스크립트 죽음 | 마운트는 root(사용자). 스크립트는 pane 에서 재기동 |
-| `rate_low` (100 Hz 미만) | HV, 문턱 변경 이력 | HV / 문턱을 너무 올림 | HV 사용자. 문턱은 `threshold-change-operator` |
+| `rate_low` (하한 `chain_min_rate` 미만 — 동굴 0.3 Hz · 메인 검출기 100 Hz) | HV, 문턱 변경 이력 | HV / 문턱을 너무 올림 | HV 사용자. 문턱은 `threshold-change-operator` |
 | postrun `ZOMBIE FILE` / `Producing FAILED (0초)` | merge 로그 끝 3 줄, `/scratch/LOG` 쓰기 시험 | 잘린 SADC / 깨진 로그 dirent | `recovering-aborted-daq-runs` 스킬 |
+| `watchdog_stale <이름>` (감시가 멎었다) | `scripts/chainwatch.sh --status` 의 감시의 감시 표, 그 스크립트 로그 끝, `fuser -v <잠금 파일>`, `crontab -l` | ① 잠금 fd 를 물려받은 장수 자식(알람 루프 등, §11.251) ② cron 환경에서만 죽음(ROOT 환경 · PATH, §11.219 · §11.245) ③ 기대는 것이 빠짐(망 · `/scratch`) ④ 한 단계가 매번 실패(§11.190 · §11.212) | 잠금 보유자가 알람 루프면 `daq-alarm.sh --silence` 뒤 같은 사유로 `--raise`. 그 밖은 `cd / && env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin <스크립트> --status` 로 cron 환경을 재현해 가른다. 코드 결함이면 코드 갈래로 넘긴다 |
+| `watchdog_stale postrun_lag` (후처리가 뒤처졌다) | pane 의 postrun, `mountpoint /scratch`, merge 로그 끝 | postrun 죽음 / [미룸] 반복(SADC 가 늦게 쓰임, §11.245) / /scratch 빠짐 | pane 재기동은 chainwatch 가 한다(시간당 1 회). [기다림 상한] 이면 SADC DAQ 를 본다 |
+| `host_rebooted` (PC 가 다시 켜졌다) | `last -x \| head`, heartbeat 가 0 바이트인가, dmesg 의 XFS recovery, 저장소 서버 · HV 망 · 보드 lsusb | 정전(§11.225) / 사람이 재부팅 / 커널 문제 | **수집은 저절로 안 뜬다.** 정전 뒤 복구 순서(§11.225 : 저장소 IPv4 → HV 망 → 보드 전원 → NOTICE → usbreset → 확인 런 → HV 채널 출력)를 밟고, 끊긴 런은 §4 로 마감한다. `host_rebooted_hold`(멈춤 파일이 있던 재부팅)는 계획된 작업으로 본다 |
+| `daq_idle` (멈춤 파일 없이 60 분 넘게 섰다) | 감시자 로그 끝 5 줄, `tmux ls`, `ls /Data_ssd/LOG/chainwatch.hold` | 재부팅 뒤 방치 / tmux 닫힘 / `--max-cycles` 시험 런 뒤 방치 / 자동 재기동 상한 | 마감 로그의 USB 오류 · lsusb 로 보드 상태를 본 뒤 `scripts/daq-tmux.sh --start`. 일부러 세운 것이면 `touch /Data_ssd/LOG/chainwatch.hold` (알림이 멎는다, 다시 받을 때 `rm`) |
+| 실험실 소리 알람이 울리는데 메일이 없다 | `scripts/daq-alarm.sh --status` 의 사유, `scripts/mailq-send.sh --status`, `scripts/netsync.sh --status` | 메일 정체 — 큐의 가장 오래된 메일이나 인증 실패가 `mail_stall_alarm_min`(120 분)을 넘었다. SMTP 인증 거부(§11.247) / 망 단절 | 새 앱 비밀번호는 사용자. 고친 뒤 `MAILQ_AUTH_RETRY_MIN=0 scripts/mailq-send.sh` 로 큐를 비우고 `daq-alarm.sh --silence`. 메일이 막힌 동안의 다른 알림은 큐에 쌓여 있다 |
 
 ## 2. 하드웨어 조치의 권한 (사용자 결정, 2026-10-10)
 
