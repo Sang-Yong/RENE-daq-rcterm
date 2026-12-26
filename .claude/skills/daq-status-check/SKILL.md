@@ -1,6 +1,6 @@
 ---
 name: daq-status-check
-description: "RENE DAQ PC 와 저장소 서버의 지금 상태를 읽기 전용으로 모아 한 표로 만든다. 수집(heartbeat·감시자·계수율·DRAM·USB) · 후처리 사슬(postrun·dataflow·/scratch) · cron 감시(chainwatch·netsync·faultwatch·mpvwatch·sheetlog·websummary·backup-sheetlog·minerwatch·reactor-power)와 그 감시들이 도는지 보는 감시의 감시(성공 표식·메일 정체·운영 표식) · 외장하드 백업 세션 · 용량(/Data_ssd · /data · /scratch · 경희대) · 보안 징후를 다룬다. '상태', '점검', '이상 없어?', '어디까지 됐어' 같은 현황 질문과, 사건 대응·변경 작업의 전후 기준선을 잡을 때 쓴다. 상태를 바꾸는 작업에는 쓰지 않는다."
+description: "RENE DAQ PC 와 저장소 서버의 지금 상태를 읽기 전용으로 모아 한 표로 만든다. 수집(heartbeat·감시자·계수율·DRAM·USB) · 후처리 사슬(postrun·dataflow·/scratch) · cron 감시(chainwatch·netsync·faultwatch·dqwatch·mpvwatch·sheetlog·websummary·backup-sheetlog·minerwatch·reactor-power)와 그 감시들이 도는지 보는 감시의 감시(성공 표식·메일 정체·운영 표식) · 자료 품질(dqwatch : 채널별 원시 신호를 기준과 견준 결과 · 새 런 QA) · 외장하드 백업 세션 · 용량(/Data_ssd · /data · /scratch · 경희대) · 보안 징후를 다룬다. '상태', '점검', '이상 없어?', '어디까지 됐어' 같은 현황 질문과, 사건 대응·변경 작업의 전후 기준선을 잡을 때 쓴다. 상태를 바꾸는 작업에는 쓰지 않는다."
 ---
 
 # DAQ 상태 점검 — 명령 목록과 정상 범위
@@ -25,9 +25,10 @@ bash .claude/skills/daq-status-check/scripts/status.sh          # 저장소 루�
 | 고아·포트 | `pgrep -x rcterm\|daq\|tcb\|merger \| wc -l`; `ss -ltn \| grep -cE ':780[9]\|:781[45]'` | rcterm 1 · daq 2 · tcb 1 · 포트 3 | 감시자 없는데 daq 가 있으면 고아(`killdaq.sh -b`) |
 | 후처리 사슬 | `scripts/chainwatch.sh --status` | postrun·dataflow 살아 있고 /scratch 마운트 | chain_down → §11.138 |
 | 감시의 감시 | 같은 출력의 '감시의 감시' 표 · '메일 큐' · '수집' · '부팅' · '운영 표식' 줄 ; `ls -la /Data_ssd/LOG/watchdog/` | 표의 판정이 전부 '정상'(성공 표식 나이 < 허용분) · 메일 큐 정체 없음 · postrun 뒤처짐 < 문턱 · '이 판은 운영' | '낡음' → 그 스크립트 로그 끝 · 잠금 보유자(`fuser <잠금 파일>`) · crontab 줄 (잠금 fd 상속 §11.251). '운영 아님' → 알람·메일이 잠겨 있다, `/Data/LOG/ops-repo.path` 내용을 본다. 수집이 hold 없이 서 있으면 `daq_idle` 이 이미 나갔다 |
+| 자료 품질 | `scripts/dqwatch.sh --status` | '마지막 회차' 10 분 안 · '★ 알림 중' 줄 없음 · 끝의 '런 QA' 가 `OK` · '잠정 기준' 줄 없음 | 알림 중이면 열쇠(`부분:채널:지표`, 예 `S:P33:s_off50`) · 언제부터 · 배수를 그대로 옮기고 `daq-incident-playbook` 의 dq 행으로 넘긴다. 기준이 언제 무엇으로 승인됐는지(`/Data_ssd/LOG/dqwatch/ref/bless.log` 의 마지막 날짜와 사유)를 같이 적는다. '판정 못 함' 줄은 표본이 모자라거나 기준이 없어 **못 본 것**이다(동굴에서는 FADC 파형 지표가 늘 그렇다) — 정상으로 적지 않고 그대로 옮긴다. 접어 둔(ack) 열쇠는 메일만 멈춘 것이다 |
 | tmux | `tmux list-panes -t daq:1 -F '#{pane_index} #{pane_current_command}'` | 5 pane | 세션 없음 → 재부팅 뒤 (`daq-tmux.sh --start`) |
 | 런 완결 | `scripts/runcheck.sh --run <직전 런>` | FADC == PRD | 빈 서브런 → `--fix` (사건 대응자) |
-| cron | `crontab -l \| grep -vE '^#' \| grep -c .` ; 각 로그 tail | chainwatch 5 분 · mailq 5 분 · netsync 5 분 · faultwatch */10 · minerwatch */10 · sheetlog :07 · mpvwatch :22 · websummary :27 · backup-sheetlog :37 · reactor :47 (+ `@reboot`) | 줄이 빠졌으면 어긋남. 도는지는 로그가 아니라 위 '감시의 감시' 표로 판정한다 |
+| cron | `crontab -l \| grep -vE '^#' \| grep -c .` ; 각 로그 tail | chainwatch 5 분 · mailq 5 분 · netsync 5 분 · dqwatch 5 분 (+ 요약 09:07) · faultwatch */10 · minerwatch */10 · sheetlog :07 · mpvwatch :22 · websummary :27 · backup-sheetlog :37 · reactor :47 (+ `@reboot`) | 줄이 빠졌으면 어긋남. 도는지는 로그가 아니라 위 '감시의 감시' 표로 판정한다 |
 | 웹 서머리 | `tools/monitor/websummary.sh --status` | last_run = 직전 완결 런 | 막힘 → §11.190 (게이트) |
 | 백업 세션 | `ssh store 'fuser ~/sykim/backup_log/.backup.lock; tail -c 300 ~/sykim/backup_log/code9.log \| tr "\r" "\n" \| tail -2'` | 도는 중이면 pid, 아니면 마지막 `code=` | `ssh` 거부 → 방화벽 7777(§11.210) 또는 링크(§11.133) |
 | 메일 큐 | `scripts/mailq-send.sh --status` | 대기 0 | 쌓이면 /scratch 또는 SMTP |
@@ -56,6 +57,7 @@ bash .claude/skills/daq-status-check/scripts/status.sh          # 저장소 루�
 - **로그 꼬리는 과거 기록이다.** `code9.log` 같은 로그는 "메일을 큐에 넣었습니다" 처럼 현재형으로 적혀 있지만 이 점검이 한 일이 아니다. 보고에는 "마지막 기록 : …(시각)" 으로 옮긴다.
 - **cron 로그는 종류가 둘이다.** 매 주기 한 줄을 남기는 것(backup-sheetlog · reactor · minerwatch)은 "1 시간 넘게 멈춤" 이 어긋남이지만, 사건이 있을 때만 적는 것(chainwatch · sheetlog-auto · websummary 의 일부)은 침묵이 정상이다. 침묵형은 `--status` 출력으로 판정한다.
 - **'유예' · '표식 없음' 은 고장이 아니다.** 감시의 감시 표의 '유예 (표식 아직 없음, 처음 본 뒤 잰다)' · '표식 없음 (다음 회차부터 잰다)' 은 그 스크립트가 아직 한 번도 회차를 마치지 않았다는 뜻이고(처음 본 시각부터 허용분을 잰다), 'crontab 에 없음 -- 판정 안 함' 은 그 감시를 아직 안 건 것이다. 허용분을 넘긴 '낡음' 만 어긋남으로 적는다. 왜 표식으로 보나 : 2026 년에 감시가 조용히 멎은 것(메일 11 일 · 웹 발행 27 일 · faultwatch 9 시간 50 분)은 전부 로그가 멀쩡해 보였다.
+- **dqwatch 의 ALARM 은 '기준과 다르다' 는 뜻이지 원인이 아니다.** 값 · 기준 · 배수 · 언제부터와 기준의 승인 기록을 옮기고, 원인은 사건 대응자가 가른다. '(잠정 기준 …)' 이 붙은 줄은 그 설정(cfgid)의 첫 30 묶음이 기준이라는 뜻이다 — 그 30 묶음이 이미 이상했다면 이상이 기준에 들어가 있다. 왜 이 항목을 보나 : 2026-06-14 의 PMT A 파형 일그러짐은 계수율 · DRAM · USB 가 전부 정상인 채 192 일 갔다. 위 표의 나머지가 전부 ✅ 여도 자료가 멀쩡하다는 뜻이 아니다.
 - **한 값에서 원인을 단정하지 않는다.** 같은 시각대의 두 사건(예: OOM 과 런 중단)은 "시간상 근접(추정)" 으로만 적고, 인과는 사건 대응자가 가른다.
 
 ## 하지 않는 것
