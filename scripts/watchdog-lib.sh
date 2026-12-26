@@ -40,3 +40,44 @@ wd_cron_has() {
 	[ -n "${1:-}" ] || return 1
 	wd_crontab | grep -qF -- "$1"
 }
+
+# ---- 판정 (chainwatch 의 표 · netsync 의 chainwatch 검사가 같이 쓴다) ------------------------------
+#  같은 이름은 WATCHDOG_REALERT_SEC(기본 6 시간)에 한 번만 알린다. 상태는 $WATCHDOG_DIR/.alert.<이름> · .seen.<이름>
+WATCHDOG_REALERT_SEC=${WATCHDOG_REALERT_SEC:-21600}
+
+#  wd_eval <이름> <파일> <허용분>  -- 읽기만 한다. 결과를 변수로 :
+#     WD_VERDICT  ok | stale | grace (표식이 아직 없지만 처음 본 지 허용 나이 안) | new (표식이 없고 처음 본 기록도 없음)
+#     WD_AGE      초 (표식 나이, 표식이 없으면 처음 본 뒤 지난 시간)   WD_LAST  표식 epoch (없으면 빈 값)
+wd_eval() {
+	local n=$1 f=$2 max=$3 now seen
+	now=$(date +%s); WD_LAST=$(wd_mtime "$f"); WD_AGE=""; WD_VERDICT=new
+	case "$max" in ''|*[!0-9]*) max=60 ;; esac
+	if [ -n "$WD_LAST" ]; then
+		WD_AGE=$(( now - WD_LAST ))
+	else
+		seen=$(cat "$WATCHDOG_DIR/.seen.$n" 2>/dev/null)
+		case "$seen" in ''|*[!0-9]*) return 0 ;; esac
+		WD_AGE=$(( now - seen ))
+	fi
+	if [ "$WD_AGE" -gt $(( max * 60 )) ]; then WD_VERDICT=stale
+	elif [ -z "$WD_LAST" ]; then WD_VERDICT=grace
+	else WD_VERDICT=ok; fi
+	return 0
+}
+#  표식이 없으면 '처음 본 시각' 을 한 번 남기고(배포 뒤 유예의 시작), 있으면 지운다
+wd_note_seen() {         # $1=이름 $2=파일
+	if [ -n "$(wd_mtime "$2")" ]; then rm -f "$WATCHDOG_DIR/.seen.$1" 2>/dev/null
+	elif [ ! -s "$WATCHDOG_DIR/.seen.$1" ]; then mkdir -p "$WATCHDOG_DIR" 2>/dev/null; date +%s > "$WATCHDOG_DIR/.seen.$1" 2>/dev/null; fi
+	return 0
+}
+#  알림 때가 됐는가 (마지막 알림에서 WATCHDOG_REALERT_SEC 이 지났나)
+wd_alert_due() {
+	local last; last=$(cat "$WATCHDOG_DIR/.alert.$1" 2>/dev/null)
+	case "$last" in ''|*[!0-9]*) return 0 ;; esac
+	[ $(( $(date +%s) - last )) -ge "$WATCHDOG_REALERT_SEC" ]
+}
+wd_alert_mark() { mkdir -p "$WATCHDOG_DIR" 2>/dev/null; date +%s > "$WATCHDOG_DIR/.alert.$1" 2>/dev/null; return 0; }
+#  알렸던 이름이 되살아났으면 표식을 지우고 0 (부르는 쪽이 '해소' 를 남긴다), 아니면 1
+wd_alert_clear() { [ -e "$WATCHDOG_DIR/.alert.$1" ] || return 1; rm -f "$WATCHDOG_DIR/.alert.$1" 2>/dev/null; return 0; }
+#  사람이 읽는 나이 ('2시간 05분')
+wd_dur() { local s=${1:-0}; case "$s" in ''|*[!0-9]*) echo "?"; return 0 ;; esac; printf '%d시간 %02d분' $(( s / 3600 )) $(( s % 3600 / 60 )); }
