@@ -99,6 +99,11 @@ on_watchdog_stale   = both      # 감시의 감시 (2026-12-27) : cron 감시의
 on_host_rebooted    = both      # (2026-12-27 H1) PC 가 다시 켜졌다 -- 부팅 한 번에 한 통. 알람 + 메일 (아래 목록에 넣을 것 : 문제)
 on_host_rebooted_hold = mail    # (3 회전) 재부팅인데 chainwatch.hold 가 있다 = 계획된 작업. 책임자 메일만 (아래 목록에 넣지 말 것)
 on_daq_idle         = both      # (2026-12-27 H1) 수집이 서 있는데 chainwatch.hold 가 없다 (chain_idle_alarm_min 분, 6 시간마다). 알람 + 메일
+on_dq_alarm         = mail      # 자료 품질 이상 (scripts/dqwatch.sh). ★ 시운전(처음 7 일) : 책임자만 -- 아래 mail_expert_events 에 아직 넣지 않는다
+on_dq_resolved      = mail      # 자료 품질 지표가 기준으로 돌아옴
+on_dq_intermittent  = mail      # 짧은 이상 구간이 24 시간에 여러 번. 책임자만
+on_dq_digest        = mail      # 자료 품질 일일 요약 (09:07). 책임자만. 안 오는 날은 감시가 멎은 것
+on_dqwatch_stuck    = mail      # dqwatch 가 멎음 (잠금 · 추출기). 책임자만
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
 #  메일 로그인 거부 (send_mail rc 4 = 535, 2026-12-08). mailq-send.sh 가 읽는다.
 #  인증 실패는 메일 잘못이 아니라 큐를 그대로 두고, 상태 파일 /Data_ssd/LOG/mailq-send.authfail 을 남긴다.
@@ -253,6 +258,31 @@ faultwatch_dir           = /Data_ssd/LOG/faultwatch
 faultwatch_noprog_max    = 6           # 읽을 서브런이 있는데 진전 없는 회차가 이만큼 연속이면 faultwatch_stuck 한 번
 faultwatch_lock_stuck_min = 30        # 잠금에 막혀 회차가 못 돌고 마지막 회차가 이 분보다 오래면 faultwatch_stuck 한 번 (보유 프로세스를 본문에)
 #  faultwatch_early_ns = 450 · faultwatch_late_ns = 648 · faultwatch_skip_channels = 15,22,25 (동굴 지연 채널, 뮤온 중앙값에서 뺀다)
+
+# ---------------------------------------------------------------------
+#  dqwatch -- 자료 품질 감시 (scripts/dqwatch.sh, cron */5 + 09:07 요약, 설계 docs/superpowers/specs/2026-12-27-dqwatch-design.md)
+#    허용폭은 tools/dqwatch/metrics.tsv 한 표. 지표 하나를 덮으려면 dqwatch_<지표>_<열> (열 = warn alarm minn consec dir mode)
+#      예) dqwatch_s_tag_med_warn = 0.15     dqwatch_f_tail_alarm = 0.10
+#    기준은 사람이 승인할 때만 바뀐다 : scripts/dqwatch.sh --bless ... --reason "…" (ref/bless.log)
+# ---------------------------------------------------------------------
+#dqwatch_dir             = /Data_ssd/LOG/dqwatch
+#dqwatch_window_h        = 6        # 적응 집계 : 표본이 min_n 에 찰 때까지 묶음을 잇는 상한 [시간]. 넘으면 '판정 못 함'
+#dqwatch_rate_group_hz   = 200      # 런 평균 계수율이 이 이상이면 묶음 = 서브런 1 개, 아니면 dqwatch_group_low 개
+#dqwatch_group_low       = 10
+#dqwatch_lag_subruns     = 2        # heartbeat subrun - 2 까지만
+#dqwatch_prd_age_s       = 180      # 다음 PRD 가 없으면 이 초 넘게 안 바뀐 PRD 만 닫힌 것으로 본다
+#dqwatch_max_groups      = 60       # 한 회차에 읽는 묶음 상한 (따라잡기)
+#dqwatch_nmax_fadc       = 20000    # 서브런마다 FADC 파형을 읽는 사건 상한
+#dqwatch_vmem_kb         = 6000000  # ROOT 주소공간 상한 (ulimit -v). cron 은 systemd-run --user 를 믿을 수 없다
+#dqwatch_realert_h       = 6        # 알림이 이어지는 동안 다시 알리는 간격
+#dqwatch_resolve_windows = 10       # OK 창이 이만큼 연속이고
+#dqwatch_resolve_min     = 60       # 마지막 비-OK 창 끝에서 이만큼(분) 지났으면 dq_resolved
+#dqwatch_fast_factor     = 2.5      # 알람폭의 이 배를 넘으면 연속 2 창으로 알린다
+#dqwatch_qa_groups       = 3        # 새 런의 첫 묶음 수 (런 QA, 연속 2 창으로 알린다)
+#dqwatch_provisional_groups = 30    # 새 cfgid 의 잠정 기준을 만드는 묶음 수 (잠정 기준으로는 경고까지만)
+#dqwatch_intermittent_n  = 2        # 24 시간 안 짧은 이상 구간이 이만큼이면 dq_intermittent
+#dqwatch_noprog_max      = 6
+#dqwatch_lock_stuck_min  = 30
 
 # ---------------------------------------------------------------------
 #  minerwatch -- ssh 로그인 감시 (scripts/minerwatch.sh, cron */10, 2026-12-14 §11.249)
