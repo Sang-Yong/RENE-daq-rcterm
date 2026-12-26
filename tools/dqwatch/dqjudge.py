@@ -21,6 +21,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import statistics
 import sys
 import time
@@ -41,6 +42,7 @@ HINTS = {
     'gtrig':  '트리거 구성이 바뀌었다 -- 트리거 다중도 판단 고장(11.246) · 설정. faultwatch --status 도 볼 것',
     'ggap':   '사건 사이에 긴 공백 -- DAQ 정지·USB·트리거 없음. 감시자 로그를 볼 것',
     'gempty': 'PRD 파일이 있는데 사건이 0 이다 -- 후처리(merge) 손실 · SADC 가 FADC 를 못 따라감(2026-12-05 run 4474 sub 999~1439) · runcheck.sh 로 FADC 대 PRD 사건 수 대조',
+    'gunread': 'PRD 파일을 못 읽었다 (없음 · 깨짐 · Event 트리 없음) -- 후처리가 그 서브런을 못 만들었거나 쓰는 중에 끊겼다. runcheck.sh · badrun.sh --scan --run <런>',
     'gfmt':   'PRD 형식이 묶음 안에서 바뀌었다 (채널 수·F_NDP·문턱) 또는 TrgNum 역행 -- 설정이 런 도중 바뀌었는지',
 }
 
@@ -123,7 +125,7 @@ def load_metrics(path, params):
 
 
 class Work:
-    def __init__(self, a):
+    def __init__(self, a, create=True):
         self.w = a.work
         self.params = load_params(getattr(a, 'params', None))
         self.mfile = getattr(a, 'metrics', None) or os.path.join(HERE, 'metrics.tsv')
@@ -135,21 +137,56 @@ class Work:
         self.prov_n = int(self.params.get('dqwatch_provisional_groups', 30))
         self.qa_groups = int(self.params.get('dqwatch_qa_groups', 3))
         self.int_n = int(self.params.get('dqwatch_intermittent_n', 2))
-        for d in ('fp', 'ref', 'runinfo', 'evidence'):
-            os.makedirs(os.path.join(self.w, d), exist_ok=True)
+        if create:      # status · refstat 는 아무것도 만들지 않는다
+            for d in ('fp', 'ref', 'runinfo', 'evidence'):
+                os.makedirs(os.path.join(self.w, d), exist_ok=True)
 
     def p(self, *x):
         return os.path.join(self.w, *x)
 
-    # ---- 상태
-    def load_state(self):
+    def log(self, msg):
         try:
-            return json.load(open(self.p('state.json')))
+            append(self.p('dqjudge.log'), '%s %s' % (time.strftime('%F %T'), msg))
+        except OSError:
+            pass
+
+    # ---- 상태 (state.json, 직전 판은 state.json.bak)
+    @staticmethod
+    def _read_state(path):
+        try:
+            st = json.load(open(path))
         except (OSError, ValueError):
-            return {'runs': {}, 'keys': {}, 'prov': {}, 'last_digest': 0}
+            return None
+        if not isinstance(st, dict) or not isinstance(st.get('keys'), dict) or not isinstance(st.get('runs'), dict):
+            return None
+        st.setdefault('prov', {})
+        st.setdefault('last_digest', 0)
+        return st
+
+    def load_state(self):
+        """state.json -> 못 읽으면 state.json.bak -> 그것도 없으면 빈 상태 (lost = 예전에 판정한 흔적이 있다)."""
+        st = self._read_state(self.p('state.json'))
+        if st is not None:
+            return st
+        st = self._read_state(self.p('state.json.bak'))
+        if st is not None:
+            if os.path.exists(self.p('state.json')):
+                self.log('★ state.json 을 못 읽어 state.json.bak 으로 이어 간다')
+            return st
+        st = {'runs': {}, 'keys': {}, 'prov': {}, 'last_digest': 0}
+        if os.path.exists(self.p('state.json')) or os.path.exists(self.p('counts.tsv')):
+            st['_lost'] = 1
+        return st
 
     def save_state(self, st):
-        atomic_write(self.p('state.json'), json.dumps(st, ensure_ascii=False, indent=0, sort_keys=True))
+        st = dict(st)
+        st.pop('_lost', None)
+        cur = self.p('state.json')
+        if self._read_state(cur) is not None:          # 읽히는 판만 .bak 으로 (깨진 것으로 좋은 .bak 을 덮지 않는다)
+            tmp = '%s.bak.tmp.%d' % (cur, os.getpid())
+            shutil.copyfile(cur, tmp)
+            os.replace(tmp, cur + '.bak')
+        atomic_write(cur, json.dumps(st, ensure_ascii=False, indent=0, sort_keys=True))
 
     # ---- 런 정보
     def runinfo(self, run):
@@ -232,22 +269,43 @@ def describe(part, ch, ri):
 
 
 def read_fp(W, run):
-    """fp/<run>.tsv -> {grp: {'B': (...), 'v': [(part, ch, metric, value, n), ...]}}"""
+    """fp/<run>.tsv -> ({grp: {'B': {...}, 'v': [(part, ch, metric, value, n), ...]}}, 나쁜 줄 수, 첫 나쁜 줄)
+
+    ★ 줄마다 따로 읽는다 -- 잘린 줄 · 깨진 줄 하나가 그 런 전체의 판정을 멈추지 않게 (나쁜 줄은 건너뛴다).
+    ★ 같은 (묶음, part, 채널, 지표) 가 두 번 들어 있으면 마지막 값만 쓴다 (한 창을 두 번 세지 않는다).
+    """
     g = {}
+    bad, first_bad = 0, ''
     f = W.p('fp', '%s.tsv' % run)
     if not os.path.isfile(f):
-        return g
-    for line in open(f):
+        return g, 0, ''
+    for ln, line in enumerate(open(f, errors='replace'), 1):
         c = line.rstrip('\n').split('\t')
-        if len(c) < 2:
+        if not c or c[0] not in ('B', 'F', 'S', 'G'):
             continue
-        if c[0] == 'B' and len(c) >= 8:
-            gi = int(c[2])
-            g.setdefault(gi, {'v': []})['B'] = {'sub0': int(c[3]), 'sub1': int(c[4]), 'nfiles': int(c[5]), 'nev': int(c[6]), 'live': float(c[7])}
-        elif c[0] in ('F', 'S', 'G') and len(c) >= 7:
-            gi = int(c[2])
-            g.setdefault(gi, {'v': []})['v'].append((c[0], c[3], c[4], fnum(c[5]), int(float(c[6]))))
-    return g
+        try:
+            if c[0] == 'B':
+                if len(c) < 8:
+                    raise ValueError('B 줄 칸 %d' % len(c))
+                gi = int(c[2])
+                B = {'sub0': int(c[3]), 'sub1': int(c[4]), 'nfiles': int(c[5]), 'nev': int(c[6]), 'live': float(c[7])}
+                g.setdefault(gi, {'v': {}})['B'] = B
+            else:
+                if len(c) < 7:
+                    raise ValueError('칸 %d' % len(c))
+                gi = int(c[2])
+                n = int(float(c[6]))
+                v = fnum(c[5])
+                if v is None and c[5].strip().lower() not in ('na', 'nan', 'inf', '-inf'):
+                    raise ValueError('값 %r' % c[5])
+                g.setdefault(gi, {'v': {}})['v'][(c[0], c[3], c[4])] = (v, n)
+        except (ValueError, IndexError) as e:
+            bad += 1
+            if not first_bad:
+                first_bad = '%d 째 줄 (%s) : %s' % (ln, e, line.rstrip('\n')[:120])
+    for gi in g:
+        g[gi]['v'] = [(k[0], k[1], k[2], vn[0], vn[1]) for k, vn in g[gi]['v'].items()]
+    return g, bad, first_bad
 
 
 def combine(kind, items):
@@ -323,23 +381,35 @@ def judge(a):
     pers = W.load_ref()
     cref = W.load_ref(cfgid) if cfgid else {}
     acks = W.acks(now)
-    fp = read_fp(W, run)
+    fp, nbad, first_bad = read_fp(W, run)
     rs = st['runs'].setdefault(run, {'last_group': -1, 'ngroups': 0, 'qa_done': 0})
+    # 상태가 표(counts.tsv)보다 뒤처졌으면 (state 깨짐 · 지움 · .bak 으로 되돌아감) : 이미 판정한 묶음까지는
+    # 조용히 다시 판정한다 (상태 기계만 되살리고 표 · 알림은 다시 내지 않는다). 새 묶음만 알린다.
+    silent_upto = judged_upto(W, run)
+    if silent_upto > rs['last_group']:
+        W.log('★ 상태(run %s 묶음 ..%d)가 표(..%d)보다 뒤처졌다 (state 깨짐 · 지움). 그 사이는 조용히 다시 판정하고 그 뒤만 알린다'
+              % (run, rs['last_group'], silent_upto))
+    else:
+        silent_upto = -1
+    if nbad != rs.get('fp_bad', 0):
+        W.log('★ fp/%s.tsv 의 나쁜 줄 %d 개를 건너뛴다 -- %s' % (run, nbad, first_bad or '-'))
+        rs['fp_bad'] = nbad
     keys = st['keys']
     prov = st['prov'].setdefault(cfgid, {}) if cfgid else {}
     items = {'dq_alarm': [], 'dq_resolved': [], 'dq_intermittent': []}
-    qa_bad = []
+    qa_bad = [dict(key=x) for x in rs.get('qa_bad', [])]      # 런 QA 의 나쁜 열쇠는 회차를 넘어 모은다
     new_groups = sorted(g for g in fp if g > rs['last_group'] and 'B' in fp[g])
-    flags_lines, judged_lines, first_lines, count_lines = [], [], [], []
+    flags_lines, judged_lines, first_lines, count_lines, alert_lines, ep_lines, qa_lines = [], [], [], [], [], [], []
     ref_changed = False
+    tl = None            # 이번 회차에 (조용하지 않게) 판정한 마지막 창 끝 시각 -- 재알림 기준
+    gap_s = W.window_h * 3600
     for gi in new_groups:
         B = fp[gi]['B']
-        if B['nfiles'] <= 0:
-            rs['last_group'] = gi
-            continue
+        silent = gi <= silent_upto
         t = start + B['sub0'] * 60 if start > 0 else now
         t1 = start + (B['sub1'] + 1) * 60 if start > 0 else now
-        qa = rs['ngroups'] < W.qa_groups
+        real = B['nfiles'] > 0          # 못 읽은 파일만 있는 묶음은 g_unread 만 있다. 런 QA · 묶음 셈에 넣지 않는다
+        qa = real and rs['ngroups'] < W.qa_groups
         cnt = {}
         for part, ch, metric, val, n in fp[gi]['v']:
             m = W.M.get(metric)
@@ -347,7 +417,7 @@ def judge(a):
                 continue
             cid = chan_id(part, ch, ri)
             key = '%s:%s:%s' % (part, cid, metric)
-            # 잠정 기준 모으기 (설정 의존 지표, 그 cfgid 에 기준이 아직 없을 때)
+            # 잠정 기준 모으기 (설정 의존 지표, 그 cfgid 에 기준이 아직 없을 때). 정해지면 bless 전까지 안 바뀐다
             if m['cfgdep'] and cfgid and (part, cid, metric) not in cref and val is not None and n > 0:
                 prov.setdefault(key, []).append(val)
                 if len(prov[key]) >= W.prov_n:
@@ -382,10 +452,10 @@ def judge(a):
             else:
                 r = pers.get((part, cid, metric))
             refv = r['ref'] if r else None
+            provis = bool(r) and r.get('status') == 'provisional'
             level, d, mult, fast = evaluate(m, v, refv)
-            if level == 'ALARM' and r and r['status'] == 'provisional':
-                level = 'WARN'          # 잠정 기준으로는 경고까지만
-            k['last'] = {'level': level, 'v': v, 'ref': refv, 't': t1, 'mult': mult, 'sub0': buf[0][4], 'sub1': buf[-1][5]}
+            k['last'] = {'level': level, 'v': v, 'ref': refv, 't': t1, 'mult': mult, 'sub0': buf[0][4], 'sub1': buf[-1][5],
+                         'prov': provis}
             if level == 'NA':
                 if not k['na_since']:
                     k['na_since'] = buf[0][2]
@@ -393,6 +463,8 @@ def judge(a):
                 continue
             k['na_since'] = 0
             k['last_judged'] = t1
+            if not silent:
+                tl = t1
             if k.get('first_run') != run:
                 k['first_run'] = run
                 first_lines.append('%s\t%s\t%d\t%d\t%d' % (run, key, (t1 - start) if start > 0 else -1, nn, len(buf)))
@@ -407,10 +479,20 @@ def judge(a):
                     part, ch, cid, metric, v, '-' if refv is None else '%.5g' % refv, level, mult or 0))
             desc = {'key': key, 'what': describe(part, ch, ri), 'name': m['name'], 'metric': metric, 'v': v, 'ref': refv,
                     'mult': mult, 'mode': m['mode'], 't': buf[0][2], 'sub0': buf[0][4], 'sub1': buf[-1][5],
-                    'hint': m['hint'], 'run': run, 'qa': qa, 'acked': key in acks, 'gi': gi, 'part': part, 'ch': ch}
+                    'hint': m['hint'], 'run': run, 'qa': qa, 'acked': key in acks, 'gi': gi, 'part': part, 'ch': ch,
+                    'prov': provis}
             if level == 'ALARM':
+                # 알람 창 사이 공백(판정 못 함 · 기준 없음)이 상한(dqwatch_window_h)보다 길면 이어 붙이지 않는다
+                if k['ca'] > 0 and k.get('ca_t1') and buf[0][2] - k['ca_t1'] > gap_s:
+                    k['ca'] = 0
+                    k['ep_t'] = 0
                 k['ca'] += 1
+                k['ca_t1'] = t1
                 k['co'] = 0
+                if k['ca'] == 1:
+                    k['ep_t'] = buf[0][2]
+                    k['ep_sub'] = buf[0][4]
+                    k['ep_run'] = run
                 need = m['consec']
                 if fast or qa:
                     need = min(need, 2)
@@ -419,25 +501,24 @@ def judge(a):
                 if k['ca'] >= need and not k['active']:
                     k['active'] = 1
                     k['since'] = k.get('ep_t') or buf[0][2]
+                    k['since_sub'] = k.get('ep_sub', buf[0][4])
+                    k['since_run'] = k.get('ep_run', run)
                     k['last_alert'] = t1
                     desc['since'] = k['since']
+                    desc['since_sub'] = k['since_sub']
+                    desc['since_run'] = k['since_run']
                     items['dq_alarm'].append(desc)
                     # 알람 선언 기록 : 열쇠 · 시작 · 선언(창 끝) 시각 · 배수 -- 되돌려 보기와 사후 점검용
-                    append(W.p('alerts.tsv'), '%s\t%s\t%d\t%s\t%d\t%s\t%d\t%.2f' % (
+                    alert_lines.append('%s\t%s\t%d\t%s\t%d\t%s\t%d\t%.2f' % (
                         run, key, k['since'], fmt_t(k['since']), t1, fmt_t(t1), buf[-1][5], mult or 0))
-                elif k['active'] and t1 - k['last_alert'] >= W.realert_h * 3600:
-                    k['last_alert'] = t1
-                    desc['since'] = k['since']
-                    desc['again'] = True
-                    items['dq_alarm'].append(desc)
-                if k['ca'] == 1:
-                    k['ep_t'] = buf[0][2]
+                if k['active']:
+                    k['desc'] = {x: desc[x] for x in desc if x not in ('acked', 'qa', 'eps', 'again')}
             else:
                 if k['ca'] > 0 and not k['active']:
                     # 짧은 이상 구간 (알람 창 1 ~ need-1 개로 끝남)
-                    ep = {'t': k.get('ep_t', buf[0][2]), 'n': k['ca'], 'run': run}
+                    ep = {'t': k.get('ep_t') or buf[0][2], 'n': k['ca'], 'run': run}
                     k['eps'] = [e for e in k['eps'] if t1 - e['t'] < 86400] + [ep]
-                    append(W.p('episodes.tsv'), '%s\t%s\t%d\t%s\t%d' % (key, run, ep['t'], fmt_t(ep['t']), ep['n']))
+                    ep_lines.append('%s\t%s\t%d\t%s\t%d' % (key, run, ep['t'], fmt_t(ep['t']), ep['n']))
                     if len(k['eps']) >= W.int_n and t1 - k.get('last_int', 0) >= 86400:
                         k['last_int'] = t1
                         desc['eps'] = list(k['eps'])
@@ -449,35 +530,57 @@ def judge(a):
                     if k['active'] and k['co'] >= W.resolve_n:
                         k['active'] = 0
                         desc['since'] = k['since']
+                        desc['since_sub'] = k.get('since_sub', desc['sub0'])
                         items['dq_resolved'].append(desc)
                 else:
                     k['co'] = 0
-        count_lines.append('%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d' % (run, gi, B['sub0'], t, cnt.get('OK', 0), cnt.get('WARN', 0),
-                                                              cnt.get('ALARM', 0), cnt.get('NA', 0)))
+        if cnt or real:
+            count_lines.append('%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d' % (run, gi, B['sub0'], t, cnt.get('OK', 0), cnt.get('WARN', 0),
+                                                                  cnt.get('ALARM', 0), cnt.get('NA', 0)))
         rs['last_group'] = gi
-        rs['ngroups'] += 1
+        if real:
+            rs['ngroups'] += 1
         if rs['ngroups'] >= W.qa_groups and not rs.get('qa_done'):
             rs['qa_done'] = 1
             worst = 'ALARM' if qa_bad else 'OK'
             keysbad = sorted(set(x['key'] for x in qa_bad))
-            append(W.p('runqa.tsv'), '%s\t%s\t%s\t%s\t%s' % (run, time.strftime('%F %T', time.localtime(now)), cfgid,
-                                                              worst, ','.join(keysbad) or '-'))
+            qa_lines.append('%s\t%s\t%s\t%s\t%s' % (run, time.strftime('%F %T', time.localtime(now)), cfgid,
+                                                     worst, ','.join(keysbad) or '-'))
+        rs['qa_bad'] = sorted(set(x['key'] for x in qa_bad)) if not rs.get('qa_done') else []
+        if silent:
+            # 조용히 다시 판정한 묶음 : 상태 기계만 남기고 표 · 알림은 버린다 (이미 낸 것들이다)
+            for lst in (flags_lines, judged_lines, first_lines, count_lines, alert_lines, ep_lines, qa_lines):
+                del lst[:]
+            for ev in items:
+                items[ev] = []
+    # 재알림 묶어 보내기 : 알림 중(접지 않은)인 열쇠 하나라도 재알림 시각이 되면, 알림 중인 열쇠 전부를 한 통에
+    # 싣고 재알림 시각을 함께 맞춘다 (열쇠마다 따로 보내 하루에 수십 통이 되지 않게, 하루 최대 24/realert_h 통).
+    if tl is not None:
+        newk = set(x['key'] for x in items['dq_alarm'])
+        act = [(key, k) for key, k in keys.items() if k.get('active') and key not in acks and k.get('desc')
+               and (k.get('last') or {}).get('level') == 'ALARM']
+        if any(tl - k.get('last_alert', 0) >= W.realert_h * 3600 for key, k in act if key not in newk):
+            for key, k in act:
+                k['last_alert'] = tl
+                if key in newk:
+                    continue
+                d = dict(k['desc'])
+                d.update(again=True, acked=False, qa=False, since=k.get('since', d.get('t', 0)),
+                         since_sub=k.get('since_sub', d.get('sub0', 0)), since_run=k.get('since_run', d.get('run')))
+                items['dq_alarm'].append(d)
     if ref_changed and cfgid:
         W.save_ref(cref, cfgid)
-    for ln in flags_lines:
-        append(W.p('dq_flags.tsv'), ln)
-    for ln in judged_lines:
-        append(W.p('judged.tsv'), ln)
-    for ln in first_lines:
-        append(W.p('firstjudge.tsv'), ln)
-    for ln in count_lines:
-        append(W.p('counts.tsv'), ln)
+    for fn, lines in (('dq_flags.tsv', flags_lines), ('judged.tsv', judged_lines), ('firstjudge.tsv', first_lines),
+                      ('counts.tsv', count_lines), ('alerts.tsv', alert_lines), ('episodes.tsv', ep_lines),
+                      ('runqa.tsv', qa_lines)):
+        for ln in lines:
+            append(W.p(fn), ln)
     events = []
     for ev in ('dq_alarm', 'dq_resolved', 'dq_intermittent'):
         lst = [x for x in items[ev] if not x['acked']]
         for x in items[ev]:
             if x['acked']:
-                append(W.p('dqjudge.log'), '%s 접어 둠(ack) %s %s' % (time.strftime('%F %T'), ev, x['key']))
+                W.log('접어 둠(ack) %s %s' % (ev, x['key']))
         if lst:
             events.append(write_event(W, ev, run, lst, ri, now))
     st['runs'][run] = rs
@@ -489,6 +592,18 @@ def judge(a):
     for e in events:
         print('EVENT\t' + e[0] + '\t' + e[2])
     print('JUDGED run %s groups %d (last %d)' % (run, len(new_groups), rs['last_group']))
+
+
+def judged_upto(W, run):
+    """counts.tsv 에 남은 이 런의 마지막 판정 묶음 (없으면 -1)."""
+    f = W.p('counts.tsv')
+    best = -1
+    if os.path.isfile(f):
+        for line in open(f, errors='replace'):
+            c = line.split('\t')
+            if len(c) >= 2 and c[0] == run and c[1].lstrip('-').isdigit():
+                best = max(best, int(c[1]))
+    return best
 
 
 def fmtv(x, mode):
@@ -520,15 +635,33 @@ def write_event(W, ev, run, lst, ri, now):
         L.append('★ 새 런 %s 의 첫 묶음이 기준과 다르다. 하드웨어를 만진 뒤라면 그 작업이 바꾼 것이다.' % run)
         L.append('  의도한 변화면 : scripts/dqwatch.sh --bless --run %s --from <S> --to <E> --part <fadc|sadc|glob|cfg> --reason "<사유>"' % run)
         L.append('')
-    L.append('%-28s %-34s %10s %10s %8s  %s' % ('무엇이', '지표', '기준', '지금', '배수', '언제부터 (런 서브런 시각)'))
+    L.append('%-28s %-34s %10s %10s %8s  %s' % ('무엇이', '지표', '기준', '지금', '배수', '런 · 서브런 (시작 · 선언) · 시작 시각'))
+    nprov = 0
     for x in lst:
         since = x.get('since', x['t'])
-        L.append('%-28s %-34s %10s %10s %8s  run %s sub %d-%d  %s%s' % (
+        if ev == 'dq_alarm':
+            ss = x.get('since_sub', x['sub0'])
+            srun = x.get('since_run', x['run'])
+            where = 'run %s sub %s 시작 · %d %s' % (
+                x['run'], ss if str(srun) == str(x['run']) else '%s(run %s)' % (ss, srun),
+                x['sub1'], '지금' if x.get('again') else '선언')
+        else:
+            where = 'run %s sub %d-%d' % (x['run'], x['sub0'], x['sub1'])
+        tail = ''
+        if x.get('again'):
+            tail += ' (6 시간 재알림)'
+        if x.get('prov'):
+            nprov += 1
+            tail += ' (잠정 기준 — 이 설정의 첫 %d 묶음, 사람 승인 전)' % W.prov_n
+        L.append('%-28s %-34s %10s %10s %8s  %s  %s%s' % (
             x['what'], x['name'] + ' [' + x['metric'] + ']', fmtv(x['ref'], x['mode']), fmtv(x['v'], x['mode']),
-            '-' if x['mult'] is None else 'x%.1f' % x['mult'], x['run'], x['sub0'], x['sub1'], fmt_t(since),
-            ' (6 시간 재알림)' if x.get('again') else ''))
+            '-' if x['mult'] is None else 'x%.1f' % x['mult'], where, fmt_t(since), tail))
         if ev == 'dq_intermittent':
             L.append('    짧은 구간 : ' + ', '.join('%s (%d 창)' % (fmt_t(e['t']), e['n']) for e in x.get('eps', [])))
+    if nprov:
+        L.append('')
+        L.append('★ 잠정 기준 %d 줄 : 이 설정(cfgid %s)의 첫 %d 묶음 중앙값이다. 사람이 확인하면 :' % (nprov, ri.get('cfgid', '?'), W.prov_n))
+        L.append('  scripts/dqwatch.sh --bless --run <R> --from <S> --to <E> --part cfg --reason "<사유>"')
     L.append('')
     L.append('배수 = 기준에서 벗어난 양 / 경고폭 (허용폭 표 tools/dqwatch/metrics.tsv). rel 지표의 기준·지금은 값 그대로, 벗어난 양은 비율')
     L.append('')
@@ -600,8 +733,84 @@ def na_lines(na, now, maxn=12):
     return out[:maxn] + (['... (그 밖 %d 줄)' % (len(out) - maxn)] if len(out) > maxn else [])
 
 
+def prov_line(W, st):
+    """마지막 런 설정(cfgid)의 잠정 기준 수와 승인 안내. 없으면 빈 문자열."""
+    runs = sorted(st.get('runs', {}), key=lambda x: int(x) if str(x).isdigit() else -1)
+    if not runs:
+        return ''
+    run = runs[-1]
+    ri = W.runinfo(run)
+    cf = ri.get('cfgid')
+    if not cf:
+        return ''
+    n = sum(1 for v in W.load_ref(cf).values() if v['status'] == 'provisional')
+    if not n:
+        return ''
+    return ('잠정 기준 %d 개 (cfgid %s, 사람 승인 전 -- 알람은 나간다) : '
+            'scripts/dqwatch.sh --bless --run %s --from <S> --to <E> --part cfg --reason "…" 로 승인' % (n, cf, run))
+
+
+def collect_lines(a, now):
+    """요약 첫머리 '수집 상태' : (줄 목록, 제목 꼬리). heartbeat 를 못 읽어도 줄은 만든다."""
+    hbf = getattr(a, 'hb', None) or os.environ.get('DQWATCH_HB') or '/Data/LOG/rcterm.hb'
+    hb = {}
+    try:
+        for line in open(hbf, errors='replace'):
+            if '=' in line:
+                k, v = line.rstrip('\n').split('=', 1)
+                hb[k.strip()] = v.strip()
+    except OSError:
+        hb = None
+    sup = os.environ.get('DQWATCH_SUP_ALIVE')
+    if sup is None:
+        try:
+            import subprocess
+            sup = '1' if subprocess.run(['pgrep', '-x', 'rcsupervisor'], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL).returncode == 0 else '0'
+        except OSError:
+            sup = '?'
+    supt = {'1': '감시자 살아 있음', '0': '감시자 없음'}.get(sup, '감시자 확인 못 함')
+    running = False
+    if hb is None:
+        l1 = '수집 : heartbeat 를 읽지 못함 (%s) · %s' % (hbf, supt)
+    else:
+        try:
+            age = now - int(float(hb.get('time', '0')))
+        except ValueError:
+            age = -1
+        ph = hb.get('phase', '?')
+        rate = ''
+        d0 = hb.get('daq0', '')
+        if ' ar=' in d0:
+            rate = ' · FADC %s Hz' % d0.split(' ar=', 1)[1].split()[0]
+        running = ph == 'running' and 0 <= age <= 600
+        agetxt = ('%.0f 분 전' % (age / 60.0)) if 0 <= age < 7200 else ('%.0f 시간 전' % (age / 3600.0)) if age >= 0 else '시각 모름'
+        if running:
+            l1 = '수집 : run %s running sub %s%s · %s' % (hb.get('run', '?'), hb.get('subrun', '?'), rate, supt)
+        else:
+            l1 = '수집 : 서 있음 — heartbeat phase=%s run %s (%s) · %s' % (ph, hb.get('run', '?'), agetxt, supt)
+    L = [l1]
+    tailtxt = ''
+    hold = W_params_hold(a)
+    if hold and os.path.exists(hold):
+        try:
+            hh = (now - os.stat(hold).st_mtime) / 3600.0
+            first = (open(hold, errors='replace').readline().strip())[:80]
+        except OSError:
+            hh, first = 0, ''
+        L.append('★ 멈춤 파일이 있습니다 (%.0f 시간째) — 자동 재기동이 꺼져 있습니다. 내용 : %s' % (hh, first))
+        if not running:
+            tailtxt = ' (수집 서 있음 · hold %.0f 시간)' % hh
+    return L, tailtxt
+
+
+def W_params_hold(a):
+    p = load_params(getattr(a, 'params', None))
+    return p.get('chain_hold_file', '/Data_ssd/LOG/chainwatch.hold')
+
+
 def status(a):
-    W = Work(a)
+    W = Work(a, create=False)
     now = now_epoch(a)
     st = W.load_state()
     acks = W.acks(now)
@@ -609,6 +818,9 @@ def status(a):
     pers = W.load_ref()
     parts = sorted(set(k[0] for k in pers))
     print('  기준(persistent) : %s' % (('부분 ' + ' '.join(parts) + ' · 열쇠 %d' % len(pers)) if pers else '★ 없음 -- 런을 넘는 지표를 판정하지 않는다 (--bless 로 만든다)'))
+    pl = prov_line(W, st)
+    if pl:
+        print('  ' + pl)
     for run, rs in sorted(st.get('runs', {}).items(), key=lambda x: int(x[0]))[-2:]:
         ri = W.runinfo(run)
         cr = W.load_ref(ri.get('cfgid')) if ri.get('cfgid') else {}
@@ -657,7 +869,8 @@ def digest(a):
             if len(c) >= 8 and c[3].lstrip('-').isdigit() and int(c[3]) >= since:
                 for i, lv in enumerate(('OK', 'WARN', 'ALARM', 'NA')):
                     cnt[lv] += int(c[4 + i])
-    L = ['지난 24 시간 판정 창 : OK %d · WARN %d · ALARM %d · 판정 못 함(NA) %d' % (cnt['OK'], cnt['WARN'], cnt['ALARM'], cnt['NA'])]
+    CL, ctail = collect_lines(a, now)
+    L = CL + ['지난 24 시간 판정 창 : OK %d · WARN %d · ALARM %d · 판정 못 함(NA) %d' % (cnt['OK'], cnt['WARN'], cnt['ALARM'], cnt['NA'])]
     tot, ok, na = coverage(W, st, now)
     L.append('판정 범위(coverage) : %d / %d 열쇠 (%.0f %%)' % (ok, tot, 100.0 * ok / tot if tot else 0))
     act = sorted(key for key, k in st.get('keys', {}).items() if k.get('active'))
@@ -666,20 +879,23 @@ def digest(a):
     if os.path.isfile(W.p('episodes.tsv')):
         for line in open(W.p('episodes.tsv')):
             c = line.rstrip('\n').split('\t')
-            if len(c) >= 5 and int(c[2]) >= since:
+            if len(c) >= 5 and c[2].isdigit() and int(c[2]) >= since:
                 eps.append('%s %s (%s 창)' % (c[0], c[3], c[4]))
     L.append('짧은 이상 구간 : ' + ('; '.join(eps[:20]) if eps else '없음'))
     acks = W.acks(now)
     L.append('접어 둔 것 : ' + (' '.join('%s(~%s)' % (k, fmt_t(v['until'])) for k, v in acks.items()) if acks else '없음'))
     pers = W.load_ref()
     L.append('기준(persistent) : ' + ('열쇠 %d' % len(pers) if pers else '★ 없음'))
+    pl = prov_line(W, st)
+    if pl:
+        L.append(pl)
     L.extend(na_lines(na, now, 20))
     L.append('')
     L.append('★ 이 요약이 오지 않는 날은 감시가 멎은 것이다. 상태 : scripts/dqwatch.sh --status')
     ed = W.p('evidence', time.strftime('%Y%m%d-%H%M%S', time.localtime(now)) + '_dq_digest')
     os.makedirs(ed, exist_ok=True)
     atomic_write(os.path.join(ed, 'detail.txt'), '\n'.join(L) + '\n')
-    msg = '일일 요약 : WARN %d · ALARM %d · 알림 중 %d · coverage %.0f %%' % (cnt['WARN'], cnt['ALARM'], len(act), 100.0 * ok / tot if tot else 0)
+    msg = '일일 요약 : WARN %d · ALARM %d · 알림 중 %d · coverage %.0f %%%s' % (cnt['WARN'], cnt['ALARM'], len(act), 100.0 * ok / tot if tot else 0, ctail)
     st['last_digest'] = now
     W.save_state(st)
     if a.events:
@@ -694,7 +910,10 @@ def bless(a):
     now = now_epoch(a)
     run = str(a.run)
     ri = W.runinfo(run)
-    fp = read_fp(W, run)
+    fp, nbad, first_bad = read_fp(W, run)
+    if not any(g.get('B') for g in fp.values()):
+        print('★ fp/%s.tsv 에 묶음이 없다 -- 먼저 지문을 뽑을 것 : scripts/dqwatch.sh --seed --run %s --from %d --to %d' % (run, run, a.frm, min(a.to, 99999)))
+        return
     want = {'fadc': ('F',), 'sadc': ('S',), 'glob': ('G',), 'all': ('F', 'S', 'G'), 'cfg': ('F', 'S', 'G')}[a.part]
     vals = {}
     for gi, g in fp.items():
@@ -764,7 +983,10 @@ def unack(a):
 
 
 def refstat(a):
-    W = Work(a)
+    W = Work(a, create=False)
+    if not os.path.isdir(W.p('ref')):
+        print('기준 폴더 없음 (%s)' % W.p('ref'))
+        return
     for f in sorted(os.listdir(W.p('ref'))):
         if f.endswith('.tsv'):
             n = sum(1 for line in open(W.p('ref', f)) if not line.startswith('#'))
@@ -787,6 +1009,7 @@ def main():
     ap.add_argument('--who', default=os.environ.get('USER', '?'))
     ap.add_argument('--key')
     ap.add_argument('--until')
+    ap.add_argument('--hb')
     a = ap.parse_args()
     if a.cmd in ('judge', 'bless') and not a.run:
         ap.error('--run 이 필요하다')
