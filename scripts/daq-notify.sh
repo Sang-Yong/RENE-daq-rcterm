@@ -38,6 +38,10 @@
 #                      알람 + 메일, 기본 전문가 목록 (params 에 mail_expert_events 가 있으면 거기에 넣을 것)
 #     trigger_fault_resolved  위 지표가 정상으로 돌아왔다. 메일 한 번
 #     faultwatch_stuck faultwatch 가 여러 회차 연속 서브런을 못 읽어 감시가 멎었다. 책임자만 (전문가 목록에 넣지 말 것)
+#     watchdog_stale   ★ 감시의 감시 (2026-12-27) : cron 감시 스크립트의 성공 표식(/Data_ssd/LOG/watchdog/<이름>.ok)이
+#                      허용 나이보다 낡았다 -- 그 감시가 조용히 멎었다. 또는 postrun 이 수집보다 크게 뒤처졌다(postrun_lag).
+#                      chainwatch 가 보내고, chainwatch 자신이 멎은 것은 netsync 가 보낸다. 기본 both(알람+메일), 책임자만
+#                      (전문가 목록에 넣지 말 것). 한 회차에 여럿이 낡으면 한 통으로 묶는다 (위 300 초 도배 방지)
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -90,7 +94,7 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [rotate]=mail [resumed]=mail [backup_session]=mail [websummary]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
-                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail )
+                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -134,6 +138,7 @@ load_params() {
          on_trigger_fault)   ON[trigger_fault]=$v ;;
          on_trigger_fault_resolved) ON[trigger_fault_resolved]=$v ;;
          on_faultwatch_stuck) ON[faultwatch_stuck]=$v ;;
+         on_watchdog_stale)  ON[watchdog_stale]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -265,6 +270,7 @@ build_body() {
          case "$EVENT" in
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
+            watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -363,6 +369,17 @@ build_body() {
             echo "  트리거 고장 감시(scripts/faultwatch.sh)가 서브런을 못 읽고 있다. 수집과는 별개지만 그동안 고장을 못 본다."
             echo "  1) scripts/faultwatch.sh --status   2) /Data_ssd/LOG/faultwatch/build/extract.log (ROOT·매크로 컴파일)"
             echo "  3) SADC 원시 파일이 늦게 쓰이는지 (ls -t /Data_ssd/RAW/<런>/SADC_* | head) -- 진전이 생기면 저절로 풀린다" ;;
+         watchdog_stale)
+            echo "  ★ cron 으로 도는 감시 스크립트가 허용 나이 동안 회차를 제대로 마치지 못했다 (위 '감시의 감시' 표의 이름)."
+            echo "  침묵은 정상이 아니다 -- 그 감시가 지켜야 할 것(메일·시트·트리거 고장·보안·웹 발행)이 그동안 안 보인다."
+            echo "  올해 이렇게 멎은 일 : 메일 인증 실패 11 일 · 웹 발행 27 일 · faultwatch 9 시간 50 분 · tailfinish 한 달 (CLAUDE.md 11.212 · 11.245 · 11.247 · 11.251)"
+            echo "  1) 그 스크립트의 상태 :  scripts/<이름>.sh --status   (websummary 는 tools/monitor/websummary.sh --status)"
+            echo "  2) 로그 끝 :  /Data_ssd/LOG/<이름>.log  (faultwatch 는 /Data_ssd/LOG/faultwatch/faultwatch.log, 위 표의 '로그')"
+            echo "  3) 잠금에 막혔나 :  fuser -v <잠금 파일>   (알람 루프가 잠금 fd 를 물려받은 12-25 사고 -- 그 pid 를 보고 판단)"
+            echo "  4) cron 이 사는지 :  crontab -l | grep <이름>   (줄을 일부러 뺐으면 이 알림은 다시 오지 않는다)"
+            echo "  5) postrun_lag 이면 postrun pane 이 사는지 · /scratch 마운트 :  scripts/chainwatch.sh --status"
+            echo "  표 전체 :  scripts/chainwatch.sh --status  (감시의 감시 표).  고치면 다음 회차에 표식이 갱신되고 로그에 '해소' 가 남는다"
+            echo "  알람을 끄려면 :  scripts/daq-alarm.sh --silence" ;;
          rotate)
             echo "  정상적인 런 교체다. 할 일은 없다."
             echo "  계수율이 이전 런과 크게 다르면 그때만 볼 것 (위 '런 교체 상세')." ;;
