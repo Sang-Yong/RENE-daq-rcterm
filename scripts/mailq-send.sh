@@ -300,6 +300,14 @@ process_queue() {
 			FAILED=$((FAILED+1)); NETFAIL=1
 			rm -f "$snd.out" 2>/dev/null
 			break
+		elif [ "$rc" -eq 7 ]; then
+			#  ★ 운영 사본이 아니라 send_mail 이 보내지 않았다 (rc 7, 2026-12-27 ops-guard). 메일 잘못이 아니다 --
+			#    세지 않고 큐에 둔 채 이 회차를 끝낸다 (운영 사본의 mailq-send 가 보낸다)
+			mv -f "$snd" "${snd%.sending}.mail" 2>/dev/null
+			log "운영 사본이 아니라 보내지 않음 (rc=7, 횟수에 세지 않음) : $subj -- 이 회차는 여기서 멈춘다"
+			NETFAIL=1
+			rm -f "$snd.out" 2>/dev/null
+			break
 		elif [ "$rc" -eq "$AUTHRC" ]; then
 			#  ★ 인증 실패(비밀번호 거부)도 세지 않는다. 메일 잘못이 아니다 -- failed/ 로 보내면 큐가 통째로 사라진다.
 			#    두 큐가 같은 계정이므로 다른 큐도 이 회차는 시도하지 않는다.

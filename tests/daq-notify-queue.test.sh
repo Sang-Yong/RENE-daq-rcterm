@@ -10,6 +10,7 @@ NT=$DIR/scripts/daq-notify.sh
 MQ=$DIR/scripts/mailq-send.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -170,6 +171,20 @@ out=$(env -u DRILL_FLAG "$NT" --params "$P.df" chain_down --msg "키" --dry-run 
 check "params 경로의 플래그로 드릴 판정" 'printf "%s" "$out" | grep -q "메일 -> routine : \[DRILL\] chain_down - 키"'
 out=$("$NT" --params "$P.df" chain_down --msg "환경" --dry-run 2>&1)
 check "환경변수가 이긴다 (없는 파일 -> 드릴 아님)" 'printf "%s" "$out" | grep -q "메일 -> both : chain_down - 환경"'
+
+echo "[15] 운영 사본이 아니면 (2026-12-27 ops-guard) 보내지도 운영 큐에 쌓지도 않는다"
+echo "/nonexistent/ops-repo" > "$T/ops-mark.other"
+reset; DAQ_OPS_MARK="$T/ops-mark.other" FAKE_RC=0 "$NT" --params "$P" chain_down --msg "운영 아님" >/dev/null 2>&1
+check "메일기 안 부름"          '[ "$(ncall)" = 0 ]'
+check "큐 0"                    '[ "$(nq)" = 0 ]'
+check "로그에 사유"             'grep -F "운영 사본 아님" "$NOTIFY_LOG" | grep -qF "큐에도 안 쌓음"'
+reset; printf 'net=down
+' > "$T/netsync.state"; DAQ_OPS_MARK="$T/ops-mark.other" "$NT" --params "$P" chain_down --msg "운영 아님 망단절" >/dev/null 2>&1
+check "망 단절이어도 큐 0"      '[ "$(nq)" = 0 ]'
+reset; FAKE_RC=7 "$NT" --params "$P" chain_down --msg "rc7" >/dev/null 2>&1
+check "send_mail rc 7 -> 큐 0"  '[ "$(nq)" = 0 ] && grep -qF "send_mail rc 7" "$NOTIFY_LOG"'
+reset; DAQ_OPS_MARK="$T/ops-mark.other" DAQ_ALLOW_NONOPS=1 FAKE_RC=0 "$NT" --params "$P" chain_down --msg "풀림" >/dev/null 2>&1
+check "DAQ_ALLOW_NONOPS=1 -> 가짜 메일기 부름" '[ "$(ncall)" = 1 ]'
 
 echo; echo "PASS $PASS  FAIL $FAIL"
 [ "$FAIL" -eq 0 ]

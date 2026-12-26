@@ -16,6 +16,7 @@ chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "기대 '$3' / 실제 '$
 setup() {                 # $1 = 가짜 발송기의 종료코드
 	T=$(mktemp -d); Q="$T/MAILQ"; mkdir -p "$Q"
 	export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+	export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 	export MAILQ_AUTH_STATE="$T/authfail"      # ★ 운영 /Data_ssd/LOG/mailq-send.authfail 에 닿지 않게
 	export MAILQ_ALARM="$T/fake_alarm.sh"        # ★ 운영 알람에 닿지 않게
 	printf '#!/bin/bash\necho "ALARM $*" >> "%s/alarm.calls"\nexit 0\n' "$T" > "$T/fake_alarm.sh"; chmod +x "$T/fake_alarm.sh"
@@ -86,7 +87,7 @@ else bad "본문이 어긋났다" "$(echo "$BODY" | tr '\n' '|')"; fi
 teardown
 
 echo ""; echo "[3] 발송 실패는 큐에 남기고 다음 회차에 다시 시도한다"
-setup 7
+setup 6   # ★ 7 은 2026-12-27 부터 "운영 사본 아님" (세지 않음). 세는 실패는 6
 mkmail a "실패할 것" routine "본문"
 run_sut
 chk "종료코드 0 (죽지 않는다)" "$RC" "0"
@@ -102,7 +103,7 @@ chk "큐에서 빠졌다" "$(nq)" "0"
 teardown
 
 echo ""; echo "[4] 실패했다가 성공하면 sent/ 로 간다"
-setup 7
+setup 6   # (7 -> 6, 위와 같은 이유)
 mkmail a "나중에 성공" routine "본문"
 run_sut
 chk "일단 실패로 남았다" "$(nq)" "1"
@@ -191,7 +192,7 @@ teardown
 echo ""; echo "[12] cron 환경(env -i)에서도 돈다"
 setup 0
 mkmail a "cron" routine "본문"
-env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" NETSYNC_STATE="$NETSYNC_STATE" \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" NETSYNC_STATE="$NETSYNC_STATE" \
 	MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" \
 	MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.mailq.lock" \
 	bash "$SUT" > "$T/out.txt" 2>&1
@@ -369,10 +370,10 @@ echo ""; echo "[15c] cron 환경 (env -i, cd /) 에서 --status · --dry-run"
 setup 0
 mkmail a "크론" routine "본문"
 printf 'first=%s\nlast=%s\ncount=3\nalarmed=0\nreply=535 x\n' "$(( $(date +%s) - 7300 ))" "$(date +%s)" > "$MAILQ_AUTH_STATE"
-out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" NETSYNC_STATE=/nonexistent bash "$SUT" --status 2>&1); rc=$?
+out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" NETSYNC_STATE=/nonexistent bash "$SUT" --status 2>&1); rc=$?
 chk "--status rc 0" "$rc" "0"
 if printf '%s' "$out" | grep -q '★ 메일 인증 실패 2 시간 1 분째'; then ok "cron 환경 --status ★ 2 시간째"; else bad "cron --status" "$out"; fi
-out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.l" NETSYNC_STATE=/nonexistent bash "$SUT" --dry-run 2>&1); rc=$?
+out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.l" NETSYNC_STATE=/nonexistent bash "$SUT" --dry-run 2>&1); rc=$?
 chk "--dry-run rc 0" "$rc" "0"
 chk "cron 환경 --dry-run 이 발송기를 불렀다" "$(ncall)" "1"
 teardown
@@ -439,6 +440,18 @@ chk "poison 은 큐에 남고 1 회로 셌다" "$(cat "$Q"/a0.try 2>/dev/null ||
 for i in 2 3 4 5; do run_sut; done
 chk "5 회 뒤 poison 은 failed/" "$(nfail)" "1"
 chk "큐가 비었다" "$(nq)" "0"
+teardown
+
+echo ""; echo "[ops] send_mail rc 7 (운영 사본 아님, 2026-12-27) : 세지 않고 큐에 둔 채 그 회차를 끝낸다"
+setup 7
+mkmail b1 "운영 아님 1" routine "본문"; mkmail b2 "운영 아님 2" routine "본문"
+run_sut
+chk "rc 0"                               "$RC" "0"
+chk "한 통만 시도하고 멈춘다"            "$(ncall)" "1"
+chk "두 통 다 큐에 남는다"               "$(nq)" "2"
+chk "시도 횟수에 안 센다 (.try 없음)"    "$(ls "$Q"/*.try 2>/dev/null | wc -l)" "0"
+chk "failed/ 로 안 간다"                 "$(nfail)" "0"
+chk "로그에 사유"                        "$(grep -c 'rc=7' "$T/mailq.log")" "1"
 teardown
 
 echo ""

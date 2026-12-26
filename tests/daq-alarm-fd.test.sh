@@ -12,6 +12,7 @@ bad() { FAIL=$((FAIL+1)); echo "FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 T=$(mktemp -d)
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식 없음 = 예전 동작 (2026-12-27 ops-guard). 아래 [5] 에서 다른 경로를 본다
 LPID=""
 cleanup() { [ -n "$LPID" ] && kill "$LPID" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
@@ -52,6 +53,24 @@ chk "두 번째 raise 는 also 줄만" 'grep -q "^also=" "$T/alarm.state" && [ "
 for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$LPID" 2>/dev/null || break; sleep 0.3; done
 chk "--silence 뒤 루프 종료" '! kill -0 "$LPID" 2>/dev/null'
 chk "--silence 뒤 상태 파일 없음" '[ ! -e "$T/alarm.state" ]'
+LPID=""
+
+# [5] 운영 표식이 다른 저장소를 가리키면 (이 사본은 운영 아님) 소리 루프를 띄우지 않는다 (2026-12-27 ops-guard)
+echo "/nonexistent/ops-repo" > "$T/ops-mark.other"
+out=$(DAQ_OPS_MARK="$T/ops-mark.other" "$ALARM" --params "$T/p.params" --raise "운영 아님 시험" 2>&1); rc=$?
+chk "운영 아님 : rc 0"                 '[ $rc -eq 0 ]'
+chk "운영 아님 : 거부 문구"            'printf "%s" "$out" | grep -qF "운영 사본이 아니라 소리를 내지 않는다"'
+chk "운영 아님 : 상태 파일 안 만듦"    '[ ! -e "$T/alarm.state" ]'
+chk "운영 아님 : 거부 기록"            'grep -qF "daq-alarm 거부 (raise)" "$T/daq-alarm.nonops.log"'
+out=$(DAQ_OPS_MARK="$T/ops-mark.other" "$ALARM" --params "$T/p.params" --status 2>&1)
+chk "--status 에 운영 아님"            'printf "%s" "$out" | grep -qF "운영 아님 -- 실제 알람·메일 잠김"'
+#  표식 = 이 저장소 -> 예전처럼 (소리는 alarm_sound = none 이라 나지 않는다)
+echo "$REPO" > "$T/ops-mark.self"
+DAQ_OPS_MARK="$T/ops-mark.self" "$ALARM" --params "$T/p.params" --raise "운영 시험" > /dev/null 2>&1
+LPID=$(sed -n 's/^pid=//p' "$T/alarm.state" 2>/dev/null | head -1)
+chk "표식 = 이 저장소 : 루프 뜸"       '[ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null'
+"$ALARM" --params "$T/p.params" --silence > /dev/null 2>&1
+for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$LPID" 2>/dev/null || break; sleep 0.3; done
 LPID=""
 
 # [4] 운영 상태 파일 불변

@@ -6,6 +6,7 @@
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식 없음 = 예전 동작 (2026-12-27 ops-guard). 아래 [운영 아님] 에서 다른 경로를 본다
 printf 'smtp_host = smtp.invalid\nsmtp_user = u@example.org\nsmtp_pass = p\nmail_to = boss@example.org\n' > "$T/p"
 PASS=0; FAIL=0
 case_rc() {   # $1=이름 $2=기대 rc $3=단계(connect|send) $4=python 예외 식
@@ -45,6 +46,13 @@ case_rc "SMTPSenderRefused"            6 send    'smtplib.SMTPSenderRefused(553,
 echo "[그 밖]"
 case_rc "인증 실패 = 4"                4 send    'smtplib.SMTPAuthenticationError(535, b"bad creds")'
 case_rc "보냄 = 0"                     0 none    'None'
+echo "[운영 아님 = 7 (2026-12-27 ops-guard) -- 위와 같은 가짜 SMTP 로]"
+echo "/nonexistent/ops-repo" > "$T/ops-mark.other"; echo "$DIR" > "$T/ops-mark.self"
+DAQ_OPS_MARK="$T/ops-mark.other" case_rc "표식 = 다른 저장소 -> 안 보냄"       7 none 'None'
+DAQ_OPS_MARK="$T/ops-mark.self"  case_rc "표식 = 이 저장소 -> 보냄"            0 none 'None'
+DAQ_OPS_MARK="$T/ops-mark.other" DAQ_ALLOW_NONOPS=1 case_rc "DAQ_ALLOW_NONOPS=1 -> 보냄 (가짜 SMTP)" 0 none 'None'
+: > "$T/ops-mark.empty"
+DAQ_OPS_MARK="$T/ops-mark.empty" case_rc "빈 표식 -> 예전처럼 (fail-open)"     0 none 'None'
 
 # ---------------------------------------------------------------------
 #  가짜 SMTP 서버(127.0.0.1, TLS 없음)와 실제로 대화한다. 응답 문구는 12-08 Gmail 실측.

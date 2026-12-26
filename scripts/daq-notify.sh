@@ -86,6 +86,9 @@ NOTIFY_MAILQ=${NOTIFY_MAILQ:-/Data_ssd/LOG/MAILQ}      # 못 보낸 메일을 �
 [ -n "${NOTIFY_ALARM:-}" ] && ALARM=$NOTIFY_ALARM      # 시험용 가짜 알람
 # shellcheck source=/dev/null
 . "$DIR/scripts/netsync-lib.sh" 2>/dev/null || netsync_is_down() { return 1; }
+#  운영 사본이 아니면 메일을 보내지도 운영 큐에 쌓지도 않는다 (scripts/ops-guard-lib.sh, 2026-12-27). 없으면 예전처럼
+# shellcheck source=/dev/null
+. "$DIR/scripts/ops-guard-lib.sh" 2>/dev/null || { ops_guard_blocked() { return 1; }; ops_guard_line() { echo "운영 표식 : (ops-guard-lib.sh 없음)"; }; }
 type drill_active >/dev/null 2>&1 || { drill_active() { return 1; }; drill_flag_param() { :; }; }
 
 declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
@@ -378,6 +381,8 @@ build_body() {
             echo "  3) 잠금에 막혔나 :  fuser -v <잠금 파일>   (알람 루프가 잠금 fd 를 물려받은 12-25 사고 -- 그 pid 를 보고 판단)"
             echo "  4) cron 이 사는지 :  crontab -l | grep <이름>   (줄을 일부러 뺐으면 이 알림은 다시 오지 않는다)"
             echo "  5) postrun_lag 이면 postrun pane 이 사는지 · /scratch 마운트 :  scripts/chainwatch.sh --status"
+            echo "  ※ 망 단절 · /scratch 빠짐 · 드릴 중에는 그것에 기대는 이름(표의 needs)을 판정하지 않는다 -- 이 알림은 그 밖의 정지다"
+            echo "  ※ 메일 막힘(큐 최고령 · 인증 실패가 ${MAIL_STALL_MIN:-120}분 넘음 -- 인증 실패도 즉시가 아니다)은 소리 알람으로 따로 온다"
             echo "  표 전체 :  scripts/chainwatch.sh --status  (감시의 감시 표).  고치면 다음 회차에 표식이 갱신되고 로그에 '해소' 가 남는다"
             echo "  알람을 끄려면 :  scripts/daq-alarm.sh --silence" ;;
          rotate)
@@ -452,6 +457,9 @@ case "$ACT" in
       [ "$DRILL" -eq 1 ] && SUBJ="[DRILL] $SUBJ"
       if [ "$DRY" -eq 1 ]; then
          echo "[DRY] 메일 -> $WHO : $SUBJ"; echo "--- 본문 ---"; cat "$BODY"
+      elif ops_guard_blocked "$DIR"; then
+         #  ★ 운영 사본이 아니다 (2026-12-27 ops-guard). 보내지도, 운영 큐에 쌓지도 않는다 -- 쌓으면 운영 mailq-send 가 보낸다
+         log "mail 안 보냄 (운영 사본 아님, 큐에도 안 쌓음) : $(ops_guard_line "$DIR")"
       elif netsync_is_down; then
          #  망이 끊긴 것을 이미 안다. 30 초 타임아웃을 기다리지 않고 곧바로 쌓는다.
          if q=$(queue_mail "$WHO" "$SUBJ" "$BODY"); then
@@ -472,6 +480,7 @@ case "$ACT" in
             #  망(5) · 인증(4) · 그 밖은 쌓는다. mailq-send 가 망 복귀 뒤 다시 보낸다.
             case "$rc" in
                2|3) : ;;
+               7) log "mail 안 보냄 (send_mail rc 7 : 운영 사본 아님) -- 큐에도 쌓지 않는다" ;;
                *) if q=$(queue_mail "$WHO" "$SUBJ" "$BODY"); then
                      log "mail queued (rc=$rc) -> $q"; throttle_mark
                   else

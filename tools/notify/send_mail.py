@@ -13,6 +13,10 @@ config/notify.params 를 읽어 SMTP 로 메일 한 통을 보낸다.
 종료코드 : 0 보냄(또는 mail_enable=0) · 2 설정 파일 못 읽음 · 3 필수값 없음 · 4 인증 실패
           5 연결 단계 실패 (망·DNS·타임아웃·연결 끊김) -- 메일 탓이 아니므로 mailq-send 가 세지 않는다
           6 서버가 이 메일을 거부 (550·수신자/발신자 거부 등) -- 다시 보내도 같으므로 센다
+          7 운영 사본이 아니라 보내지 않았다 (2026-12-27, scripts/ops-guard-lib.sh 와 같은 판정).
+            표식 ${DAQ_OPS_MARK:-/Data/LOG/ops-repo.path} 가 있고 그 경로가 이 저장소가 아니면.
+            표식이 없으면 예전처럼 보낸다 (fail-open). DAQ_ALLOW_NONOPS=1 이면 푼다 (가짜 SMTP 시험용).
+            호출자는 '보냈다' 로 읽지 말 것 -- mailq-send 는 세지 않고 큐에 둔다, daq-notify 는 쌓지 않는다
 
 ★ 로그인은 서버가 광고한 방식 중 하나(PLAIN > LOGIN > CRAM-MD5)로 한 번만 시도한다 (2026-12-08).
   smtplib.login() 은 PLAIN 이 535 로 거부되면 같은 연결에서 LOGIN 을 또 시도하는데, Gmail 은
@@ -101,6 +105,20 @@ def recipients(cfg, who):
     return routine
 
 
+def ops_guard():
+    """(상태, 표식 경로, 표식 내용, 이 저장소). 상태 = ops | nonops | nomark. 표식을 못 읽으면 nomark (fail-open)"""
+    mark = os.environ.get("DAQ_OPS_MARK") or "/Data/LOG/ops-repo.path"
+    me = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    try:
+        with open(mark, encoding="utf-8", errors="replace") as fh:
+            want = (fh.readline() or "").strip()
+    except OSError:
+        return "nomark", mark, "", me
+    if not want:
+        return "nomark", mark, "", me
+    return ("ops" if os.path.realpath(want) == me else "nonops"), mark, want, me
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--params", required=True)
@@ -155,6 +173,12 @@ def main():
     if a.dry_run:
         print(f"[DRY] {msg['Subject']}  ->  {msg['To']}  ({host}:{cfg.get('smtp_port','587')})")
         return 0
+
+    state, mark, want, me = ops_guard()
+    if state == "nonops" and os.environ.get("DAQ_ALLOW_NONOPS", "0") != "1":
+        print(f"운영 사본이 아니라 보내지 않는다 (rc 7) : 표식 {mark} -> {want} , 이 판 {me}"
+              f"  -- 제목 : {msg['Subject']}", file=sys.stderr)
+        return 7
 
     port = int(cfg.get("smtp_port", "587") or 587)
     sec = cfg.get("smtp_security", "starttls").strip().lower()
