@@ -7,6 +7,7 @@ SH=$DIR/scripts/reactor-power-log.sh
 FX=$DIR/tests/fixtures/khnp_hanbit_20260915.json
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 PASS=0; FAIL=0; ok(){ PASS=$((PASS+1)); echo "  ok   $1"; }; bad(){ FAIL=$((FAIL+1)); echo "  FAIL $1"; [ $# -gt 1 ] && echo "       $2"; }
 cat > "$T/mail.py" <<'EOF'
 #!/usr/bin/env python3
@@ -60,6 +61,6 @@ grep -q 'SKIP' "$T/e/reactor-power-log.log" && [ ! -f "$T/e/reactor_power.tsv" ]
 # ⑦ --status 가 읽기 전용으로 돈다
 REACTOR_LOG_DIR="$T/a" bash "$SH" --status > "$T/a/status" 2>&1 && grep -q 'fails=0' "$T/a/status" && grep -q '2026-09-16 01:47' "$T/a/status" && ok "--status" || bad "--status" "$(cat "$T/a/status")"
 # ⑧ cron 환경 (env -i)
-mkdir -p "$T/f"; env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" REACTOR_LOG_DIR="$T/f" REACTOR_NET_CHECK=0 REACTOR_PY_ARGS="--fixture $FX --sheet-tsv $T/f/sheet.tsv" bash "$SH" > "$T/f/out" 2>&1
+mkdir -p "$T/f"; env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" REACTOR_LOG_DIR="$T/f" REACTOR_NET_CHECK=0 REACTOR_PY_ARGS="--fixture $FX --sheet-tsv $T/f/sheet.tsv" bash "$SH" > "$T/f/out" 2>&1
 [ -s "$T/f/reactor_power.tsv" ] && ok "cron 환경(env -i)에서 기록" || bad "cron 환경" "$(cat "$T/f/out")"
 echo; echo "PASS $PASS  FAIL $FAIL"; [ "$FAIL" -eq 0 ]

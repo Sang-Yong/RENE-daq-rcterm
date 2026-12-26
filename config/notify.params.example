@@ -192,12 +192,19 @@ chain_hold_file     = /Data_ssd/LOG/chainwatch.hold   # ★ 이 파일이 있으
 #  chainwatch 가 그 나이를 본다 (표 config/watchdog.list, 예시 .example). chainwatch 자신의 표식은 netsync 가 본다(15 분).
 #  ★ 운용 게이트·멈춤 파일과 무관하게 언제나 본다. 상태 : scripts/chainwatch.sh --status 의 '감시의 감시' 표
 #  chain_watchdog_list = config/watchdog.list   # 표 경로 (상대 경로는 저장소 기준). 없으면 내장 표
-chain_postrun_lag_max = 30       # 수집 중 heartbeat 서브런 - 그 런의 PRD 개수가 이보다 크면 (연속 2 회) watchdog_stale postrun_lag.
-                                 #   ★ 동굴 저계수율은 late_wait_min(60 분)까지 PRD 가 늦을 수 있다 -- 거짓 알림이 잦으면 올린다
+chain_postrun_lag_max = 30       # 수집 중 heartbeat 서브런 - 그 런의 PRD 개수가 문턱보다 크면 (연속 2 회) watchdog_stale postrun_lag.
+                                 #   문턱 = max(이 값, config/postrun.params 의 late_wait_min + lag + 5) -- 동굴 저계수율에서는 postrun 이
+                                 #   늦은 SADC 를 late_wait_min 분까지 기다리는 것이 정상이다 (11.245). 운영 params(60 · 6)면 71
 mail_stall_alarm_min = 120       # 메일 큐(mail_queue · /scratch/MAILQ)의 가장 오래된 메일이나 인증 실패 상태가 이 분을 넘으면
                                  #   소리 알람 한 번 + --status · rcmon 에 ★ (메일이 막혔으니 메일로는 알릴 수 없다).
                                  #   큐가 비어도 알람은 스스로 끄지 않는다 (scripts/daq-alarm.sh --silence). 망 단절로 쌓인 큐도 같다.
-                                 #   mail_auth_alarm(위) 과는 따로 돈다
+                                 #   mail_auth_alarm(위) 과는 따로 돈다. ★ 인증 실패도 즉시가 아니라 이 120 분 기준으로 울린다
+mail_failed_window_h = 24        # 두 큐의 failed/(mailq-send 가 5 회 실패 뒤 포기한 것)에 이 시간 안에 새로 들어온 메일이 있으면
+                                 #   같은 소리 알람 한 번 (새 파일이 들어올 때마다). 큐가 비어 위 검사로는 안 보이는 경우다
+#  needs 열(config/watchdog.list) : 망 단절(netsync net=down) · /scratch 빠짐 · 드릴 중에는 그것에 기대는 이름을 판정 보류.
+#  ★ 운영 표식 /Data/LOG/ops-repo.path (DAQ_OPS_MARK) : 운영 저장소 경로 한 줄. 이 저장소가 그 경로가 아니면
+#    daq-alarm 은 소리를 안 내고 send_mail 은 rc 7 로 안 보낸다 (시험·검토 사본에서 실제 알람이 울린 사고, 2026-12-27).
+#    표식이 없으면 예전처럼 동작한다. 만드는 법 : docs/ALARM.md
 
 # ---- 바깥 망 감시 (scripts/netsync.sh, cron */5) ----------------------
 #  키는 없다. 환경변수 NETSYNC_DOWN_CONSEC(기본 2) · NETSYNC_FRESH_SEC(기본 900) 로만 바꾼다.

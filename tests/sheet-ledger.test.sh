@@ -17,6 +17,7 @@ RP=$DIR/tools/reactor/reactor_power_log.py
 FX=$DIR/tests/fixtures
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 PROD_BEFORE=$(ls -l --time-style=+%s /Data_ssd/LOG/sheetledger 2>&1 | md5sum)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
@@ -333,10 +334,10 @@ check "sent(4439) 는 거부 · 그대로"              '[ "$rc" != 0 ] && [ "$(
 python3 -c "import sqlite3; db=sqlite3.connect('$T/run.db'); db.execute('update runcatalog set onlbit=0 where runnum=4460'); db.commit()"
 
 echo "[17] cron 환경 (env -i, cd /) : --status · --flush"
-out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" RENE_SHEET_LEDGER_DIR=$T/led RENE_SHEET_FAKE_DIR=$T/fake \
+out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" RENE_SHEET_LEDGER_DIR=$T/led RENE_SHEET_FAKE_DIR=$T/fake \
       DRILL_FLAG=$T/none REACTOR_LOG_DIR=$T/reactor python3 "$LED" --status 2>&1); rc=$?
 check "--status rc 0 · 네 탭"                  '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$out" | grep -cE "^  (Y2026B|back_up_hdd_log|DAQ_runsummary|KHNP_daily_power) ")" = 4 ]' "$out"
-(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" RENE_SHEET_LEDGER_DIR=$T/led RENE_SHEET_FAKE_DIR=$T/fake \
+(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" RENE_SHEET_LEDGER_DIR=$T/led RENE_SHEET_FAKE_DIR=$T/fake \
       DRILL_FLAG=$T/none REACTOR_LOG_DIR=$T/reactor RENE_SHEET_BACKUP_DIR=$T/bak python3 "$LED" --flush >/dev/null 2>&1); rc=$?
 check "--flush rc 0"                           '[ "$rc" = 0 ]'
 

@@ -168,12 +168,45 @@ faultwatch 9 시간 50 분(§11.251), tailfinish 한 달(§11.245). 감시는 �
            되살아나면 로그에 '해소'. crontab 에 그 줄이 없으면 판정하지 않는다 (일부러 뺀 것).
            표식이 처음부터 없으면 처음 본 시각(.seen.<이름>)부터 잰다 = 배포 뒤 유예
            ★ '운용 중' 게이트 · 멈춤 파일(chainwatch.hold)과 무관하게 언제나 본다
-postrun    수집 중 heartbeat 서브런 - 그 런의 PRD 개수 > chain_postrun_lag_max(30) 가 연속 2 회면 watchdog_stale postrun_lag
+보류       표의 5 째 열 needs (net · nfs · -) : netsync 가 net=down 이면 needs=net 이, /scratch 가 빠지면 needs=nfs 가 '판정 보류'
+           (원인이 이미 따로 알려진 정지 -- 망 단절 · chain_down). 드릴 플래그(drill.active)가 있으면 모두 보류. 멈춤 파일은 보류 사유가 아니다.
+           로그에 '판정 보류' 한 줄, --status 에 '보류 : 망 단절'. 표 파일에 열이 없으면 이름으로 내장 기본값
+           crontab -l 이 실패하면 그 회차는 판정하지 않고 로그는 1 시간에 한 번, --status 에 ★
+postrun    수집 중 heartbeat 서브런 - 그 런의 PRD 개수 > 문턱 이 연속 2 회면 watchdog_stale postrun_lag.
+           문턱 = max(chain_postrun_lag_max(30), config/postrun.params 의 late_wait_min + lag + 5) -- 운영(60, 6) 은 71.
+           동굴 저계수율에서 SADC 를 60 분까지 기다리는 정상 지연을 고장으로 읽지 않으려는 것
 메일 막힘  두 큐(mail_queue · /scratch/MAILQ)의 가장 오래된 메일이나 메일 인증 실패 상태가 mail_stall_alarm_min(120 분)을 넘으면
            소리 알람 한 번 (메일이 막혔으니 메일로는 못 알린다). 큐가 비어도 알람은 스스로 끄지 않는다 -- 로그에 '해소' 만.
-           mail_auth_alarm(mailq-send 의 인증 실패 알람)과는 따로 돈다
+           ★ 인증 실패(535)도 곧바로가 아니라 이 120 분 기준으로 울린다 (mail_auth_alarm = 1 이면 mailq-send 가 따로 먼저 울린다)
+메일 포기  두 큐의 failed/ 에 mail_failed_window_h(24) 시간 안에 새로 들어온 메일(mailq-send 가 5 회 뒤 포기한 것)이 있으면
+           소리 알람 한 번 (사유 : 개수 · 가장 최근 제목). 새 파일이 들어오면 다시. --status 에 ★
+표시       알림·알람을 실제로 낸 회차에만 6 시간 표시(.alert.<이름>)와 '알람 냄' 표시를 남긴다 -- --no-notify 회차나
+           알림·알람이 실패한 회차는 다음 회차가 다시 시도한다
 화면       chainwatch --status 의 '감시의 감시' 표 + '메일 큐' 줄. rcmon 은 /Data_ssd/LOG/watchdog/alerts.txt 의 ★ 줄과
            chainwatch 표식이 15 분 넘게 낡았을 때 한 줄
+```
+
+### 운영 표식 — 시험 사본이 진짜 알람·메일을 내지 못하게 (2026-12-27 추가)
+
+시험·검토자가 가짜를 넘기는 이름을 틀리면(옵션 대신 없는 환경변수 등) 작업 클론에서 돈 스크립트가 **실험실의 진짜 알람을 울린다**
+(§11.212 · §11.231 에 이어 12-27 검토 재현에서 세 번째). 그래서 소리와 메일을 내는 두 곳에 문을 달았다.
+
+```
+표식      ${DAQ_OPS_MARK:-/Data/LOG/ops-repo.path} 한 줄 = 운영 저장소의 절대 경로
+판정      표식이 있고 그 경로(readlink -f)가 지금 도는 스크립트의 저장소가 아니면 '운영 아님'
+           표식이 없거나 비었거나 못 읽으면 예전처럼 (fail-open -- 표식을 안 만든 PC 에서 알람이 사라지지 않게)
+잠그는 것  scripts/daq-alarm.sh --raise · --loop  -> 소리 루프를 띄우지 않고 rc 0, 사유 한 줄 (상태 파일 옆 daq-alarm.nonops.log)
+           tools/notify/send_mail.py 실제 발송   -> 보내지 않고 rc 7 (--dry-run 은 그대로)
+           mailq-send.sh 는 rc 7 을 횟수에 세지 않고 큐에 둔 채 그 회차를 끝낸다 · daq-notify.sh 는 큐에도 쌓지 않고 로그만
+풀기      DAQ_ALLOW_NONOPS=1 (시험 전용 -- 같은 시험이 소리·SMTP 가 가짜인지 먼저 확인할 것)
+화면      daq-alarm.sh --status · chainwatch.sh --status 의 '운영 표식 : <경로> (이 판은 운영 | 운영 아님 -- 실제 알람·메일 잠김 | 표식 없음)'
+```
+
+새 PC · 운영 디렉터리를 옮겼을 때 한 번 :
+
+```bash
+echo /home/frontend/DAQ/RENE-daq-rcterm > /Data/LOG/ops-repo.path      # 운영 저장소 경로로
+scripts/daq-alarm.sh --status | head -1                                   # '이 판은 운영' 이어야 한다
 ```
 
 알림이 오면 : `scripts/<이름>.sh --status` → 로그 끝 → `fuser -v <잠금 파일>` (알람 루프가 잠금을 물려받은 12-25 사고) →

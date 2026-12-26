@@ -15,6 +15,12 @@ CW=$DIR/scripts/chainwatch.sh
 FX=$DIR/tests/fixtures
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
+#  ★ chainwatch 의 메일 막힘 검사가 진짜 daq-alarm · 운영 메일 큐 · 운영 crontab 을 보지 않게 (2026-12-27 검토 B1 : 실험실 알람이 울렸다)
+mkdir -p "$T/cw-iso/mq" "$T/cw-iso/mq2"; : > "$T/cw-iso/crontab"
+printf '#!/bin/bash\necho "$*" >> "%s/cw-iso/alarm.calls"\nexit 0\n' "$T" > "$T/cw-iso/alarm"; chmod +x "$T/cw-iso/alarm"
+export CHAINWATCH_ALARM="$T/cw-iso/alarm" CHAINWATCH_MAILQ="$T/cw-iso/mq" CHAINWATCH_MAILQ_DIRS="$T/cw-iso/mq2" \
+       MAILQ_AUTH_STATE="$T/cw-iso/authfail" WATCHDOG_CRONTAB_FILE="$T/cw-iso/crontab" CHAINWATCH_POSTRUN_PARAMS="$T/cw-iso/none.params"
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -218,7 +224,7 @@ check "상태 파일 그대로 · send-keys 없음"          '[ "$(cat "$ST" 2>/
 
 echo "[C] cron 환경 (env -i)"
 fresh; hb 4432 600 6000 6000; : > "$T/ps.txt"; run
-env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" CHAINWATCH_LOCK=$T/.lock CHAINWATCH_TMUX=$T/bin/tmux \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK CHAINWATCH_ALARM=$CHAINWATCH_ALARM CHAINWATCH_MAILQ=$CHAINWATCH_MAILQ CHAINWATCH_MAILQ_DIRS=$CHAINWATCH_MAILQ_DIRS MAILQ_AUTH_STATE=$MAILQ_AUTH_STATE WATCHDOG_CRONTAB_FILE=$WATCHDOG_CRONTAB_FILE CHAINWATCH_POSTRUN_PARAMS=$CHAINWATCH_POSTRUN_PARAMS PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" CHAINWATCH_LOCK=$T/.lock CHAINWATCH_TMUX=$T/bin/tmux \
    CHAINWATCH_PGREP=$T/bin/pgrep CHAINWATCH_KILL=$T/bin/kill CHAINWATCH_MOUNTPOINT=$T/bin/mountpoint \
    CHAINWATCH_PS=$T/ps.txt CHAINWATCH_DF_FILE=$T/df.txt CHAINWATCH_SUPLOG=$T/sup.log CHAINWATCH_PROC=$T/proc \
    CHAINWATCH_DAQTMUX=$T/bin/daqtmux CHAINWATCH_RCTERM_PARAMS=$T/rcterm.params CHAINWATCH_IDLE_PIDS="103 105" \

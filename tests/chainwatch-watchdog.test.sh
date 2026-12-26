@@ -14,6 +14,9 @@ NT=$DIR/scripts/daq-notify.sh
 LIB=$DIR/scripts/watchdog-lib.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export WATCHDOG_DIR="$T/watchdog"   # ★ 운영 /Data_ssd/LOG/watchdog 에 닿지 않게
+#  ★ 겹 안전 (2026-12-27) : 가짜를 빠뜨려 진짜 daq-notify/daq-alarm/send_mail 에 닿아도 이 사본은 '운영 아님' 이라 소리·메일이 잠긴다
+echo "/nonexistent/ops-repo-for-test" > "$T/ops-mark.other"; export DAQ_OPS_MARK="$T/ops-mark.other"
+export CHAINWATCH_POSTRUN_PARAMS="$T/none.postrun"
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -296,6 +299,132 @@ check "alerts.txt 줄이 화면에"     'printf "%s" "$out" | grep -Fq "감시 �
 touch -d '30 minutes ago' "$WATCHDOG_DIR/chainwatch.ok"
 out=$(RCMON_ALARM_STATE=$T/none timeout 3 bash "$DIR/scripts/rcmon.sh" "$HB" 1 2>/dev/null | head -c 20000)
 check "chainwatch 멎음이 화면에"   'printf "%s" "$out" | grep -Fq "chainwatch 가"'
+
+echo "[24] --alarm 옵션 · --no-notify · 실패 때는 표시를 남기지 않는다 (2 회전)"
+reset; cron_all; fresh_all; hb
+printf 'subject: a\nto: routine\nbody:\nx\n' > "$T/mq1/a.mail"; touch -d '3 hours ago' "$T/mq1/a.mail"
+printf '#!/bin/bash\necho "$*" >> "%s/alarm2.calls"\nexit 0\n' "$T" > "$T/alarm2.sh"; chmod +x "$T/alarm2.sh"; rm -f "$T/alarm2.calls"
+env -u CHAINWATCH_ALARM bash -c '"$0" "$@"' "$CW" --params "$P" --gate on --heartbeat "$HB" --state "$ST" --log "$LOG" --dbfile "$T/none.db" --notify "$T/notify.sh" --alarm "$T/alarm2.sh" >/dev/null 2>&1
+check "--alarm 으로 준 가짜가 불렸다"   'grep -q -- "--raise" "$T/alarm2.calls"'
+check "환경변수 쪽 가짜는 안 불림"      '[ ! -s "$ACALLS" ]'
+reset; cron_all; fresh_all; hb
+printf 'subject: a\nto: routine\nbody:\nx\n' > "$T/mq1/a.mail"; touch -d '3 hours ago' "$T/mq1/a.mail"
+run --no-notify
+check "--no-notify : 알람 안 부름"      '[ ! -s "$ACALLS" ]'
+check "--no-notify : 알람 표시 안 남김" '[ "$(sed -n s/^mail_stall_alarmed=//p "$ST")" != 1 ]'
+run
+check "다음 회차가 알람"                '[ "$(grep -c -- "--raise" "$ACALLS")" = 1 ]'
+reset; cron_all; fresh_all; hb
+printf 'subject: a\nto: routine\nbody:\nx\n' > "$T/mq1/a.mail"; touch -d '3 hours ago' "$T/mq1/a.mail"
+printf '#!/bin/bash\necho "$*" >> "%s"\nexit 1\n' "$ACALLS" > "$T/alarmfail.sh"; chmod +x "$T/alarmfail.sh"
+CHAINWATCH_ALARM=$T/alarmfail.sh run; CHAINWATCH_ALARM=$T/alarmfail.sh run
+check "알람이 실패하면 다음 회차가 다시 시도" '[ "$(grep -c -- "--raise" "$ACALLS")" = 2 ]'
+check "실패는 로그에"                   'grep -Fq "소리 알람을 켜지 못했다" "$LOG"'
+reset; cron_all; fresh_all; age faultwatch 90; hb
+printf '#!/bin/bash\nprintf "fd9closed %%s\\n" "$*" >> "$CALLS"\nexit 1\n' > "$T/notifyfail.sh"; chmod +x "$T/notifyfail.sh"
+"$CW" --params "$P" --gate on --heartbeat "$HB" --state "$ST" --log "$LOG" --dbfile "$T/none.db" --notify "$T/notifyfail.sh" >/dev/null 2>&1
+check "알림 실패 : 6 시간 표시 안 남김" '[ ! -e "$WATCHDOG_DIR/.alert.faultwatch" ]'
+run
+check "다음 회차가 다시 알림"           '[ "$(nwd)" = 1 ]'
+reset; cron_all; fresh_all; age faultwatch 90; hb; run --no-notify
+check "--no-notify : 6 시간 표시 안 남김" '[ ! -e "$WATCHDOG_DIR/.alert.faultwatch" ] && [ "$(nwd)" = 0 ]'
+
+echo "[25] failed/ 에 새로 들어온 메일 (mailq-send 가 포기한 것) -> 소리 알람, 새 파일마다 한 번"
+reset; cron_all; fresh_all; hb; mkdir -p "$T/mq1/failed"
+printf 'subject: 포기한 메일 하나\nto: routine\nbody:\nx\n' > "$T/mq1/failed/f1.mail"
+run
+check "알람 --raise"                    'grep -- "--raise" "$ACALLS" | grep -Fq "mail_failed"'
+check "사유에 가장 최근 제목"           'grep -Fq "포기한 메일 하나" "$ACALLS"'
+check "alerts.txt 에 메일 포기"         'grep -Fq "메일 포기" "$WATCHDOG_DIR/alerts.txt"'
+run
+check "같은 파일로는 다시 안 울림"      '[ "$(grep -c -- "--raise" "$ACALLS")" = 1 ]'
+sleep 1; printf 'subject: 둘째\nto: routine\nbody:\nx\n' > "$T/mq1/failed/f2.mail"; run
+check "새 파일이면 다시 울림"           '[ "$(grep -c -- "--raise" "$ACALLS")" = 2 ]'
+run --status
+check "--status 에 ★ 메일 포기"         'grep -Fq "★ 메일 포기" "$T/out"'
+
+echo "[26] 원인이 이미 알려진 정지는 판정 보류 (needs 열 · 드릴)"
+reset; cron_all; fresh_all; age reactor-power-log 200; hb
+printf 'net=down\n' > "$T/netsync.state"
+run
+check "망 단절 : reactor-power-log 알림 없음"  '[ "$(nwd)" = 0 ]'
+check "로그에 판정 보류"                'grep -Fq "판정 보류" "$LOG" && grep -F "판정 보류" "$LOG" | grep -Fq "reactor-power-log(망 단절)"'
+run --status
+check "--status 에 보류 : 망 단절"      'grep reactor-power-log "$T/out" | grep -Fq "보류 : 망 단절"'
+rm -f "$T/netsync.state"; run
+check "망이 돌아오면 알림"              'grep " watchdog_stale " "$CALLS" | grep -q reactor-power-log'
+reset; cron_all; fresh_all; age websummary 600; age faultwatch 90; hb
+CHAINWATCH_MOUNTPOINT=$T/bin/false run
+check "NFS 빠짐 : websummary 보류, faultwatch 는 알림" 'grep " watchdog_stale " "$CALLS" | grep -q faultwatch && ! grep " watchdog_stale " "$CALLS" | grep -q websummary'
+reset; cron_all; fresh_all; age mailq-send 60; hb
+printf 'subject: a\nto: routine\nbody:\nx\n' > "$T/mq1/a.mail"; touch -d '3 hours ago' "$T/mq1/a.mail"
+pst() { awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$1/stat"; }
+printf 'pid=%s\npstart=%s\n' "$$" "$(pst $$)" > "$T/drill.active"
+run
+check "드릴 중 : 알림 없음"             '[ "$(nwd)" = 0 ]'
+check "드릴 중 : 메일 막힘 소리 없음"   '[ ! -s "$ACALLS" ] && grep -Fq "알람 보류 (드릴 중)" "$LOG"'
+rm -f "$T/drill.active"
+
+echo "[27] crontab 을 못 읽으면 판정 안 함 · 로그는 1 시간에 한 번 · --status 에 ★"
+reset; fresh_all; age faultwatch 90; hb
+WATCHDOG_CRONTAB_FILE=$T/no-such-crontab run; WATCHDOG_CRONTAB_FILE=$T/no-such-crontab run
+check "알림 없음"                       '[ "$(nwd)" = 0 ]'
+check "로그 한 줄만"                    '[ "$(grep -Fc "crontab -l 이 실패했다" "$LOG")" = 1 ]'
+WATCHDOG_CRONTAB_FILE=$T/no-such-crontab run --status
+check "--status 에 ★"                   'grep -Fq "crontab 을 읽지 못했다" "$T/out"'
+
+echo "[28] postrun_lag 문턱 = max(30, postrun.params 의 late_wait_min + lag + 5)"
+reset; cron_all; fresh_all; mkdir -p "$T/raw/004501/PRD"
+for i in $(seq 1 50); do : > "$T/raw/004501/PRD/PRD_004501.$i.root"; done
+printf 'lag = 6   # 주석\nlate_wait_min = 60\n' > "$T/postrun.params"
+hb running 4501 110        # lag 60 : 30 은 넘고 71 은 안 넘는다
+CHAINWATCH_POSTRUN_PARAMS=$T/postrun.params run; CHAINWATCH_POSTRUN_PARAMS=$T/postrun.params run
+check "lag 60 < 문턱 71 : 알림 없음"    '[ "$(nwd)" = 0 ]'
+CHAINWATCH_POSTRUN_PARAMS=$T/postrun.params run --status
+check "--status 에 문턱 71"            'grep -Fq "문턱 71" "$T/out"'
+hb running 4501 130        # lag 80
+CHAINWATCH_POSTRUN_PARAMS=$T/postrun.params run; CHAINWATCH_POSTRUN_PARAMS=$T/postrun.params run
+check "lag 80 > 71 : 2 회차에 알림"    'grep " watchdog_stale " "$CALLS" | grep -q postrun_lag'
+reset; cron_all; fresh_all; mkdir -p "$T/raw/004501/PRD"; for i in $(seq 1 50); do : > "$T/raw/004501/PRD/PRD_004501.$i.root"; done
+hb running 4501 110; run; run
+check "params 없으면 30 : lag 60 알림"  'grep " watchdog_stale " "$CALLS" | grep -q postrun_lag'
+
+echo "[29] --status 에 운영 표식 한 줄"
+run --status
+check "운영 아님 줄"                    'grep -Fq "운영 표식 : $T/ops-mark.other" "$T/out" && grep -Fq "운영 아님" "$T/out"'
+DAQ_OPS_MARK=$T/none run --status
+check "표식 없음 줄"                    'grep -Fq "표식 없음" "$T/out"'
+
+echo "[30] B1 : 기존 chainwatch 시험 셋이 진짜 알람·메일 경로를 부르지 않는다 (검토자 재현 그대로)"
+#  저장소 사본에서 daq-alarm.sh · send_mail.py 를 기록기로 바꾸고, 3 시간 된 메일 한 통을 든 큐와 오래된 인증 실패 상태를
+#  사람이 흔히 쓰는 기본 자리 대신 환경변수로 준다 (/scratch/MAILQ 에 옛 메일이 있는 상황). 시험이 그것을 덮어써야 0 회다
+C=$T/copy; mkdir -p "$C/tools"
+cp -a "$DIR/scripts" "$DIR/tests" "$DIR/config" "$C/"; cp -a "$DIR/tools/notify" "$C/tools/"
+REC=$T/real-path.calls; : > "$REC"
+printf '#!/bin/bash\necho "REAL-ALARM-PATH-CALLED $*" >> "%s"\nexit 0\n' "$REC" > "$C/scripts/daq-alarm.sh"; chmod +x "$C/scripts/daq-alarm.sh"
+mv "$C/tools/notify/send_mail.py" "$C/tools/notify/send_mail_real.py"
+cat > "$C/tools/notify/send_mail.py" <<PY
+#!/usr/bin/env python3
+#  --dry-run 은 어디에도 안 붙으므로 원래 것에 넘긴다 (시험 [12] 가 수신자 해석을 본다). 그 밖은 기록만
+import os, sys
+if "--dry-run" in sys.argv:
+    os.execv(sys.executable, [sys.executable, "$C/tools/notify/send_mail_real.py"] + sys.argv[1:])
+open("$REC", "a").write("REAL-MAIL-PATH-CALLED " + " ".join(sys.argv[1:]) + "\n")
+sys.exit(0)
+PY
+mkdir -p "$T/oldq"; printf 'subject: old\nto: routine\nbody:\nx\n' > "$T/oldq/o.mail"; touch -d '3 hours ago' "$T/oldq/o.mail"
+printf 'first=%s\nlast=%s\ncount=9\nalarmed=0\nreply=535 x\n' $(( $(date +%s) - 4*3600 )) "$(date +%s)" > "$T/oldauth"
+for suite in chainwatch-runchange chainwatch-autonomy chainwatch-pane-tmux; do
+   before=$(wc -l < "$REC")
+   out=$(env -u CHAINWATCH_ALARM -u CHAINWATCH_MAILQ -u WATCHDOG_CRONTAB_FILE -u CHAINWATCH_POSTRUN_PARAMS -u DAQ_OPS_MARK \
+            -u CHAINWATCH_WATCHDOG_LIST -u CHAINWATCH_RAW_ROOTS -u CHAINWATCH_HOLD -u CALLS -u ACALLS -u NOTIFY_LOG \
+            CHAINWATCH_MAILQ_DIRS="$T/oldq" CHAINWATCH_MAILQ="$T/oldq" MAILQ_AUTH_STATE="$T/oldauth" \
+            bash "$C/tests/$suite.test.sh" 2>&1 | tail -1)
+   n=$(( $(wc -l < "$REC") - before ))
+   echo "    $suite : $out · 진짜 경로 호출 $n 회"
+   check "$suite : 진짜 경로 호출 0 회"   '[ "$n" = 0 ]'
+   check "$suite : 그 자체는 통과"        'printf "%s" "$out" | grep -qE "FAIL 0"'
+done
 
 echo "[22] cron 환경 (cd / · env -i)"
 reset; cron_all; fresh_all; age reactor-power-log 200; hb

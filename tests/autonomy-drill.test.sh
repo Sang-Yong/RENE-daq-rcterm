@@ -15,6 +15,12 @@ ok() { pass=$((pass+1)); echo "  ok   $1"; }; ng() { fail=$((fail+1)); echo "  F
 chk() { if eval "$2"; then ok "$1"; else ng "$1"; fi; }
 TOP=$(mktemp -d)
 export WATCHDOG_DIR="$TOP/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+export DAQ_OPS_MARK="$TOP/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
+#  ★ chainwatch 의 메일 막힘 검사가 진짜 daq-alarm · 운영 메일 큐 · 운영 crontab 을 보지 않게 (2026-12-27 검토 B1 : 실험실 알람이 울렸다)
+mkdir -p "$TOP/cw-iso/mq" "$TOP/cw-iso/mq2"; : > "$TOP/cw-iso/crontab"
+printf '#!/bin/bash\necho "$*" >> "%s/cw-iso/alarm.calls"\nexit 0\n' "$TOP" > "$TOP/cw-iso/alarm"; chmod +x "$TOP/cw-iso/alarm"
+export CHAINWATCH_ALARM="$TOP/cw-iso/alarm" CHAINWATCH_MAILQ="$TOP/cw-iso/mq" CHAINWATCH_MAILQ_DIRS="$TOP/cw-iso/mq2" \
+       MAILQ_AUTH_STATE="$TOP/cw-iso/authfail" WATCHDOG_CRONTAB_FILE="$TOP/cw-iso/crontab" CHAINWATCH_POSTRUN_PARAMS="$TOP/cw-iso/none.params"
 
 #  ---- 가짜 세계 (드릴의 셸 안에 source 된다) ----
 cat > "$TOP/hook.sh" <<'HOOK'
@@ -272,7 +278,7 @@ unset SC_INT_AT
 
 echo "[17] cron 환경 (env -i) 에서 --dry-run"
 new_world
-out=$(env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$HOME" DRILL_TEST_HOOK=$TOP/hook.sh DRILL_W=$W DRILL_HB=$DRILL_HB DRILL_SUPLOG=$DRILL_SUPLOG \
+out=$(env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK CHAINWATCH_ALARM=$CHAINWATCH_ALARM CHAINWATCH_MAILQ=$CHAINWATCH_MAILQ CHAINWATCH_MAILQ_DIRS=$CHAINWATCH_MAILQ_DIRS MAILQ_AUTH_STATE=$MAILQ_AUTH_STATE WATCHDOG_CRONTAB_FILE=$WATCHDOG_CRONTAB_FILE CHAINWATCH_POSTRUN_PARAMS=$CHAINWATCH_POSTRUN_PARAMS PATH=/usr/bin:/bin HOME="$HOME" DRILL_TEST_HOOK=$TOP/hook.sh DRILL_W=$W DRILL_HB=$DRILL_HB DRILL_SUPLOG=$DRILL_SUPLOG \
       DRILL_ROOT=$T/root DRILL_SSD=$T DRILL_NSSTATE=$DRILL_NSSTATE DRILL_HOLD=$DRILL_HOLD DRILL_NETSYNC=$T/netsync.sh \
       bash -c "cd / && bash $D --plan quick --dry-run --confirm-test-run --log $T/out" 2>&1); rc=$?
 chk "rc 0" "[ $rc = 0 ]"; chk "계획 7 줄" "[ \$(printf '%s\n' \"\$out\" | grep -c '\[계획\] 단계') = 7 ]"
