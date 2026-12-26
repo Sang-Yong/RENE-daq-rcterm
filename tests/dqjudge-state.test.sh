@@ -162,6 +162,13 @@ chk "state 둘 다 없음 : 옛 묶음 조용히 -> 알림 다시 안 냄" "[ \$
 chk "alerts.tsv 중복 없음 (1 줄)" "[ \$(wc -l < $W/alerts.tsv) -eq 1 ]"
 chk "로그 : 조용히 다시 판정" "grep -qF '조용히 다시 판정' $W/dqjudge.log"
 chk "counts.tsv 에 묶음 0~5 각 한 줄" "[ \$(cut -f2 $W/counts.tsv | sort -u | wc -l) -eq 6 ] && [ \$(wc -l < $W/counts.tsv) -eq 6 ]"
+#  state.json 만 지움 (.bak 은 한 판 뒤) -> .bak 경로도 조용한 재판정 (N1 고친 뒤에도 옛 알림 재발송 없음)
+fresh
+for i in 0 1 2 3; do grp $i $i F:0:f_tail=$A; jg; done
+grp 4 4 F:0:f_tail=$A; jg
+rm -f "$W/state.json"
+grp 5 5 F:0:f_tail=$A; jg
+chk "state.json 만 지움 : .bak(한 판 뒤)로 잇고 알림 다시 안 냄" "[ \$(nev dq_alarm) -eq 1 ] && [ \$(wc -l < $W/counts.tsv) -eq 6 ]"
 
 echo "[11] 접어 둔 열쇠는 메일이 없다"
 fresh
@@ -195,6 +202,40 @@ chk "같은 런 둘째 묶음 : 다시 안 보냄" "[ \$(nev dq_alarm) -eq 2 ]"
 grp 2 662 F:0:f_tail=$A; jg
 chk "그 뒤 6 시간 재알림은 QA 시각부터 (6 시간 뒤 한 통)" "[ \$(nev dq_alarm) -eq 3 ]"
 R=8001
+
+echo "[14] 한 회차 실패 (증거 쓰기 실패 · 사건 파일 실패) : 그 회차의 선언 · 해소는 다음 회차에 한 번만 (N1)"
+fresh
+grp 0 0 F:0:f_tail=$A; jg $((START+60)); grp 1 1 F:0:f_tail=$A; jg $((START+120))
+grp 2 2 F:0:f_tail=$A
+chmod 555 "$W/evidence" 2>/dev/null || { mkdir -p "$W/evidence"; chmod 555 "$W/evidence"; }
+jg $((START+180)); rc=$?
+chmod 755 "$W/evidence"
+chk "선언 회차에 증거 쓰기 실패 -> rc!=0 · 알림 0" "[ $rc -ne 0 ] && [ \$(nev dq_alarm) -eq 0 ]"
+grp 3 3 F:0:f_tail=$A; jg $((START+240))
+chk "다음 회차에 dq_alarm 한 통 (6 시간 기다리지 않는다)" "[ \$(nev dq_alarm) -eq 1 ]"
+for i in 4 5 6; do grp $i $i F:0:f_tail=$A; jg $((START+60*(i+1))); done
+chk "그 뒤 같은 알림 중복 0" "[ \$(nev dq_alarm) -eq 1 ]"
+chk "counts.tsv 묶음 2 줄이 하나 (겹치지 않음)" "[ \$(awk -F'\t' '\$2==2' $W/counts.tsv | wc -l) -eq 1 ]"
+#  해소 쪽 : 알림 중 -> OK 10 창. 10 째 창 판정 때 증거 쓰기 실패
+for i in $(seq 7 15); do grp $i $i F:0:f_tail=$OK; jg $((START+60*(i+1))); done
+chk "준비 : OK 9 창 -> 아직 해소 없음" "[ \$(nev dq_resolved) -eq 0 ]"
+grp 16 16 F:0:f_tail=$OK
+chmod 555 "$W/evidence"; jg $((START+60*17)); rc=$?; chmod 755 "$W/evidence"
+chk "해소 회차 실패 -> rc!=0 · 해소 0" "[ $rc -ne 0 ] && [ \$(nev dq_resolved) -eq 0 ]"
+grp 17 17 F:0:f_tail=$OK; jg $((START+60*18))
+chk "다음 회차에 dq_resolved 한 통" "[ \$(nev dq_resolved) -eq 1 ]"
+grp 18 18 F:0:f_tail=$OK; jg $((START+60*19))
+chk "그 뒤 해소 중복 0" "[ \$(nev dq_resolved) -eq 1 ]"
+#  상태 저장 뒤 사건 파일로 못 넘김 (사건 파일 자리가 폴더) -> outbox 가 다음 회차에
+fresh
+grp 0 0 F:0:f_tail=$A; jg; grp 1 1 F:0:f_tail=$A; jg
+grp 2 2 F:0:f_tail=$A
+EVS=$EV; EV=$W/evdir; mkdir -p "$EV"; jg; rc=$?; EV=$EVS
+chk "사건 파일 실패 -> rc!=0, 상태에 outbox" "[ $rc -ne 0 ] && grep -q outbox $W/state.json"
+grp 3 3 F:0:f_tail=$A; jg
+chk "다음 회차에 outbox 의 dq_alarm 한 통" "[ \$(nev dq_alarm) -eq 1 ] && ! grep -q outbox $W/state.json"
+grp 4 4 F:0:f_tail=$A; jg
+chk "outbox 중복 0" "[ \$(nev dq_alarm) -eq 1 ]"
 
 echo
 echo "통과 $PASS / 실패 $FAIL"

@@ -172,6 +172,10 @@ class Work:
         if st is not None:
             if os.path.exists(self.p('state.json')):
                 self.log('★ state.json 을 못 읽어 state.json.bak 으로 이어 간다')
+            st['_frombak'] = 1
+            if st.pop('outbox', None):
+                # 한 판 앞의 미배달 사건은 이미 나갔을 수 있다 -- 되살리지 않는다 (중복 알림보다 낫다)
+                self.log('★ state.json.bak 의 미배달 사건(outbox)은 버린다')
             return st
         st = {'runs': {}, 'keys': {}, 'prov': {}, 'last_digest': 0}
         if os.path.exists(self.p('state.json')) or os.path.exists(self.p('counts.tsv')):
@@ -181,6 +185,7 @@ class Work:
     def save_state(self, st):
         st = dict(st)
         st.pop('_lost', None)
+        st.pop('_frombak', None)
         cur = self.p('state.json')
         if self._read_state(cur) is not None:          # 읽히는 판만 .bak 으로 (깨진 것으로 좋은 .bak 을 덮지 않는다)
             tmp = '%s.bak.tmp.%d' % (cur, os.getpid())
@@ -385,12 +390,24 @@ def judge(a):
     rs = st['runs'].setdefault(run, {'last_group': -1, 'ngroups': 0, 'qa_done': 0})
     # 상태가 표(counts.tsv)보다 뒤처졌으면 (state 깨짐 · 지움 · .bak 으로 되돌아감) : 이미 판정한 묶음까지는
     # 조용히 다시 판정한다 (상태 기계만 되살리고 표 · 알림은 다시 내지 않는다). 새 묶음만 알린다.
-    silent_upto = judged_upto(W, run)
-    if silent_upto > rs['last_group']:
-        W.log('★ 상태(run %s 묶음 ..%d)가 표(..%d)보다 뒤처졌다 (state 깨짐 · 지움). 그 사이는 조용히 다시 판정하고 그 뒤만 알린다'
-              % (run, rs['last_group'], silent_upto))
+    # 단 상태를 실제로 못 읽었을 때(_lost · .bak 경로)만이다. 읽은 상태가 표보다 뒤처진 것은 지난 회차가
+    # 표를 붙인 뒤 상태 저장 전에 죽은 것(옛 쓰기 순서)이라 그 회차의 알림은 나가지 않았다 -- 다시 판정해 알리고 표만 거른다.
+    tbl_upto = judged_upto(W, run)
+    silent_upto = -1
+    if tbl_upto > rs['last_group']:
+        if st.get('_lost') or st.get('_frombak'):
+            silent_upto = tbl_upto
+            W.log('★ 상태(run %s 묶음 ..%d)가 표(..%d)보다 뒤처졌다 (state 깨짐 · 지움). 그 사이는 조용히 다시 판정하고 그 뒤만 알린다'
+                  % (run, rs['last_group'], tbl_upto))
+        else:
+            W.log('★ 상태(run %s 묶음 ..%d)가 표(..%d)보다 뒤처졌다 (지난 회차가 상태 저장 전에 멈춤). 다시 판정해 알리고 표는 겹치지 않게 거른다'
+                  % (run, rs['last_group'], tbl_upto))
     else:
-        silent_upto = -1
+        tbl_upto = -1
+    # 지난 회차가 저장했으나 사건 파일로 넘기지 못한 사건 (outbox) : 이번에 넘긴다
+    outbox = st.pop('outbox', None) or []
+    if outbox:
+        W.log('지난 회차의 미배달 사건 %d 개를 넘긴다' % len(outbox))
     if nbad != rs.get('fp_bad', 0):
         W.log('★ fp/%s.tsv 의 나쁜 줄 %d 개를 건너뛴다 -- %s' % (run, nbad, first_bad or '-'))
         rs['fp_bad'] = nbad
@@ -554,10 +571,12 @@ def judge(a):
             qa_lines.append('%s\t%s\t%s\t%s\t%s' % (run, time.strftime('%F %T', time.localtime(now)), cfgid,
                                                      worst, ','.join(keysbad) or '-'))
         rs['qa_bad'] = sorted(set(x['key'] for x in qa_bad)) if not rs.get('qa_done') else []
-        if silent:
-            # 조용히 다시 판정한 묶음 : 상태 기계만 남기고 표 · 알림은 버린다 (이미 낸 것들이다)
+        if silent or gi <= tbl_upto:
+            # 조용히 다시 판정한 묶음 : 상태 기계만 남기고 표 · 알림은 버린다 (이미 낸 것들이다).
+            # 표만 이미 있는 묶음(tbl_upto) : 알림은 살리고 표는 겹치지 않게 버린다
             for lst in (flags_lines, judged_lines, first_lines, count_lines, alert_lines, ep_lines, qa_lines):
                 del lst[:]
+        if silent:
             for ev in items:
                 items[ev] = []
     # 재알림 묶어 보내기 : 알림 중(접지 않은)인 열쇠 하나라도 재알림 시각이 되면, 알림 중인 열쇠 전부를 한 통에
@@ -577,25 +596,32 @@ def judge(a):
                 items['dq_alarm'].append(d)
     if ref_changed and cfgid:
         W.save_ref(cref, cfgid)
-    for fn, lines in (('dq_flags.tsv', flags_lines), ('judged.tsv', judged_lines), ('firstjudge.tsv', first_lines),
-                      ('counts.tsv', count_lines), ('alerts.tsv', alert_lines), ('episodes.tsv', ep_lines),
-                      ('runqa.tsv', qa_lines)):
-        for ln in lines:
-            append(W.p(fn), ln)
-    events = []
+    # 쓰기 순서 : 증거 -> 상태(+미배달 사건 outbox) -> 사건 파일 -> 상태(outbox 비움) -> 표.
+    # 증거 쓰기에서 죽으면 아무것도 남지 않아 다음 회차가 같은 판정을 다시 해 알린다. 상태를 저장한 뒤 죽으면
+    # outbox 가 다음 회차에 넘어간다. 표가 실패해도 알림은 이미 나갔다 (표는 상태 뒤라 '조용한 재판정' 을 부르지 않는다).
+    events = list(outbox)
     for ev in ('dq_alarm', 'dq_resolved', 'dq_intermittent'):
         lst = [x for x in items[ev] if not x['acked']]
         for x in items[ev]:
             if x['acked']:
                 W.log('접어 둠(ack) %s %s' % (ev, x['key']))
         if lst:
-            events.append(write_event(W, ev, run, lst, ri, now))
+            events.append(list(write_event(W, ev, run, lst, ri, now)))
     st['runs'][run] = rs
+    if events:
+        st['outbox'] = events
+        W.save_state(st)
+        if a.events:
+            with open(a.events, 'a') as f:
+                for e in events:
+                    f.write('\t'.join(e) + '\n')
+        st.pop('outbox', None)
     W.save_state(st)
-    if a.events:
-        with open(a.events, 'a') as f:
-            for e in events:
-                f.write('\t'.join(e) + '\n')
+    for fn, lines in (('dq_flags.tsv', flags_lines), ('judged.tsv', judged_lines), ('firstjudge.tsv', first_lines),
+                      ('counts.tsv', count_lines), ('alerts.tsv', alert_lines), ('episodes.tsv', ep_lines),
+                      ('runqa.tsv', qa_lines)):
+        for ln in lines:
+            append(W.p(fn), ln)
     for e in events:
         print('EVENT\t' + e[0] + '\t' + e[2])
     print('JUDGED run %s groups %d (last %d)' % (run, len(new_groups), rs['last_group']))
