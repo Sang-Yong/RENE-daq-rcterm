@@ -38,7 +38,7 @@ cd /home/frontend/DAQ/RENE-daq-rcterm && git pull -q --ff-only /home/frontend/DA
 
 1. 운영 디렉터리에서 소스 편집.
 2. `pgrep -f` / `pkill -f`. 저장소 경로의 `rcterm`, `$( )` 서브셸, 조상 argv, 감시 명령줄의 대상 이름까지 다섯 가지로 오탐한다. `pgrep -x`, PID, 잠금 보유자(`fuser`)로.
-3. `--dry-run` 이 메일·시트·하드·하드웨어에 닿는 것. 미리보기는 바깥에 흔적을 남기지 않는다. **시험과 probe 도 같다** — 알림 경로(`WEBSUMMARY_NOTIFY`·`NOTIFY_LOG` 류)를 가짜로 갈아끼우지 않은 probe 가 운영 `daq-notify.sh` 를 불러 `/Data/LOG/daq-notify.log` 에 `run 4300` 가짜 사건을 남겼다(10-10 02:40, 메일은 params 가 없어 rc=2 로 안 나간 것뿐). 실제 알림 스크립트는 환경변수로 갈아끼운 뒤에만 돌린다.
+3. `--dry-run` 이 메일·시트·하드·하드웨어에 닿는 것. 미리보기는 바깥에 흔적을 남기지 않는다. **시험 · probe · 재현도 같다** — §6 의 실행 격리를 거치지 않은 실행은 반려 사유다. 두 번 겪었다 : 알림 경로(`WEBSUMMARY_NOTIFY`·`NOTIFY_LOG` 류)를 갈아끼우지 않은 probe 가 운영 `daq-notify.sh` 를 불러 `/Data/LOG/daq-notify.log` 에 `run 4300` 가짜 사건을 남겼고(10-10 02:40, 메일은 params 가 없어 rc=2 로 안 나간 것뿐), 가짜 알림기를 **소스에 없는 환경변수 이름**으로 넘긴 검토 probe 가 실험실 알람을 실제로 울렸다(12-27 05:04).
 4. 알림·감시 스크립트가 실패로 종료코드≠0 을 내는 것. 감시가 스스로 넘어지면 없느니만 못하다.
 5. `mv` 로 파일시스템을 넘는 이동. rsync → `rsync -c -n -i` 대조 → 삭제. 같은 파일시스템의 `mv -T` 만 예외.
 6. awk 프로그램 안 주석의 따옴표(한글 주석도 코드다). `local a=$1 b="${a}"` (b 가 빈다). `NR==FNR` 에 빈 첫 파일. `printf "$var"` (`%` 가 서식이 된다 → `printf '%s'`/`'%b'`).
@@ -62,3 +62,14 @@ cd /home/frontend/DAQ/RENE-daq-rcterm && git pull -q --ff-only /home/frontend/DA
 - `mktemp -d` 샌드박스, 실데이터·실메일·구글·하드웨어 무접촉. 외부 명령은 환경변수로 갈아끼운다(`*_PS` `*_SS` `*_MAIL` 같은 식).
 - `env -i PATH=… HOME=…` 로 cron 환경 한 번.
 - 깨졌을 때 왜인지 한 줄을 시험 이름에 담는다(`"C 3333 연결 x2"`).
+- 시험이 고치려는 결함을 실제로 지키는지 본다 : 고치기 전 코드(또는 결함을 되살린 변이)에 돌리면 실패해야 한다. 통과 수만 맞는 시험은 상태 기계를 지키지 못한다(12-27 dqwatch 검토에서 변이 셋이 68/68 로 통과했다).
+
+## 6. 실행 격리 — 시험 · probe · 재현을 돌리기 전에
+
+왜 : 알림 스크립트는 '실패해도 조용히 rc 0' 이 원칙(금지 4)이라, 가짜를 잘못 넘겨도 아무 오류 없이 진짜가 불린다. 옵션 · 환경변수 이름은 틀릴 수 있으므로 **이름에 기대지 말고 바깥으로 나가는 끝을 파일째 바꾼다.**
+
+1. 구현자가 아닌 실행(검토 · 재현 · 오케스트레이터의 확인)은 격리 사본에서만 한다 : `git archive <커밋> | tar -x -C <스크래치>/<이름>`. worktree · 운영 디렉터리에서는 읽기만. 구현자가 자기 worktree 에서 돌리는 시험 스위트는 스위트가 아래 2~4 를 스스로 지킬 때만 예외다.
+2. 사본에서 무엇이든 돌리기 **전에** `scripts/daq-alarm.sh` 와 `tools/notify/send_mail.py` 를 '불린 사실만 파일에 적고 rc 0' 인 기록기로 바꾼다. 시트 · 드라이브 · crontab · ssh 를 부르는 것도 같은 식으로. 기록기는 `--dry-run` · `--status` 호출만은 원본으로 넘긴다 — 보내지 않는 호출이고 시험이 그 출력을 읽으므로, 삼키면 통과하던 시험이 실패한다(2026-12-27 : 기록기가 `send_mail.py --dry-run` 을 삼켜 스위트 하나가 54/2 로 보였다).
+3. 가짜를 옵션 · 환경변수로 넘길 때는 소스에서 그 이름을 grep 으로 확인하고, **첫 실행 직후 가짜가 불렸는지(기록 파일)와 운영 흔적이 그대로인지**를 본다. 운영 흔적 = `/Data/LOG/daq-notify.log` 줄 수 · `scripts/daq-alarm.sh --status` · 메일 큐 대기 수 · `crontab -l | md5sum` · 감시 작업 폴더의 mtime. 끝날 때 한 번 더 재서 보고에 전후를 적는다.
+4. 사본 안의 운영 절대 경로(`/Data/LOG` · `/Data_ssd/LOG` · `/scratch`)는 grep 으로 찾아 임시 경로로 넘긴다. 실제 crontab 을 바꾸는 명령(`--install-cron` 류)은 돌리지 않는다.
+5. 마지막 그물 : 운영 표식(`/Data/LOG/ops-repo.path`)이 가리키는 저장소가 아니면 `daq-alarm.sh` 는 소리를 내지 않고(`daq-alarm.nonops.log` 에만 적는다) `send_mail.py` 는 rc 7 로 보내지 않는다. **표식이 없거나 절대 경로가 아니면 잠기지 않으므로(fail-open) 이것만 믿지 않는다** — 1 ~ 4 를 먼저 지킨다. 운영 디렉터리를 옮기면 표식도 고친다(`scripts/chainwatch.sh --status` 의 '운영 표식' 줄이 '이 판은 운영' 이어야 알람 · 메일이 나간다).

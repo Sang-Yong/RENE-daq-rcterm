@@ -90,6 +90,12 @@ pget() {                  # $1=key $2=기본값  -- notify.params 에서 ('#' �
 }
 # shellcheck source=/dev/null
 . "$REPO/scripts/netsync-lib.sh" 2>/dev/null || netsync_is_down() { return 1; }
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$REPO/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
+#  ★ 망 단절로 미룬 회차 · 인증 재시도 간격을 기다린 회차도 '제대로 마친 회차' 다 (일부러 쉰 것). 잠금에 막힌 회차 ·
+#    발송기/설정이 없는 회차 · --dry-run 은 남기지 않는다. 메일이 실제로 막힌 것은 chainwatch 의 '메일 큐 최고령' 이 본다
+wd_ok() { [ "$DRYRUN" -eq 0 ] && wd_stamp mailq-send; return 0; }
 NQUEUE=$(set -- $QUEUES; echo $#)
 req_mount_of() {          # 큐가 요구하는 마운트 (없으면 빈 문자열)
 	if [ "$NQUEUE" -eq 1 ] && [ -n "${MAILQ_REQUIRE_MOUNT-}" ]; then echo "$MAILQ_REQUIRE_MOUNT"; return; fi
@@ -139,7 +145,7 @@ fi
 #  ★ 망이 끊긴 것을 netsync 가 이미 안다면 보내지 않는다. 한 통에 30 초씩 타임아웃을 기다리면
 #    한 회차가 cron 5 분을 넘는다. 큐는 그대로 남고 망이 돌아오면 netsync 가 이것을 부른다.
 #    (상태 파일이 오래됐으면 모르는 것으로 보고 그냥 시도한다 -- netsync-lib.sh)
-if [ "$DRYRUN" -eq 0 ] && netsync_is_down; then exit 0; fi
+if [ "$DRYRUN" -eq 0 ] && netsync_is_down; then NET_DOWN_SKIP=1; else NET_DOWN_SKIP=0; fi
 [ -x "$SENDER" ] || { log "발송기가 없다 : $SENDER"; exit 0; }
 [ -r "$PARAMS" ] || { log "설정을 읽을 수 없다 : $PARAMS"; exit 0; }
 
@@ -149,6 +155,8 @@ mkdir -p "$(dirname "$LOG")" "$(dirname "$LOCK")" 2>/dev/null
 #    겹쳐 돌면 같은 메일을 두 번 보낸다. 잠금으로 막는다.
 { exec 9>"$LOCK"; } 2>/dev/null || exit 0     # ★ { } 로 감싼다 : 맨 exec 의 2>/dev/null 은 스크립트 전체의 stderr 를 지운다
 flock -n 9 2>/dev/null || exit 0
+#  망 단절이면 보내지 않고 끝 -- 성공 표식은 잠금을 얻은 뒤에만 (멎은 인스턴스가 잠금을 쥔 채여도 표식이 찍히면 안 된다, 3 회전)
+[ "$NET_DOWN_SKIP" -eq 1 ] && { wd_ok; exit 0; }
 
 #  ★ 인증 실패가 이어지는 중이면 mail_auth_retry_min 분에 한 번만 다시 로그인한다.
 #    틀린 로그인을 5 분마다 되풀이하면 계정이 더 의심받는다(추정). 조용히 물러난다 (로그도 안 남긴다).
@@ -167,7 +175,7 @@ if [ "$DRYRUN" -eq 0 ] && [ -f "$MAILAUTH_STATE" ]; then
 		if [ -t 2 ]; then
 			echo "mailq-send : 인증 실패 대기 중 — 다음 시도 $(date -d @$(( last + AUTH_RETRY_MIN * 60 )) '+%H:%M'). 지금 시도하려면 MAILQ_AUTH_RETRY_MIN=0 $0" >&2
 		fi
-		exit 0
+		wd_ok; exit 0
 	fi
 fi
 
@@ -294,6 +302,14 @@ process_queue() {
 			FAILED=$((FAILED+1)); NETFAIL=1
 			rm -f "$snd.out" 2>/dev/null
 			break
+		elif [ "$rc" -eq 7 ]; then
+			#  ★ 운영 사본이 아니라 send_mail 이 보내지 않았다 (rc 7, 2026-12-27 ops-guard). 메일 잘못이 아니다 --
+			#    세지 않고 큐에 둔 채 이 회차를 끝낸다 (운영 사본의 mailq-send 가 보낸다)
+			mv -f "$snd" "${snd%.sending}.mail" 2>/dev/null
+			log "운영 사본이 아니라 보내지 않음 (rc=7, 횟수에 세지 않음) : $subj -- 이 회차는 여기서 멈춘다"
+			NETFAIL=1
+			rm -f "$snd.out" 2>/dev/null
+			break
 		elif [ "$rc" -eq "$AUTHRC" ]; then
 			#  ★ 인증 실패(비밀번호 거부)도 세지 않는다. 메일 잘못이 아니다 -- failed/ 로 보내면 큐가 통째로 사라진다.
 			#    두 큐가 같은 계정이므로 다른 큐도 이 회차는 시도하지 않는다.
@@ -329,4 +345,5 @@ for q in $QUEUES; do
 	[ "$NETFAIL" -eq 1 ] && break
 	process_queue "$q"
 done
+wd_ok
 exit 0

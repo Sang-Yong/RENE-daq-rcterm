@@ -95,6 +95,10 @@ on_tail_finish_failed = mail    # 꼬리 자동 마감 실패 (시도 상한). �
 on_trigger_fault    = both      # 트리거 다중도 고장 의심 (scripts/faultwatch.sh, 11.246). 알람 + 메일
 on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일 한 번
 on_faultwatch_stuck = mail      # faultwatch 가 여러 회차 진전 없음 (감시가 멎음). 책임자만 (아래 목록에 넣지 말 것)
+on_watchdog_stale   = both      # 감시의 감시 (2026-12-27) : cron 감시의 성공 표식이 낡았다 · postrun 뒤처짐. 알람 + 책임자 메일 (아래 목록에 넣지 말 것)
+on_host_rebooted    = both      # (2026-12-27 H1) PC 가 다시 켜졌다 -- 부팅 한 번에 한 통. 알람 + 메일 (아래 목록에 넣을 것 : 문제)
+on_host_rebooted_hold = mail    # (3 회전) 재부팅인데 chainwatch.hold 가 있다 = 계획된 작업. 책임자 메일만 (아래 목록에 넣지 말 것)
+on_daq_idle         = both      # (2026-12-27 H1) 수집이 서 있는데 chainwatch.hold 가 없다 (chain_idle_alarm_min 분, 6 시간마다). 알람 + 메일
 on_dq_alarm         = mail      # 자료 품질 이상 (scripts/dqwatch.sh). ★ 시운전(처음 7 일) : 책임자만 -- 아래 mail_expert_events 에 아직 넣지 않는다
 on_dq_resolved      = mail      # 자료 품질 지표가 기준으로 돌아옴
 on_dq_intermittent  = mail      # 짧은 이상 구간이 24 시간에 여러 번. 책임자만
@@ -116,7 +120,7 @@ drill_flag          = /Data_ssd/LOG/drill.active
 
 #  누구에게 가나 (2026-09-09 사용자 지시).  여기 적힌 사건은 전문가 목록 + 책임자,
 #  나머지는 책임자만.  비워 두면 예전 규칙(recovery_failed · fatal 만 전문가).
-mail_expert_events  = restart stale recovered recovery_failed fatal chain_down rate_low resumed supervisor_down disk_low mid_disk_low no_events trigger_fault trigger_fault_resolved
+mail_expert_events  = restart stale recovered recovery_failed fatal chain_down rate_low resumed supervisor_down disk_low mid_disk_low no_events trigger_fault trigger_fault_resolved host_rebooted daq_idle
 
 #  같은 이벤트를 이 간격 안에 여러 번 보내지 않는다 [초]. 도배 방지.
 #  recovery_failed 와 fatal 은 이 제한을 받지 않는다 (놓치면 안 되는 것들이다).
@@ -191,8 +195,30 @@ chain_hold_file     = /Data_ssd/LOG/chainwatch.hold   # ★ 이 파일이 있으
                                  # 사람이 손으로 작업할 때 :  touch … 하고, 끝나면 rm …
 #  pane 에 넣는 명령은 scripts/daq-tmux.sh --print-cmd supervisor|postrun|dataflow 가 찍는 줄 그대로다
 
+# ---- 감시의 감시 (watchdog, chainwatch · netsync, 2026-12-27, dqwatch 설계 §2 P5 · §3.5) ----
+#  cron 감시 스크립트가 회차를 제대로 마칠 때마다 /Data_ssd/LOG/watchdog/<이름>.ok 를 touch 하고(scripts/watchdog-lib.sh),
+#  chainwatch 가 그 나이를 본다 (표 config/watchdog.list, 예시 .example). chainwatch 자신의 표식은 netsync 가 본다(15 분).
+#  ★ 운용 게이트·멈춤 파일과 무관하게 언제나 본다. 상태 : scripts/chainwatch.sh --status 의 '감시의 감시' 표
+#  chain_watchdog_list = config/watchdog.list   # 표 경로 (상대 경로는 저장소 기준). 없으면 내장 표
+chain_postrun_lag_max = 30       # 수집 중 heartbeat 서브런 - 그 런의 PRD 개수가 문턱보다 크면 (연속 2 회) watchdog_stale postrun_lag.
+                                 #   문턱 = max(이 값, config/postrun.params 의 late_wait_min + lag + 5) -- 동굴 저계수율에서는 postrun 이
+                                 #   늦은 SADC 를 late_wait_min 분까지 기다리는 것이 정상이다 (11.245). 운영 params(60 · 6)면 71
+mail_stall_alarm_min = 120       # 메일 큐(mail_queue · /scratch/MAILQ)의 가장 오래된 메일이나 인증 실패 상태가 이 분을 넘으면
+                                 #   소리 알람 한 번 + --status · rcmon 에 ★ (메일이 막혔으니 메일로는 알릴 수 없다).
+                                 #   큐가 비어도 알람은 스스로 끄지 않는다 (scripts/daq-alarm.sh --silence). 망 단절로 쌓인 큐도 같다.
+                                 #   mail_auth_alarm(위) 과는 따로 돈다. ★ 인증 실패도 즉시가 아니라 이 120 분 기준으로 울린다
+mail_failed_window_h = 24        # 두 큐의 failed/(mailq-send 가 5 회 실패 뒤 포기한 것)에 이 시간 안에 새로 들어온 메일이 있으면
+chain_idle_alarm_min = 60        # (2026-12-27 H1) 수집이 돌지 않는데(감시자 없음 + heartbeat 가 running 아님/낡음, standby 는 제외)
+                                 # chainwatch.hold 도 없이 이 분을 넘으면 daq_idle. 게이트(tmux)와 무관하게 본다 -- 재부팅 · tmux 닫힘을 잡으려고
+                                 #   같은 소리 알람 한 번 (새 파일이 들어올 때마다). 큐가 비어 위 검사로는 안 보이는 경우다
+#  needs 열(config/watchdog.list) : 망 단절(netsync net=down) · /scratch 빠짐 · 드릴 중에는 그것에 기대는 이름을 판정 보류.
+#  ★ 운영 표식 /Data/LOG/ops-repo.path (DAQ_OPS_MARK) : 운영 저장소 경로 한 줄. 이 저장소가 그 경로가 아니면
+#    daq-alarm 은 소리를 안 내고 send_mail 은 rc 7 로 안 보낸다 (시험·검토 사본에서 실제 알람이 울린 사고, 2026-12-27).
+#    표식이 없으면 예전처럼 동작한다. 만드는 법 : docs/ALARM.md
+
 # ---- 바깥 망 감시 (scripts/netsync.sh, cron */5) ----------------------
 #  키는 없다. 환경변수 NETSYNC_DOWN_CONSEC(기본 2) · NETSYNC_FRESH_SEC(기본 900) 로만 바꾼다.
+#  NETSYNC_CHAINWATCH_MAX_MIN(기본 15) : chainwatch 성공 표식이 이보다 낡으면 netsync 가 watchdog_stale(chainwatch)
 
 # ---- 비정상 런 꼬리 자동 마감 (scripts/tailfinish.sh, chainwatch 가 5 분마다 부른다) ----
 #  런이 kill -9 · exit 2 · USB 이탈 · 정전으로 끝나면 postrun --follow 가 새 런으로 넘어가

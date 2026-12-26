@@ -83,6 +83,10 @@ set -u
 #  모든 단계가 '파일이 없다'로 즉시 실패했을 것이다.
 DIR=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$DIR/../.." && pwd)
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+#  ★ '새로 처리할 완결 런 없음' 과 [DONE] 만. 단계 실패 · /scratch 없음 · 잠금에 막힘 · --dry-run · --status 는 남기지 않는다
+# shellcheck source=/dev/null
+. "$REPO/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
 MON_DEFAULT=$DIR
 MON=${WEBSUMMARY_MON_DIR:-$MON_DEFAULT}
 PARAMS=$REPO/config/websummary.params
@@ -338,6 +342,7 @@ if [ ${#NEWLIST_ARR[@]} -eq 0 ]; then
          log "[SKIP] run ${SKIPPED_ARR[*]} : FADC 파일 ${MIN_SUBRUNS}개 미만(부팅 실패 런). 표에 싣지 않고 last_run=$LAST_SKIP"
       fi
    fi
+   wd_stamp websummary
    exit 0
 fi
 [ ${#SKIPPED_ARR[@]} -gt 0 ] && log "[SKIP] run ${SKIPPED_ARR[*]} : FADC 파일 ${MIN_SUBRUNS}개 미만(부팅 실패 런). 표에 싣지 않는다"
@@ -517,6 +522,7 @@ for sk in "${SKIPPED_ARR[@]}"; do [ "$sk" -gt "$LAST_NEW" ] && LAST_NEW=$sk; don
 if printf 'last_run=%s\n' "$LAST_NEW" > "$STATE.tmp.$$" && mv -f "$STATE.tmp.$$" "$STATE"; then
    log "[DONE] run $NEWLIST 처리 완료. last_run=$LAST_NEW (publish=$PUBLISH)$( [ -n "$BLOCKED" ] && echo "  다음은 run $BLOCKED 에서 막힘")"
    clear_fail
+   wd_stamp websummary
    exit 0
 else
    log "[FAIL] 상태 파일을 쓰지 못했다 : $STATE -- run $NEWLIST 처리는 실제로 끝났으나 기록되지 않았다. 다음 회차가 같은 런부터 다시 시도한다"

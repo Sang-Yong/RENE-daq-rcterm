@@ -28,6 +28,9 @@
 #          MINERWATCH_PARAMS 로 notify.params 를 갈아끼운다.
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
+#  감시의 감시 : 회차를 끝까지 돌면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
 LOGDIR=${MINERWATCH_LOGDIR:-/Data_ssd/LOG}; LOG=$LOGDIR/minerwatch.log; STATE=$LOGDIR/minerwatch.state; LOGINS=$LOGDIR/minerwatch.logins; WEAKF=$LOGDIR/minerwatch.weak
 MAIL=${MINERWATCH_MAIL:-$DIR/tools/notify/send_mail.py}; PARAMS=${MINERWATCH_PARAMS:-$DIR/config/notify.params}
 EVERY=${MINERWATCH_MAIL_EVERY:-21600}; CPU_HI=${MINERWATCH_CPU_HI:-300}; SCAN_MB=${MINERWATCH_SCAN_MB:-16}; WEAK_FORGET_D=${MINERWATCH_WEAK_FORGET_D:-7}
@@ -288,4 +291,5 @@ if [ "$MODE" = run ] && [ $LKEY = 1 ] && [ -z "$JERR" ] && [ $login_ok = 1 ]; th
 fi
 save_weak
 save_state
+[ "$MODE" = run ] && wd_stamp minerwatch     # 검사 회차를 끝까지 돌았다 (--status · --dry-run · --seed-weak 은 남기지 않는다)
 exit 0

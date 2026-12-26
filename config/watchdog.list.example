@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------------
+#  config/watchdog.list -- 감시의 감시 표 (scripts/chainwatch.sh 가 5 분마다 읽는다, 2026-12-27)
+#  쓰려면 이 파일을 config/watchdog.list 로 복사해 고친다. 없으면 chainwatch 의 내장 표(이것과 같다)를 쓴다.
+#  다른 경로는 notify.params 의 chain_watchdog_list (상대 경로는 저장소 기준).
+#
+#  줄 = 이름  방식  허용나이분  [crontab 에서 찾을 고정 문자열 | -]  [needs]
+#     방식 stamp         -> /Data_ssd/LOG/watchdog/<이름>.ok 의 mtime (스크립트가 회차를 제대로 마칠 때 touch, scripts/watchdog-lib.sh)
+#          mtime:<경로>  -> 그 파일의 mtime (저장소 밖 감시용)
+#     허용 나이보다 낡으면 watchdog_stale (알람 + 책임자 메일, 같은 이름 6 시간에 한 번, 한 회차의 여럿은 한 통)
+#     표식이 처음부터 없으면 처음 본 시각부터 잰다 (배포 뒤 유예)
+#     crontab 문자열이 '-' 이거나 없으면 '/<이름>.sh' 를 찾는다. crontab 에 그 줄이 없으면 판정하지 않는다 (일부러 뺀 것)
+#     needs = net · nfs · net,nfs · - : 원인이 이미 알려진 정지 동안 판정 보류 (로그 한 줄, --status 에 '보류').
+#             net = netsync 가 망 단절(net=down)이라 할 때, nfs = /scratch 가 마운트돼 있지 않을 때. 드릴 중에는 전부 보류.
+#             멈춤 파일(chainwatch.hold)은 보류 사유가 아니다
+#  chainwatch 자신은 여기 넣지 않는다 -- netsync 가 본다 (NETSYNC_CHAINWATCH_MAX_MIN, 기본 15 분).
+#  postrun 뒤처짐은 표가 아니라 notify.params 의 chain_postrun_lag_max (기본 30 서브런, 연속 2 회).
+#
+#  허용 나이 근거 : cron 주기의 두세 배 이상. websummary 는 새 런이 여럿이면 한 회차가 3 시간 넘게 걸린다 (11.251)
+# ---------------------------------------------------------------------
+mailq-send         stamp                                      20   -  -
+netsync            stamp                                      20   -  -
+faultwatch         stamp                                      40   -  -
+dqwatch            stamp                                      40   -  -
+minerwatch         stamp                                      40   -  -
+sheetlog-auto      stamp                                      150  -  -
+#  backup-sheetlog : ssh store(내부망 저장소 서버) + 구글 시트.  reactor-power-log : KHNP 웹 + 시트 (성공 회차만 표식)
+backup-sheetlog    stamp                                      150  -  net,nfs
+reactor-power-log  stamp                                      150  -  net
+#  mpvwatch 는 저장소 밖(/Data_ssd/LOG/mpvwatch). 회차마다 [DONE] 을 남기는 로그를 본다 -- mpv_hourly.tsv 는 새 시간 자료가
+#  있을 때만 자라서 수집을 세워 둔 동안 거짓으로 낡는다
+mpvwatch           mtime:/Data_ssd/LOG/mpvwatch/mpvwatch.log  150  -  -
+#  websummary : /scratch/RunSummary 가 없으면 회차 실패, 시트·드라이브 발행
+websummary         stamp                                      480  -  net,nfs

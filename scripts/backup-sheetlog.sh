@@ -27,6 +27,10 @@
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 TOOL=$DIR/tools/sheetlog/append_backup_rows.py
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+#  ★ 저장소 서버에 못 닿음 · 등재 실패 · 잠금에 막힘 · --dry-run · --status 는 남기지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
 NOTIFY=${BACKUP_SHEETLOG_NOTIFY:-$DIR/scripts/daq-notify.sh}   # 시험은 가짜로 갈아끼운다
 PARAMS=$DIR/config/notify.params
 LOG=${BACKUP_SHEETLOG_LOG:-/Data_ssd/LOG/backup-sheetlog.log}
@@ -122,4 +126,5 @@ if [ "${n:-0}" -gt 0 ] && [ "$NONOTIFY" -eq 0 ]; then
    "$NOTIFY" --params "$PARAMS" sheetlog --msg "$m" --detail-file "$D" >/dev/null 2>&1
    rm -f "$D"
 fi
+wd_stamp backup-sheetlog     # 여기까지 오면 원천을 받아 도구가 rc 0 으로 끝난 회차다 (DRY 는 위에서 빠졌다)
 exit 0

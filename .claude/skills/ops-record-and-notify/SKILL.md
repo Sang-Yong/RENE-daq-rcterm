@@ -43,8 +43,11 @@ description: "RENE DAQ 작업의 기록과 통보 형식. CLAUDE.md §11.x 절(�
 | 보안 · 다른 계정 문제 · 시스템 관리 요청 | 책임자만 | `routine` |
 
 ```bash
-python3 tools/notify/send_mail.py --params config/notify.params --to both|routine --subject "<제목>" --body-file <파일>
+cd /home/frontend/DAQ/RENE-daq-rcterm        # ★ 운영 디렉터리에서 보낸다
+python3 tools/notify/send_mail.py --params config/notify.params --to both|routine --subject "<제목>" --body-file <파일> --dry-run   # 수신자 수 확인
+python3 tools/notify/send_mail.py --params config/notify.params --to both|routine --subject "<제목>" --body-file <파일>             # 한 번만
 ```
+작업 클론 · worktree · 사본의 `send_mail.py` 는 운영 표식(`/Data/LOG/ops-repo.path`, 2026-12-27) 때문에 **rc 7 로 보내지 않는다** — 시험 사본이 진짜 메일을 내지 못하게 한 것이다. rc 7 이 나오면 고장이 아니라 경로다(`--dry-run` 은 어느 사본에서나 된다).
 제목 접두어 `[RENE DAQ]` 는 스크립트가 붙인다. 본문은 `[상황] [원인] [조치] [현재] [남은 것/부탁]`. 보내기 전에 `/Data/LOG/daq-notify.log` 와 세션 기록으로 같은 사건의 자동 메일이 이미 갔는지 본다 — 갔으면 원인·조치가 든 후속 한 통만.
 
 ## 6. 기록 페이지(아티팩트)
