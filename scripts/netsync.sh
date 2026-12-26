@@ -40,6 +40,13 @@ DIR=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=/dev/null
 . "$DIR/scripts/netsync-lib.sh"
 type drill_active >/dev/null 2>&1 || { drill_active() { return 1; }; drill_flag_param() { :; }; }
+#  감시의 감시 (2026-12-27) : 회차를 마치면 성공 표식, 그리고 chainwatch 자신의 표식 나이를 여기서 본다
+#  (chainwatch 가 다른 cron 의 표식을 보고, chainwatch 가 멎은 것은 별도 cron 인 이것이 본다). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null
+type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
+type wd_eval >/dev/null 2>&1 || { wd_cron_has() { return 1; }; }
+CW_MAX_MIN=${NETSYNC_CHAINWATCH_MAX_MIN:-15}
 STATE=$NETSYNC_STATE
 LOG=${NETSYNC_LOG:-/Data_ssd/LOG/netsync.log}
 LOCK=${NETSYNC_LOCK:-/Data_ssd/LOG/.netsync.lock}
@@ -94,6 +101,10 @@ if [ "$MODE" = status ]; then
    drill_active && echo "  ★ 자율 복구 드릴 중 (pid $(drill_flag_get pid), $DRILL_FLAG) -- 복귀해도 시트·웹 발행은 건너뛴다"
    [ -n "$c" ] && [ $(( $(date +%s) - c )) -gt "$NETSYNC_FRESH_SEC" ] && echo "  ★ 상태가 오래됐다 -- cron 이 사는지 볼 것 (crontab -l)"
    for q in $QUEUES; do [ -d "$q" ] && echo "  메일 큐   : $q  대기 $(find "$q" -maxdepth 1 -name '*.mail' 2>/dev/null | wc -l) 통"; done
+   if type wd_eval >/dev/null 2>&1 && wd_cron_has '/chainwatch.sh'; then
+      wd_eval chainwatch "$WATCHDOG_DIR/chainwatch.ok" "$CW_MAX_MIN"
+      echo "  chainwatch 성공 표식 : $( [ -n "$WD_LAST" ] && date -d @"$WD_LAST" '+%F %T' || echo 없음 ) · 나이 $(wd_dur "$WD_AGE") (허용 ${CW_MAX_MIN}분) -> $WD_VERDICT$( [ "$WD_VERDICT" = stale ] && echo '  ★ chainwatch 가 멎었다' )"
+   fi
    [ -x "$LEDGER_CMD" ] && "$LEDGER_CMD" --status 2>/dev/null | sed -n '2,$p' | sed 's/^ */  시트 원장 : /'
    [ -s "$LOG" ] && { echo "  최근 로그 :"; tail -5 "$LOG" | sed 's/^/    /'; }
    exit 0
@@ -101,6 +112,45 @@ fi
 
 exec 9>"$LOCK" 2>/dev/null || exec 9>/dev/null
 flock -n 9 2>/dev/null || { log "이미 실행 중. 건너뛴다"; exit 0; }
+
+#  회차를 끝까지 돌았다 -- 성공 표식 (잠금에 막힌 회차 · --dry-run 은 남기지 않는다)
+round_done() { [ "$MODE" = run ] && wd_stamp netsync; exit 0; }
+
+# ---- 감시의 감시 : chainwatch 자신 (2026-12-27) -----------------------------
+#  chainwatch.ok 가 CW_MAX_MIN 분보다 낡으면 watchdog_stale (같은 이름 6 시간에 한 번, 되살아나면 로그에 '해소').
+#  crontab 에 chainwatch 줄이 없으면 일부러 뺀 것이라 보지 않는다. 표식이 처음부터 없으면 처음 본 시각부터 잰다(배포 뒤 유예).
+check_chainwatch_stamp() {
+   local f msg det
+   type wd_eval >/dev/null 2>&1 || return 0
+   wd_cron_has '/chainwatch.sh' || return 0
+   f=$WATCHDOG_DIR/chainwatch.ok
+   [ "$MODE" = dry ] || wd_note_seen chainwatch "$f"
+   wd_eval chainwatch "$f" "$CW_MAX_MIN"
+   if [ "$WD_VERDICT" != stale ]; then
+      if [ "$WD_VERDICT" = ok ] && [ "$MODE" != dry ] && wd_alert_clear chainwatch; then
+         log "watchdog chainwatch 해소 -- 성공 표식이 다시 갱신됐다 ($(date -d @"$WD_LAST" '+%F %T'))"
+      fi
+      return 0
+   fi
+   msg="감시의 감시 : chainwatch 가 $(wd_dur "$WD_AGE") 동안 회차를 마치지 못했다 (허용 ${CW_MAX_MIN}분, 마지막 성공 $( [ -n "$WD_LAST" ] && date -d @"$WD_LAST" '+%F %T' || echo '기록 없음')) -- 후처리 사슬·계수율·디스크·다른 cron 감시가 멎어 있다"
+   say "watchdog : $msg"
+   [ "$MODE" = dry ] && return 0
+   wd_alert_due chainwatch || return 0
+   det=$(mktemp "${STATE}.wd.XXXXXX" 2>/dev/null) || det=/dev/null
+   { echo "이름          : chainwatch  (cron */5, scripts/chainwatch.sh)"
+     echo "성공 표식     : $f"
+     echo "마지막 성공   : $( [ -n "$WD_LAST" ] && date -d @"$WD_LAST" '+%F %T' || echo '기록 없음 (처음 본 뒤 잰 나이)')"
+     echo "나이 / 허용   : $(wd_dur "$WD_AGE") / ${CW_MAX_MIN}분"
+     echo "볼 로그       : /Data_ssd/LOG/chainwatch.log"
+     echo "잠금          : /Data_ssd/LOG/.chainwatch.lock   (fuser -v 로 보유자)"
+     echo "crontab       : $(wd_crontab | grep -F '/chainwatch.sh' | head -1)"; } > "$det" 2>/dev/null
+   #  ★ 9>&- : 우리 잠금(fd 9)을 알림·알람 자식에게 물려주지 않는다 (11.251 ②)
+   "$NOTIFY" --params "$PARAMS" watchdog_stale --msg "$msg" --detail-file "$det" >/dev/null 2>&1 9>&- \
+      && log "watchdog_stale chainwatch 알림 : $msg" || log "WARN watchdog_stale chainwatch 알림 실패"
+   wd_alert_mark chainwatch
+   [ "$det" != /dev/null ] && rm -f "$det"
+   return 0
+}
 
 # ---- 검사 -------------------------------------------------------------
 probe() {
@@ -135,6 +185,7 @@ write_state() {          # $1=net $2=since $3=fails $4=first_fail
    mv -f "$tmp" "$STATE" 2>/dev/null || rm -f "$tmp"
 }
 say() { [ "$MODE" = dry ] && printf '%s\n' "$*"; return 0; }
+check_chainwatch_stamp
 say "검사 : dns=$DNS smtp=$SMTP sheets=$SHEETS khu=$KHU  -> $( [ $NOW_OK = 1 ] && echo up || echo fail )  (이전 net=$prev, 연속 실패 $fails)"
 
 queued() { local n=0 q; for q in $QUEUES; do n=$(( n + $(find "$q" -maxdepth 1 -name '*.mail' 2>/dev/null | wc -l) )); done; echo $n; }
@@ -191,19 +242,19 @@ if [ "$NOW_OK" = 1 ]; then
       [ "$fails" -gt 0 ] && log "검사 회복 (연속 실패 $fails 회 뒤, down 으로 가기 전)"
       write_state up "$since" 0 ""
    fi
-   exit 0
+   round_done
 fi
 
 #  이번 검사는 실패
 fails=$(( fails + 1 )); [ -n "$first_fail" ] || first_fail=$now
 if [ "$prev" = down ]; then
    write_state down "$since" "$fails" "$first_fail"
-   exit 0
+   round_done
 fi
 if [ "$fails" -lt "$DOWN_CONSEC" ]; then
    log "검사 실패 $fails/$DOWN_CONSEC (dns=$DNS smtp=$SMTP sheets=$SHEETS) -- 아직 down 으로 보지 않는다"
    write_state up "$since" "$fails" "$first_fail"
-   exit 0
+   round_done
 fi
 say "전환 : up -> down"
 log "망 단절 (dns=$DNS smtp=$SMTP sheets=$SHEETS khu=$KHU, $(date -d @"$first_fail" '+%F %T') 부터)"
@@ -215,4 +266,4 @@ else
       --msg "바깥 망 단절 $(date -d @"$first_fail" '+%F %T') 부터 (dns=$DNS smtp=$SMTP sheets=$SHEETS) -- 이 메일은 복귀 뒤에 나간 것이다" \
       >/dev/null 2>&1 || log "WARN net_down 큐 적재 실패"
 fi
-exit 0
+round_done

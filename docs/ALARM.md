@@ -150,6 +150,101 @@ scripts/netsync.sh --install-cron # crontab 에 */5 한 줄 (기존은 ~/crontab
 scripts/mailq-send.sh --status    # 두 큐를 다 보인다
 ```
 
+### 감시가 멎은 것을 본다 — 감시의 감시 (watchdog, 2026-12-27 추가)
+
+올해 사고의 절반은 고장이 아니라 **감시가 조용히 멎은 것**이었다 — 메일 인증 실패 11 일(§11.247), 웹 발행 27 일(§11.212),
+faultwatch 9 시간 50 분(§11.251), tailfinish 한 달(§11.245). 감시는 이상이 있을 때만 말하므로 침묵이 정상처럼 보였다.
+
+```
+성공 표식  cron 감시 스크립트가 회차를 제대로 마칠 때마다 /Data_ssd/LOG/watchdog/<이름>.ok 를 touch (scripts/watchdog-lib.sh)
+           할 일이 없는 정상 회차도 남긴다. 잠금에 막힌 회차 · 실패한 회차 · --dry-run · --status 는 남기지 않는다
+           chainwatch · mailq-send · netsync · faultwatch · minerwatch · sheetlog-auto · backup-sheetlog · reactor-power-log
+           · websummary (dqwatch 는 그쪽이 남긴다)
+판정       chainwatch (*/5) 가 표 config/watchdog.list (없으면 내장 표, 예시 config/watchdog.list.example) 의 나이를 본다
+             mailq-send 20 · netsync 20 · faultwatch 40 · dqwatch 40 · minerwatch 40 · sheetlog-auto 150 · backup-sheetlog 150
+             · reactor-power-log 150 · mpvwatch 150 (mtime:/Data_ssd/LOG/mpvwatch/mpvwatch.log) · websummary 480  [분]
+           chainwatch 자신은 netsync 가 본다 (15 분, NETSYNC_CHAINWATCH_MAX_MIN)
+           낡으면 watchdog_stale = 알람 + 책임자 메일. 같은 이름은 6 시간에 한 번, 한 회차의 여럿은 한 통.
+           되살아나면 로그에 '해소'. crontab 에 그 줄이 없으면 판정하지 않는다 (일부러 뺀 것).
+           표식이 처음부터 없으면 처음 본 시각(.seen.<이름>)부터 잰다 = 배포 뒤 유예
+           ★ '운용 중' 게이트 · 멈춤 파일(chainwatch.hold)과 무관하게 언제나 본다
+보류       표의 5 째 열 needs (net · nfs · -) : netsync 가 net=down 이면 needs=net 이, /scratch 가 빠지면 needs=nfs 가 '판정 보류'
+           (원인이 이미 따로 알려진 정지 -- 망 단절 · chain_down). 드릴 플래그(drill.active)가 있으면 모두 보류. 멈춤 파일은 보류 사유가 아니다.
+           로그에 '판정 보류' 한 줄, --status 에 '보류 : 망 단절'. 표 파일에 열이 없으면 이름으로 내장 기본값
+           crontab -l 이 실패하면 그 회차는 판정하지 않고 로그는 1 시간에 한 번, --status 에 ★
+postrun    수집 중 heartbeat 서브런 - 그 런의 PRD 개수 > 문턱 이 연속 2 회면 watchdog_stale postrun_lag.
+           문턱 = max(chain_postrun_lag_max(30), config/postrun.params 의 late_wait_min + lag + 5) -- 운영(60, 6) 은 71.
+           동굴 저계수율에서 SADC 를 60 분까지 기다리는 정상 지연을 고장으로 읽지 않으려는 것
+메일 막힘  두 큐(mail_queue · /scratch/MAILQ)의 가장 오래된 메일이나 메일 인증 실패 상태가 mail_stall_alarm_min(120 분)을 넘으면
+           소리 알람 한 번 (메일이 막혔으니 메일로는 못 알린다). 큐가 비어도 알람은 스스로 끄지 않는다 -- 로그에 '해소' 만.
+           ★ 인증 실패(535)도 곧바로가 아니라 이 120 분 기준으로 울린다 (mail_auth_alarm = 1 이면 mailq-send 가 따로 먼저 울린다)
+메일 포기  두 큐의 failed/ 에 mail_failed_window_h(24) 시간 안에 새로 들어온 메일(mailq-send 가 5 회 뒤 포기한 것)이 있으면
+           소리 알람 한 번 (사유 : 개수 · 가장 최근 제목). 새 파일이 들어오면 다시. --status 에 ★
+표시       알림·알람을 실제로 낸 회차에만 6 시간 표시(.alert.<이름>)와 '알람 냄' 표시를 남긴다 -- --no-notify 회차나
+           알림·알람이 실패한 회차는 다음 회차가 다시 시도한다
+화면       chainwatch --status 의 '감시의 감시' 표 + '메일 큐' 줄. rcmon 은 /Data_ssd/LOG/watchdog/alerts.txt 의 ★ 줄과
+           chainwatch 표식이 15 분 넘게 낡았을 때 한 줄
+```
+
+### 수집이 서 있는데 아무도 모를 때 — 재부팅 · tmux 닫힘 (2026-12-27 추가, H1)
+
+chainwatch 의 게이트는 tmux 세션 `daq` 도 감시자도 없으면 '사람이 일부러 세운 것' 으로 보고 아무것도 점검하지 않는다. 그런데
+**PC 가 예기치 않게 재부팅되거나 tmux 세션이 실수로 닫혀도 정확히 그 상태**라 수집이 서 있는데 알림이 0 이었다. 11-05 부터
+"일부러 세울 때는 `chainwatch.hold` 를 남긴다" 가 규칙(CLAUDE.md 10)이므로, 이제 '일부러' 인지는 멈춤 파일로 가린다.
+게이트 · 멈춤 파일과 무관하게 매 회차 본다.
+
+```
+host_rebooted  부팅 시각(/proc/stat btime)이 state 의 last_boot 와 다르면 부팅 한 번에 한 통 (알람 + 메일, 기본 both)
+               본문 : 부팅 시각 · 직전 heartbeat 의 런/서브런/시각 · hold · tmux · 감시자 · /scratch · 복구 순서 (11.225 · 11.244)
+               배포 직후 첫 회차는 값만 심고 알리지 않는다. 알림이 실패하거나 --no-notify 면 last_boot 를 안 바꿔 다음 회차가 다시
+               그 회차에는 daq_idle 을 내지 않는다 (본문에 다시 띄우는 법이 있다). 60 분 뒤에도 서 있으면 daq_idle
+host_rebooted_hold  재부팅 때 멈춤 파일이 있으면 = 계획된 작업 : 소리 알람 없이 책임자 메일만 (기본 mail, 전문가 목록 밖)
+daq_idle       수집이 돌지 않는다 = 감시자 없음 그리고 heartbeat 가 running 이 아니거나 낡음 (standby 신선은 '돈다' 로 본다)
+               그 상태가 chain_idle_alarm_min(60) 분을 넘고 멈춤 파일이 없으면 알람 + 메일 (기본 both), 이어지면 6 시간에 한 번
+               '서 있기 시작한 때' = state 의 idle_since, 처음 보면 heartbeat mtime(마지막으로 살아 있던 때)
+               멈춤 파일이 있으면 알리지 않고 --status 에 '세워 둠 (hold) N 시간째' 만. 드릴 중이면 보류
+               ★ hold · 드릴 동안은 정지 시계를 매 회차 지금으로 다시 심는다 -- hold 를 지운 때부터 60 분을 잰다
+                 (오래 세워 둔 뒤 rm 하자마자 알림이 나가지 않게. 그 사이 감시자가 다시 뜨면 0 건)
+               tmux 가 있고 감시자가 FATAL · 사라짐(supervisor_down 이 알림) · 자동 재기동 하루 상한이면 겹쳐 알리지 않는다
+               --max-cycles · --dry-run 시험 런으로 스스로 끝난 뒤에도 60 분이 지나면 알린다 (문구에 그 사실)
+화면           chainwatch --status 의 '수집 : 도는 중 / ★ 서 있음 N 분째 (hold 있음|없음)' · '부팅 : <시각> (N 시간 전)' 줄,
+               rcmon 은 alerts.txt 의 '★ 수집 서 있음' 줄
+```
+
+메일이 오면 : 일부러 세운 것이면 `touch /Data_ssd/LOG/chainwatch.hold` (다시 받을 때 `rm`), 아니면 `scripts/daq-tmux.sh --start`.
+재부팅 뒤라면 PC 만 켜졌다고 띄우지 말고 저장소 IPv4 → /scratch → HV 망 → 보드 전원(PDU, TCB 먼저) → NOTICE → usbreset 2 회 →
+확인 런 → HV 채널 → `scripts/daq-tmux.sh` 순서로 (CLAUDE.md 11.225 · 11.244). `host_rebooted` · `daq_idle` 은 문제이므로
+`mail_expert_events` 에 넣어 전문가 목록 + 책임자에게 가게 한다 (예시 파일에 넣어 두었다).
+
+### 운영 표식 — 시험 사본이 진짜 알람·메일을 내지 못하게 (2026-12-27 추가)
+
+시험·검토자가 가짜를 넘기는 이름을 틀리면(옵션 대신 없는 환경변수 등) 작업 클론에서 돈 스크립트가 **실험실의 진짜 알람을 울린다**
+(§11.212 · §11.231 에 이어 12-27 검토 재현에서 세 번째). 그래서 소리와 메일을 내는 두 곳에 문을 달았다.
+
+```
+표식      ${DAQ_OPS_MARK:-/Data/LOG/ops-repo.path} 한 줄 = 운영 저장소의 절대 경로
+판정      표식이 있고 그 경로(readlink -f)가 지금 도는 스크립트의 저장소가 아니면 '운영 아님'
+           표식이 없거나 비었거나 못 읽으면 예전처럼 (fail-open -- 표식을 안 만든 PC 에서 알람이 사라지지 않게)
+잠그는 것  scripts/daq-alarm.sh --raise · --loop  -> 소리 루프를 띄우지 않고 rc 0, 사유 한 줄 (상태 파일 옆 daq-alarm.nonops.log)
+           tools/notify/send_mail.py 실제 발송   -> 보내지 않고 rc 7 (--dry-run 은 그대로)
+           mailq-send.sh 는 rc 7 을 횟수에 세지 않고 큐에 둔 채 그 회차를 끝낸다 · daq-notify.sh 는 큐에도 쌓지 않고 로그만
+풀기      DAQ_ALLOW_NONOPS=1 (시험 전용 -- 같은 시험이 소리·SMTP 가 가짜인지 먼저 확인할 것)
+화면      daq-alarm.sh --status · chainwatch.sh --status 의 '운영 표식 : <경로> (이 판은 운영 | 운영 아님 -- 실제 알람·메일 잠김 | 표식 없음)'
+           표식 내용이 절대 경로가 아니면 cwd 에 따라 판정이 갈리므로 '표식 없음' 으로 보고(잠그지 않음) 경고 한 줄
+드러내기  cron 이 부른 chainwatch 가 자신을 '운영 아님' 으로 보면 chainwatch.log 에 1 시간에 한 번 ★, rcmon alerts 줄
+           '★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다', --status ★. 표식이 낡으면 진짜 알람·메일이 전부 조용히 안 나간다
+```
+
+새 PC · 운영 디렉터리를 옮겼을 때 한 번 :
+
+```bash
+echo /home/frontend/DAQ/RENE-daq-rcterm > /Data/LOG/ops-repo.path      # 운영 저장소 경로로
+scripts/daq-alarm.sh --status | head -1                                   # '이 판은 운영' 이어야 한다
+```
+
+알림이 오면 : `scripts/<이름>.sh --status` → 로그 끝 → `fuser -v <잠금 파일>` (알람 루프가 잠금을 물려받은 12-25 사고) →
+`crontab -l | grep <이름>`. 고치면 다음 회차에 표식이 갱신되고 '해소' 가 남는다. 알람은 `scripts/daq-alarm.sh --silence`.
+
 ---
 
 ## 2. 구성 요소

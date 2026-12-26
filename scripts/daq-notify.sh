@@ -38,6 +38,16 @@
 #                      알람 + 메일, 기본 전문가 목록 (params 에 mail_expert_events 가 있으면 거기에 넣을 것)
 #     trigger_fault_resolved  위 지표가 정상으로 돌아왔다. 메일 한 번
 #     faultwatch_stuck faultwatch 가 여러 회차 연속 서브런을 못 읽어 감시가 멎었다. 책임자만 (전문가 목록에 넣지 말 것)
+#     watchdog_stale   ★ 감시의 감시 (2026-12-27) : cron 감시 스크립트의 성공 표식(/Data_ssd/LOG/watchdog/<이름>.ok)이
+#                      허용 나이보다 낡았다 -- 그 감시가 조용히 멎었다. 또는 postrun 이 수집보다 크게 뒤처졌다(postrun_lag).
+#                      chainwatch 가 보내고, chainwatch 자신이 멎은 것은 netsync 가 보낸다. 기본 both(알람+메일), 책임자만
+#                      (전문가 목록에 넣지 말 것). 한 회차에 여럿이 낡으면 한 통으로 묶는다 (위 300 초 도배 방지)
+#     host_rebooted    ★ (2026-12-27 H1) PC 가 다시 켜졌다 (chainwatch 가 부팅 시각 변화로 본다, 부팅 한 번에 한 통).
+#                      기본 both. 문제 -> 전문가 목록 + 책임자가 정책이라 mail_expert_events 에 넣는 것이 맞다
+#     host_rebooted_hold  재부팅을 봤는데 멈춤 파일(chainwatch.hold)이 있다 = 계획된 작업. 기본 mail(알람 없음), 책임자만
+#                      (전문가 목록에 넣지 말 것)
+#     daq_idle         ★ (2026-12-27 H1) 수집이 chain_idle_alarm_min(60) 분 넘게 서 있는데 멈춤 파일(chainwatch.hold)이 없다
+#                      (tmux 가 닫혔거나 재부팅 뒤). 6 시간에 한 번. 기본 both. mail_expert_events 에 넣는 것이 맞다
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -82,6 +92,9 @@ NOTIFY_MAILQ=${NOTIFY_MAILQ:-/Data_ssd/LOG/MAILQ}      # 못 보낸 메일을 �
 [ -n "${NOTIFY_ALARM:-}" ] && ALARM=$NOTIFY_ALARM      # 시험용 가짜 알람
 # shellcheck source=/dev/null
 . "$DIR/scripts/netsync-lib.sh" 2>/dev/null || netsync_is_down() { return 1; }
+#  운영 사본이 아니면 메일을 보내지도 운영 큐에 쌓지도 않는다 (scripts/ops-guard-lib.sh, 2026-12-27). 없으면 예전처럼
+# shellcheck source=/dev/null
+. "$DIR/scripts/ops-guard-lib.sh" 2>/dev/null || { ops_guard_blocked() { return 1; }; ops_guard_line() { echo "운영 표식 : (ops-guard-lib.sh 없음)"; }; }
 type drill_active >/dev/null 2>&1 || { drill_active() { return 1; }; drill_flag_param() { :; }; }
 
 declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
@@ -90,7 +103,8 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [rotate]=mail [resumed]=mail [backup_session]=mail [websummary]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
-                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail )
+                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both \
+                [host_rebooted]=both [host_rebooted_hold]=mail [daq_idle]=both )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -134,6 +148,10 @@ load_params() {
          on_trigger_fault)   ON[trigger_fault]=$v ;;
          on_trigger_fault_resolved) ON[trigger_fault_resolved]=$v ;;
          on_faultwatch_stuck) ON[faultwatch_stuck]=$v ;;
+         on_watchdog_stale)  ON[watchdog_stale]=$v ;;
+         on_host_rebooted)   ON[host_rebooted]=$v ;;
+         on_host_rebooted_hold) ON[host_rebooted_hold]=$v ;;
+         on_daq_idle)        ON[daq_idle]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -265,6 +283,8 @@ build_body() {
          case "$EVENT" in
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
+            watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
+            host_rebooted|host_rebooted_hold|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -363,6 +383,36 @@ build_body() {
             echo "  트리거 고장 감시(scripts/faultwatch.sh)가 서브런을 못 읽고 있다. 수집과는 별개지만 그동안 고장을 못 본다."
             echo "  1) scripts/faultwatch.sh --status   2) /Data_ssd/LOG/faultwatch/build/extract.log (ROOT·매크로 컴파일)"
             echo "  3) SADC 원시 파일이 늦게 쓰이는지 (ls -t /Data_ssd/RAW/<런>/SADC_* | head) -- 진전이 생기면 저절로 풀린다" ;;
+         watchdog_stale)
+            echo "  ★ cron 으로 도는 감시 스크립트가 허용 나이 동안 회차를 제대로 마치지 못했다 (위 '감시의 감시' 표의 이름)."
+            echo "  침묵은 정상이 아니다 -- 그 감시가 지켜야 할 것(메일·시트·트리거 고장·보안·웹 발행)이 그동안 안 보인다."
+            echo "  올해 이렇게 멎은 일 : 메일 인증 실패 11 일 · 웹 발행 27 일 · faultwatch 9 시간 50 분 · tailfinish 한 달 (CLAUDE.md 11.212 · 11.245 · 11.247 · 11.251)"
+            echo "  1) 그 스크립트의 상태 :  scripts/<이름>.sh --status   (websummary 는 tools/monitor/websummary.sh --status)"
+            echo "  2) 로그 끝 :  /Data_ssd/LOG/<이름>.log  (faultwatch 는 /Data_ssd/LOG/faultwatch/faultwatch.log, 위 표의 '로그')"
+            echo "  3) 잠금에 막혔나 :  fuser -v <잠금 파일>   (알람 루프가 잠금 fd 를 물려받은 12-25 사고 -- 그 pid 를 보고 판단)"
+            echo "  4) cron 이 사는지 :  crontab -l | grep <이름>   (줄을 일부러 뺐으면 이 알림은 다시 오지 않는다)"
+            echo "  5) postrun_lag 이면 postrun pane 이 사는지 · /scratch 마운트 :  scripts/chainwatch.sh --status"
+            echo "  ※ 망 단절 · /scratch 빠짐 · 드릴 중에는 그것에 기대는 이름(표의 needs)을 판정하지 않는다 -- 이 알림은 그 밖의 정지다"
+            echo "  ※ 메일 막힘(큐 최고령 · 인증 실패가 ${MAIL_STALL_MIN:-120}분 넘음 -- 인증 실패도 즉시가 아니다)은 소리 알람으로 따로 온다"
+            echo "  표 전체 :  scripts/chainwatch.sh --status  (감시의 감시 표).  고치면 다음 회차에 표식이 갱신되고 로그에 '해소' 가 남는다"
+            echo "  알람을 끄려면 :  scripts/daq-alarm.sh --silence" ;;
+         host_rebooted)
+            echo "  ★ PC 가 다시 켜졌다 (정전 · 멀티탭 쇼트 · 커널 문제 · 사람이 재부팅). 감시자는 이번 부팅 전에 끝난 것을 스스로 다시 띄우지 않는다."
+            echo "  PC 만 켜졌다고 수집을 띄우지 말 것 -- 저장소 IPv4 · HV 망 · 보드 크레이트 · HV 채널이 따로 복구 대상이다 (CLAUDE.md 10)."
+            echo "  1) 저장소 : ping 10.0.0.10 · findmnt /scratch   (안 되면 서버에서 10.0.0.11 로 잘못 설정된 이더넷 프로파일을 지워 달라고)"
+            echo "  2) HV 망 : nmcli connection up \"프로파일 1\" ifname enp0s20f0u1u4   3) 보드 전원 : scripts/pdu-power.sh status (TCB 먼저)"
+            echo "  4) src/NOTICE_CODE_RUN.sh -> src/usbreset 2 회 -> 확인 런(TCB 로그 is aligned 8 줄) -> GECO 로 HV 채널 출력 ON"
+            echo "  5) scripts/daq-tmux.sh --start   (CLAUDE.md 11.225 · 11.244 의 순서)"
+            echo "  재부팅이 일부러였고 수집을 세워 둘 것이면 :  touch /Data_ssd/LOG/chainwatch.hold   (60 분 뒤 daq_idle 이 따로 온다)" ;;
+         host_rebooted_hold)
+            echo "  멈춤 파일이 있어 계획된 작업으로 봅니다 -- PC 가 다시 켜졌다 (소리 알람 없이 책임자에게만)."
+            echo "  작업이 끝나 수집을 다시 받을 때 : 저장소 -> /scratch -> HV 망 -> 보드 전원 -> NOTICE -> usbreset 2 회 -> 확인 런 -> HV 채널 -> scripts/daq-tmux.sh --start"
+            echo "  그리고 rm /Data_ssd/LOG/chainwatch.hold   (지운 뒤 60 분 넘게 서 있으면 daq_idle 이 온다)" ;;
+         daq_idle)
+            echo "  ★ 수집이 서 있는데 멈춤 파일이 없다 -- 사람이 일부러 세운 것인지 알 수 없다 (tmux 세션이 닫혔거나 재부팅 뒤)."
+            echo "  일부러 세운 것이면 :  touch /Data_ssd/LOG/chainwatch.hold   (이 알림이 멎는다. 다시 받을 때 rm)"
+            echo "  아니면 :  scripts/daq-tmux.sh --start   (재부팅 뒤라면 저장소 -> /scratch -> HV 망 -> 보드 전원 -> NOTICE -> usbreset 2 회 -> 확인 런 -> HV 채널 순서부터, CLAUDE.md 11.225)"
+            echo "  상태 :  scripts/chainwatch.sh --status  ('수집' · '부팅' 줄).  이어지면 6 시간마다 다시 온다" ;;
          rotate)
             echo "  정상적인 런 교체다. 할 일은 없다."
             echo "  계수율이 이전 런과 크게 다르면 그때만 볼 것 (위 '런 교체 상세')." ;;
@@ -435,6 +485,9 @@ case "$ACT" in
       [ "$DRILL" -eq 1 ] && SUBJ="[DRILL] $SUBJ"
       if [ "$DRY" -eq 1 ]; then
          echo "[DRY] 메일 -> $WHO : $SUBJ"; echo "--- 본문 ---"; cat "$BODY"
+      elif ops_guard_blocked "$DIR"; then
+         #  ★ 운영 사본이 아니다 (2026-12-27 ops-guard). 보내지도, 운영 큐에 쌓지도 않는다 -- 쌓으면 운영 mailq-send 가 보낸다
+         log "mail 안 보냄 (운영 사본 아님, 큐에도 안 쌓음) : $(ops_guard_line "$DIR")"
       elif netsync_is_down; then
          #  망이 끊긴 것을 이미 안다. 30 초 타임아웃을 기다리지 않고 곧바로 쌓는다.
          if q=$(queue_mail "$WHO" "$SUBJ" "$BODY"); then
@@ -455,6 +508,7 @@ case "$ACT" in
             #  망(5) · 인증(4) · 그 밖은 쌓는다. mailq-send 가 망 복귀 뒤 다시 보낸다.
             case "$rc" in
                2|3) : ;;
+               7) log "mail 안 보냄 (send_mail rc 7 : 운영 사본 아님) -- 큐에도 쌓지 않는다" ;;
                *) if q=$(queue_mail "$WHO" "$SUBJ" "$BODY"); then
                      log "mail queued (rc=$rc) -> $q"; throttle_mark
                   else

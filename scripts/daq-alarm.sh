@@ -44,6 +44,9 @@ ALARM_DEVICE=default
 ALARM_VOLUME=90
 ALARM_STATE=/Data/LOG/daq-alarm.state
 
+#  운영 사본이 아니면 소리를 내지 않는다 (scripts/ops-guard-lib.sh, 2026-12-27). 라이브러리가 없으면 예전처럼 (fail-open)
+# shellcheck source=/dev/null
+. "$DIR/scripts/ops-guard-lib.sh" 2>/dev/null || { ops_guard_blocked() { return 1; }; ops_guard_line() { echo "운영 표식 : (ops-guard-lib.sh 없음 -- 잠그지 않는다)"; }; }
 die()  { echo "daq-alarm: $*" >&2; exit 1; }
 warn() { echo "daq-alarm: $*" >&2; }
 
@@ -190,8 +193,20 @@ load_params "$PARAMS"
 
 mkdir -p "$(dirname "$ALARM_STATE")" 2>/dev/null || true
 
+#  운영 아님 : 소리 루프를 띄우지 않고 상태 파일도 만들지 않는다 (rcmon 이 '울리는 중' 으로 보지 않게). rc 0
+nonops_refuse() {
+   local line glog
+   line="$(date '+%F %T') daq-alarm 거부 ($ACTION) : $(ops_guard_line "$DIR") -- 사유 : ${MSG:-}"
+   echo "daq-alarm: 운영 사본이 아니라 소리를 내지 않는다. $(ops_guard_line "$DIR")"
+   glog=${ALARM_GUARD_LOG:-$(dirname "$ALARM_STATE")/daq-alarm.nonops.log}
+   printf '%s\n' "$line" >> "$glog" 2>/dev/null
+   exit 0
+}
+case "$ACTION" in raise|loop) ops_guard_blocked "$DIR" && nonops_refuse ;; esac
+
 case "$ACTION" in
    status)
+      ops_guard_line "$DIR"
       if [ -f "$ALARM_STATE" ]; then cat "$ALARM_STATE"; exit 0; else echo "알람 없음"; exit 1; fi ;;
 
    silence)

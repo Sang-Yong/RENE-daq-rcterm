@@ -49,6 +49,17 @@ PARAMS=$DIR/config/notify.params
 #  메일 인증 실패(mailq-send.authfail) 를 --status 에 ★ 한 줄로 (2026-12-08). 없으면 조용히 넘어간다
 # shellcheck source=/dev/null
 . "$DIR/scripts/mailauth-lib.sh" 2>/dev/null || mailauth_status_line() { return 1; }
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
+type wd_dur >/dev/null 2>&1 || wd_dur() { local s=${1:-0}; case "$s" in ''|*[!0-9]*) echo "?"; return 0 ;; esac; printf '%d시간 %02d분' $(( s / 3600 )) $(( s % 3600 / 60 )); }   # H1 이 쓴다 (watchdog-lib 없을 때)
+#  망 단절 · 드릴 (감시의 감시 판정 보류용). 없으면 '아님' (보류하지 않는다)
+# shellcheck source=/dev/null
+. "$DIR/scripts/netsync-lib.sh" 2>/dev/null || { netsync_is_down() { return 1; }; drill_active() { return 1; }; }
+type drill_active >/dev/null 2>&1 || drill_active() { return 1; }
+#  운영 표식 (--status 에 한 줄, scripts/ops-guard-lib.sh)
+# shellcheck source=/dev/null
+. "$DIR/scripts/ops-guard-lib.sh" 2>/dev/null || ops_guard_line() { echo "운영 표식 : (ops-guard-lib.sh 없음)"; }
 
 STATE=${CHAINWATCH_STATE:-/Data_ssd/LOG/chainwatch.state}
 LOG=${CHAINWATCH_LOG:-/Data_ssd/LOG/chainwatch.log}
@@ -103,6 +114,17 @@ SUP_MAX_AGE=900      # 감시자 대기 상태 파일(time=)이 이보다 오래
 TAIL_FINISH=0        # 1 이면 비정상으로 끝난 런의 꼬리를 scripts/tailfinish.sh 로 자동 마감한다 (params chain_tailfinish)
 TAILFINISH=${CHAINWATCH_TAILFINISH:-$DIR/scripts/tailfinish.sh}
 SUP_RESTART_MANUAL=0 # 1 이면 사람이 'rcsupervisor stop' 으로 세운 감시자도 SUP_RESTART_AFTER_MIN 뒤 다시 띄운다 (세워 두려면 멈춤 파일)
+#  ---- 감시의 감시 (watchdog, 2026-12-27) ----
+WATCHDOG_LIST=${CHAINWATCH_WATCHDOG_LIST:-$DIR/config/watchdog.list}   # 없으면 아래 내장 표
+POSTRUN_LAG_MAX=30   # 수집 중 heartbeat 서브런 - 그 런의 PRD 개수가 이보다 크면 (연속 2 회) watchdog_stale postrun_lag
+MAIL_STALL_MIN=120   # 메일 큐의 가장 오래된 메일 · 인증 실패 상태가 이 분을 넘으면 소리 알람 (메일로는 알릴 수 없다)
+IDLE_MIN=60               # 수집이 돌지 않는데 멈춤 파일(hold)도 없이 이 분을 넘으면 daq_idle (2026-12-27 H1)
+MAIL_FAILED_WINDOW_H=24   # 두 큐의 failed/ 에 이 시간 안에 새로 들어온 메일이 있으면 같은 소리 알람 한 번 (mailq-send 가 5 회 뒤 포기한 것)
+POSTRUN_PARAMS=${CHAINWATCH_POSTRUN_PARAMS:-$DIR/config/postrun.params}   # late_wait_min + lag + 5 가 postrun_lag 문턱의 아래 한계
+MAIL_QUEUE=/Data_ssd/LOG/MAILQ                       # daq-notify 가 못 보낸 것 (notify.params 의 mail_queue)
+MAILQ_EXTRA=${CHAINWATCH_MAILQ_DIRS:-/scratch/MAILQ}   # 저장소 서버가 떨군 것. NFS 밑이면 마운트돼 있을 때만 본다
+ALARM_BIN=${CHAINWATCH_ALARM:-$DIR/scripts/daq-alarm.sh}
+RAW_ROOTS=${CHAINWATCH_RAW_ROOTS:-/Data_ssd/RAW /data/RAW /scratch/RAW}
 STATUS=0; DRY=0; NONOTIFY=0
 GATE=auto            # auto | on | off   (off/on 은 시험용 강제)
 
@@ -142,6 +164,12 @@ load_params() {
          chain_sup_restart_manual) SUP_RESTART_MANUAL=$v ;;
          chain_hold_file)    HOLD=$v ;;
          chain_tailfinish)   TAIL_FINISH=$v ;;
+         chain_watchdog_list) WATCHDOG_LIST=$v ;;
+         chain_postrun_lag_max) POSTRUN_LAG_MAX=$v ;;
+         mail_stall_alarm_min) MAIL_STALL_MIN=$v ;;
+         mail_failed_window_h) case "$v" in ''|*[!0-9]*) ;; *) MAIL_FAILED_WINDOW_H=$v ;; esac ;;
+         chain_idle_alarm_min) case "$v" in ''|*[!0-9]*) ;; *) IDLE_MIN=$v ;; esac ;;
+         mail_queue)         MAIL_QUEUE=$v ;;
       esac
    done < "$f"
 }
@@ -154,6 +182,8 @@ for i in $(seq 1 $#); do
    if [ "$a" = "--params" ]; then j=$(( i + 1 )); eval "PARAMS=\${$j:-$PARAMS}"; fi
 done
 load_params "$PARAMS"
+#  시험용 : 운영 큐 자리를 읽지 않게 (params 의 mail_queue 보다 이긴다)
+[ -n "${CHAINWATCH_MAILQ:-}" ] && MAIL_QUEUE=$CHAINWATCH_MAILQ
 
 while [ $# -gt 0 ]; do
    case "$1" in
@@ -171,6 +201,7 @@ while [ $# -gt 0 ]; do
       --dbfile)       DBFILE=$2; shift 2 ;;
       --rotate-gap)   ROTATE_GAP=$2; shift 2 ;;
       --notify)       NOTIFY=$2; shift 2 ;;    # 시험용 : 가짜 알림기
+      --alarm)        ALARM_BIN=$2; shift 2 ;; # 시험용 : 가짜 소리 알람 (메일 막힘). --no-notify 면 이것도 안 부른다
       --status)       STATUS=1; shift ;;
       --dry-run)      DRY=1; shift ;;
       --no-notify)    NONOTIFY=1; shift ;;
@@ -687,6 +718,516 @@ tail_kick() {
    return 0
 }
 
+# ---- 감시의 감시 (watchdog, 2026-12-27, dqwatch 설계 §2 P5 · §3.5) ------------------------------
+#  cron 이 부르는 감시 스크립트들은 회차를 제대로 마칠 때마다 $WATCHDOG_DIR/<이름>.ok 를 touch 한다
+#  (scripts/watchdog-lib.sh). 여기서 그 나이를 본다. 낡으면 watchdog_stale (알람 + 책임자 메일, 같은 이름 6 시간에 한 번).
+#  ★ 이 검사는 '운용 중' 게이트와 멈춤 파일에 묶이지 않는다 -- 수집을 세워 둔 동안에도 cron 감시는 살아 있어야 한다.
+#  ★ crontab 에 그 스크립트 줄이 없으면 판정하지 않는다 (일부러 뺀 것). chainwatch 자신은 netsync 가 본다.
+#  ★ 원인이 이미 알려진 정지에서는 판정을 보류한다 (2 회전) : needs=net 은 netsync 가 망 단절(net=down)이라 할 때,
+#    needs=nfs 는 /scratch 가 마운트돼 있지 않을 때. 드릴 중에는 전부 보류. 멈춤 파일(hold)은 보류 사유가 아니다.
+#  표 : config/watchdog.list (없으면 아래 내장 표).  줄 = '이름  방식  허용나이분  [crontab 고정 문자열|-]  [needs]'
+#       방식 stamp          = $WATCHDOG_DIR/<이름>.ok 의 mtime
+#            mtime:<경로>   = 그 파일의 mtime (저장소 밖 감시, 예 mpvwatch)
+#       crontab 문자열이 '-' 이거나 없으면 '/<이름>.sh' 를 찾는다
+#       needs = net · nfs · net,nfs · - (없으면 -)
+#  needs 근거 (코드 확인) : reactor-power-log 은 KHNP 웹 · 구글 시트 (성공 회차만 표식) = net ;
+#    backup-sheetlog 은 ssh store(내부망, 저장소 서버) + 구글 시트 = net,nfs (저장소 서버가 서면 /scratch 도 빠진다) ;
+#    websummary 는 /scratch/RunSummary 없으면 회차 실패 + 시트·드라이브 발행 = net,nfs ;
+#    mailq-send(망 단절·인증 대기 회차도 표식) · sheetlog-auto(망 단절이면 --offline 로컬 등재 뒤 표식) · netsync ·
+#    faultwatch · minerwatch · mpvwatch 는 그 정지에도 회차를 마친다 = -
+wd_default_list() {
+   cat <<'WDLIST'
+mailq-send         stamp                                      20   -  -
+netsync            stamp                                      20   -  -
+faultwatch         stamp                                      40   -  -
+dqwatch            stamp                                      40   -  -
+minerwatch         stamp                                      40   -  -
+sheetlog-auto      stamp                                      150  -  -
+backup-sheetlog    stamp                                      150  -  net,nfs
+reactor-power-log  stamp                                      150  -  net
+mpvwatch           mtime:/Data_ssd/LOG/mpvwatch/mpvwatch.log  150  -  -
+websummary         stamp                                      480  -  net,nfs
+WDLIST
+}
+wd_list() {
+   local f=$WATCHDOG_LIST
+   case "$f" in /*) ;; *) f=$DIR/$f ;; esac
+   if [ -r "$f" ]; then sed 's/#.*//' "$f" 2>/dev/null | awk 'NF >= 3'; else wd_default_list; fi
+}
+#  보류 사유 (원인이 이미 알려진 정지). 없으면 빈 문자열.  $1 = needs
+WD_NET_DOWN=0; WD_NFS_DOWN=0; WD_DRILL=0
+wd_hold_env() {          # 한 회차에 한 번 : 망 · NFS · 드릴 상태를 잰다
+   WD_NET_DOWN=0; WD_NFS_DOWN=0; WD_DRILL=0
+   netsync_is_down && WD_NET_DOWN=1
+   is_mounted "$NFS_ROOT" || WD_NFS_DOWN=1
+   drill_active && WD_DRILL=1
+   return 0
+}
+wd_hold_reason() {
+   local n=${1:--} r=""
+   [ "$WD_DRILL" -eq 1 ] && { echo "드릴 중"; return 0; }
+   case ",$n," in *,net,*) [ "$WD_NET_DOWN" -eq 1 ] && r="망 단절" ;; esac
+   case ",$n," in *,nfs,*) [ "$WD_NFS_DOWN" -eq 1 ] && r="${r:+$r · }$NFS_ROOT 마운트 안 됨" ;; esac
+   echo "$r"
+}
+#  crontab 을 읽을 수 있는가 (2 회전). 못 읽으면 모든 이름이 nocron 이 되어 그 회차는 아무것도 판정하지 않는다
+WD_CRON_OK=1
+wd_cron_probe() {
+   WD_CRON_OK=1
+   if [ -n "${WATCHDOG_CRONTAB_FILE:-}" ]; then [ -r "$WATCHDOG_CRONTAB_FILE" ] || WD_CRON_OK=0
+   else crontab -l >/dev/null 2>&1 || WD_CRON_OK=0; fi
+   return 0
+}
+#  한 줄을 판정해 WD_NAME WD_FILE WD_MAX WD_PAT WD_NEEDS WD_VERDICT WD_AGE WD_LAST WD_HOLD 를 채운다
+#  WD_VERDICT 에 nocron · held · badline 이 더해진다
+wd_judge_line() {        # $1 = 줄,  $2 = 1 이면 '처음 본 시각' 을 남긴다
+   local name meth max pat needs
+   read -r name meth max pat needs <<< "$1"
+   WD_NAME=$name; WD_MAX=$max; WD_HOLD=""; WD_AGE=""; WD_LAST=""
+   case "$meth" in
+      stamp)    WD_FILE=$WATCHDOG_DIR/$name.ok ;;
+      mtime:*)  WD_FILE=${meth#mtime:} ;;
+      *)        WD_FILE=""; WD_VERDICT=badline; return 0 ;;
+   esac
+   case "$max" in ''|*[!0-9]*) WD_VERDICT=badline; return 0 ;; esac
+   case "${pat:--}" in -) WD_PAT=/$name.sh ;; *) WD_PAT=$pat ;; esac
+   WD_NEEDS=${needs:--}
+   if ! wd_cron_has "$WD_PAT"; then WD_VERDICT=nocron; WD_LAST=$(wd_mtime "$WD_FILE"); return 0; fi
+   [ "${2:-0}" = 1 ] && wd_note_seen "$name" "$WD_FILE"
+   wd_eval "$name" "$WD_FILE" "$max"
+   WD_HOLD=$(wd_hold_reason "$WD_NEEDS")
+   if [ -n "$WD_HOLD" ] && [ "$WD_VERDICT" = stale ]; then WD_VERDICT=held; fi
+   return 0
+}
+wd_logfile() {           # 이름 -> 볼 로그 (사람이 읽으라고)
+   case "$1" in
+      faultwatch) echo /Data_ssd/LOG/faultwatch/faultwatch.log ;;
+      reactor-power-log) echo /Data_ssd/LOG/reactor-power/reactor-power-log.log ;;
+      mpvwatch)   echo /Data_ssd/LOG/mpvwatch/mpvwatch.log ;;
+      dqwatch)    echo /Data_ssd/LOG/dqwatch/dqwatch.log ;;
+      postrun_lag) echo "tmux daq 의 postrun pane · /scratch/DAQ_LOG" ;;
+      *)          echo "/Data_ssd/LOG/$1.log" ;;
+   esac
+}
+
+#  postrun_lag 문턱 = max(chain_postrun_lag_max, postrun.params 의 late_wait_min + lag + 5) (2 회전).
+#  저계수율(동굴)에서는 postrun 이 늦은 SADC 를 late_wait_min 분까지 [미룸] 으로 기다리는 것이 정상이다 (11.245)
+LAG_LIMIT=""
+postrun_lag_limit() {
+   local lw="" lg="" line k v m
+   LAG_LIMIT=$POSTRUN_LAG_MAX
+   [ -r "$POSTRUN_PARAMS" ] || return 0
+   while IFS= read -r line || [ -n "$line" ]; do
+      line=${line%%#*}
+      case "$line" in *=*) ;; *) continue ;; esac
+      k=$(printf '%s' "${line%%=*}" | tr -d ' \t'); v=$(printf '%s' "${line#*=}" | tr -d ' \t')
+      case "$k" in late_wait_min) lw=$v ;; lag) lg=$v ;; esac
+   done < "$POSTRUN_PARAMS"
+   case "$lw$lg" in ''|*[!0-9]*) return 0 ;; esac
+   m=$(( lw + lg + 5 ))
+   [ "$m" -gt "$LAG_LIMIT" ] && LAG_LIMIT=$m
+   return 0
+}
+#  postrun 뒤처짐 : 수집 중 heartbeat 서브런 - 그 런의 PRD 개수.  LAG_NOW 에 값, LAG_MSG 에 사유
+LAG_NOW=""; LAG_MSG=""
+postrun_lag_now() {
+   local age phase run sub rr d n
+   LAG_NOW=""; LAG_MSG=""
+   postrun_lag_limit
+   age=$(hb_age) || return 0
+   [ "$age" -le "$HB_MAX_AGE" ] || return 0
+   phase=$(hb_field phase); [ "$phase" = running ] || return 0
+   run=$(hb_field run); sub=$(hb_field subrun)
+   case "$run$sub" in ''|*[!0-9]*) return 0 ;; esac
+   rr=$(printf '%06d' "$run")
+   for d in $RAW_ROOTS; do
+      #  ★ NFS(/scratch) 밑 뿌리는 마운트돼 있을 때만 (hard 마운트가 굳으면 [ -d ] 에서 멎는다)
+      case "$d" in "$NFS_ROOT"|"$NFS_ROOT"/*) is_mounted "$NFS_ROOT" || continue ;; esac
+      [ -d "$d/$rr" ] || continue
+      #  sheetlog-auto · websummary 와 같은 방식 : <루트>/<런6자리>/PRD 의 *.root 개수 (ls -U : stat 을 안 건다)
+      n=$(ls -U "$d/$rr/PRD" 2>/dev/null | grep -c '\.root$')
+      LAG_NOW=$(( sub - n ))
+      LAG_MSG="postrun 뒤처짐 : run $run heartbeat 서브런 $sub 대 PRD $n 개 = $LAG_NOW (문턱 $LAG_LIMIT, $d/$rr/PRD)"
+      return 0
+   done
+   return 0
+}
+
+#  메일 큐 최고령 : MQ_OLDEST(초) MQ_N(통) MQ_WHERE(큐) MQ_MSG.  failed/ 최근 : MF_N(통) MF_NEWEST(ctime) MF_SUBJ
+MQ_OLDEST=""; MQ_N=0; MQ_WHERE=""; MQ_MSG=""; MF_N=0; MF_NEWEST=""; MF_SUBJ=""
+mail_queue_scan() {
+   local q now t n oldest="" where="" total=0 f c
+   now=$(date +%s)
+   MF_N=0; MF_NEWEST=""; MF_SUBJ=""
+   for q in $MAIL_QUEUE $MAILQ_EXTRA; do
+      #  ★ /scratch(NFS) 밑 큐는 마운트돼 있을 때만 -- 마운트 검사를 [ -d ] 보다 먼저 (hard 마운트가 굳으면 stat 이 멎는다)
+      case "$q" in "$NFS_ROOT"/*) is_mounted "$NFS_ROOT" || continue ;; esac
+      [ -d "$q" ] || continue
+      n=0
+      while read -r t; do
+         t=${t%%.*}; case "$t" in ''|*[!0-9]*) continue ;; esac
+         n=$(( n + 1 ))
+         if [ -z "$oldest" ] || [ "$t" -lt "$oldest" ]; then oldest=$t; where=$q; fi
+      done < <(timeout 20 find "$q" -maxdepth 1 -name '*.mail' -printf '%T@\n' 2>/dev/null)
+      total=$(( total + n ))
+      #  failed/ : mailq-send 가 5 회 실패 뒤 포기한 것. mv 는 mtime 을 지키므로 '들어온 시각' 은 ctime 으로 본다
+      [ -d "$q/failed" ] || continue
+      while read -r c f; do
+         c=${c%%.*}; case "$c" in ''|*[!0-9]*) continue ;; esac
+         MF_N=$(( MF_N + 1 ))
+         if [ -z "$MF_NEWEST" ] || [ "$c" -gt "$MF_NEWEST" ]; then
+            MF_NEWEST=$c; MF_SUBJ=$(sed -n '1s/^subject: *//p' "$f" 2>/dev/null | cut -c1-120)
+         fi
+      done < <(timeout 20 find "$q/failed" -maxdepth 1 -name '*.mail' -cmin -$(( MAIL_FAILED_WINDOW_H * 60 )) -printf '%C@ %p\n' 2>/dev/null)
+   done
+   MQ_N=$total; MQ_WHERE=$where
+   if [ -n "$oldest" ]; then MQ_OLDEST=$(( now - oldest )); else MQ_OLDEST=""; fi
+   if [ -n "$MQ_OLDEST" ]; then MQ_MSG="메일 큐 ${MQ_N} 통, 가장 오래된 것 $(wd_dur "$MQ_OLDEST") 전 ($MQ_WHERE)"
+   else MQ_MSG="메일 큐 비어 있음"; fi
+   return 0
+}
+#  메일이 막혔는가 : 큐 최고령 또는 인증 실패 상태가 MAIL_STALL_MIN 분을 넘었다.  MS_STALL=1 · MS_MSG
+#  ★ 인증 실패도 즉시가 아니라 MAIL_STALL_MIN(120 분) 기준으로 울린다 (거짓 알람을 줄이는 쪽, 설계 문구와 다름 -- 리뷰 참고 3)
+MS_STALL=0; MS_MSG=""
+mail_stall_eval() {
+   local first now auth=""
+   MS_STALL=0; MS_MSG=""
+   mail_queue_scan
+   now=$(date +%s)
+   if [ -n "$MQ_OLDEST" ] && [ "$MQ_OLDEST" -gt $(( MAIL_STALL_MIN * 60 )) ]; then MS_STALL=1; fi
+   if [ -f "${MAILAUTH_STATE:-/nonexistent}" ]; then
+      first=$(mailauth_get first 2>/dev/null)
+      if type mailauth_sane >/dev/null 2>&1 && mailauth_sane "$first"; then
+         auth="메일 인증 실패 $(wd_dur $(( now - first )))째"
+         [ $(( now - first )) -gt $(( MAIL_STALL_MIN * 60 )) ] && MS_STALL=1
+      else
+         auth="메일 인증 실패 상태 파일 있음"
+      fi
+   fi
+   MS_MSG="$MQ_MSG${auth:+ · $auth}"
+   return 0
+}
+
+#  알림 한 통을 보낸다. 실제로 보냈을 때만 0 (2 회전 : --no-notify · 실패 때 표시를 남기지 않게)
+wd_notify() {            # $1 = msg  $2 = 상세 파일
+   if [ "$NONOTIFY" -eq 1 ] || [ "$STATUS" -eq 1 ]; then say "  -> 알림 생략 (--no-notify/--status)"; return 1; fi
+   if [ "$DRY" -eq 1 ]; then say "  -> [DRY] $NOTIFY watchdog_stale --msg '$1'"; return 1; fi
+   #  ★ 9>&- : 우리 잠금(fd 9)을 알림·알람 자식에게 물려주지 않는다 (11.251 ② -- 알람 루프가 잠금을 쥐어 9 시간 50 분)
+   if "$NOTIFY" --params "$PARAMS" watchdog_stale --msg "$1" --detail-file "$2" >/dev/null 2>&1 9>&-; then return 0; fi
+   log "WARN 알림을 보내지 못했다 (watchdog_stale) -- 표시를 남기지 않는다, 다음 회차가 다시 시도"
+   return 1
+}
+
+#  한 회차의 감시의 감시. 낡은 것을 모아 알림 한 통 (daq-notify 의 300 초 도배 방지 때문에 이름마다 보내면 둘째부터 먹힌다)
+WD_ALERT_LINES=""        # rcmon 용 ★ 줄 (alerts.txt)
+check_watchdog() {
+   local line stale="" due="" names="" held="" n det msg last
+   type wd_eval >/dev/null 2>&1 || return 0          # watchdog-lib.sh 가 없다
+   WD_ALERT_LINES=""
+   wd_hold_env
+   wd_cron_probe
+   if [ "$WD_CRON_OK" -eq 0 ]; then
+      WD_ALERT_LINES="$WD_ALERT_LINES★ 감시의 감시 : crontab 을 읽지 못했다 -- 이 회차는 판정하지 않았다"$'\n'
+      last=$(st_get wd_cron_fail_logged); last=${last:-0}
+      if [ "$DRY" -eq 0 ] && [ $(( $(date +%s) - last )) -ge 3600 ]; then
+         log "WARN 감시의 감시 : crontab -l 이 실패했다 -- 모든 이름을 판정하지 않는다 (1 시간에 한 번 기록)"
+         st_set wd_cron_fail_logged "$(date +%s)"
+      fi
+      say "  watchdog : crontab 을 읽지 못해 판정 안 함"
+   fi
+   while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      wd_judge_line "$line" "$( [ "$DRY" -eq 1 ] && echo 0 || echo 1 )"
+      case "$WD_VERDICT" in
+         stale)
+            msg="$WD_NAME : 마지막 성공 $( [ -n "$WD_LAST" ] && date -d @"$WD_LAST" '+%F %T' || echo '기록 없음 (배포 뒤 한 번도)') · 나이 $(wd_dur "$WD_AGE") (허용 ${WD_MAX}분) · 로그 $(wd_logfile "$WD_NAME")"
+            stale="$stale$msg"$'\n'
+            WD_ALERT_LINES="$WD_ALERT_LINES★ 감시 멎음 : $msg"$'\n'
+            if wd_alert_due "$WD_NAME"; then due="$due$msg"$'\n'; names="$names $WD_NAME"; fi ;;
+         held)
+            held="$held $WD_NAME($WD_HOLD)" ;;
+         ok)
+            if [ "$DRY" -eq 0 ] && wd_alert_clear "$WD_NAME"; then
+               log "watchdog $WD_NAME 해소 -- 성공 표식이 다시 갱신됐다 ($(date -d @"$WD_LAST" '+%F %T'))"; say "  watchdog $WD_NAME : 해소"
+            fi ;;
+      esac
+   done < <(wd_list)
+   if [ -n "$held" ]; then
+      say "  watchdog 보류 :$held"
+      [ "$DRY" -eq 0 ] && [ "$(st_get wd_held)" != "$held" ] && { log "watchdog 판정 보류 (원인이 이미 알려진 정지) :$held"; st_set wd_held "$held"; }
+   elif [ -n "$(st_get wd_held)" ] && [ "$DRY" -eq 0 ]; then
+      log "watchdog 보류 끝"; st_set wd_held ""
+   fi
+
+   #  postrun 뒤처짐 (연속 2 회). 드릴 중에는 보류
+   postrun_lag_now
+   n=$(st_get wd_fail_postrun_lag); n=${n:-0}
+   if [ "$WD_DRILL" -eq 1 ]; then
+      [ -n "$LAG_NOW" ] && say "  watchdog postrun_lag : 보류 (드릴 중) - $LAG_MSG"
+   elif [ -n "$LAG_NOW" ] && [ "$LAG_NOW" -gt "$LAG_LIMIT" ]; then
+      n=$(( n + 1 )); [ "$DRY" -eq 1 ] || st_set wd_fail_postrun_lag "$n"
+      say "  watchdog postrun_lag : 이상 (연속 $n/2) - $LAG_MSG"
+      if [ "$n" -ge 2 ]; then
+         stale="$stale$LAG_MSG"$'\n'
+         WD_ALERT_LINES="$WD_ALERT_LINES★ $LAG_MSG"$'\n'
+         if wd_alert_due postrun_lag; then due="$due$LAG_MSG"$'\n'; names="$names postrun_lag"; fi
+      else
+         log "watchdog postrun_lag 이상 $n/2 : $LAG_MSG"
+      fi
+   else
+      if [ "$n" -gt 0 ] && [ "$DRY" -eq 0 ]; then st_set wd_fail_postrun_lag 0; fi
+      if [ -n "$LAG_NOW" ] && [ "$DRY" -eq 0 ] && wd_alert_clear postrun_lag; then
+         log "watchdog postrun_lag 해소 -- $LAG_MSG"; say "  watchdog postrun_lag : 해소"
+      fi
+   fi
+
+   if [ -n "$stale" ]; then
+      say "  watchdog : 낡은 감시 $(printf '%s' "$stale" | grep -c .) 개"
+      printf '%s' "$stale" | sed 's/^/    /' | while IFS= read -r l; do say "$l"; done
+   fi
+   if [ -n "$due" ]; then
+      msg="감시의 감시 :$(printf '%s' "$names") 가 허용 나이 동안 회차를 마치지 못했다 -- 그 감시가 조용히 멎었다"
+      log "watchdog_stale 알림 :$names"
+      printf '%s' "$due" | while IFS= read -r l; do log "  $l"; done
+      det=$(mktemp "${STATE}.wd.XXXXXX" 2>/dev/null) || det=/dev/null
+      { printf '%s' "$due"
+        echo
+        echo "성공 표식 폴더 : $WATCHDOG_DIR   (각 스크립트가 회차를 마칠 때 <이름>.ok 를 touch 한다)"
+        echo "표          : ${WATCHDOG_LIST} $( [ -r "$WATCHDOG_LIST" ] || echo '(없음 -- 내장 표)')"
+        echo "crontab     :"; wd_crontab | sed 's/^/  /'
+        echo "같은 이름은 6 시간에 한 번만 다시 알린다. 표식이 갱신되면 chainwatch 로그에 '해소' 가 남는다"
+        echo "망 단절 · /scratch 빠짐 · 드릴 중에는 그것에 기대는 이름을 판정하지 않는다 (표의 needs 열)"
+        echo "메일 막힘(큐 최고령 · 인증 실패 ${MAIL_STALL_MIN}분 넘음, 인증 실패도 즉시가 아니다)은 이 메일이 아니라 소리 알람으로 따로 알린다"; } > "$det" 2>/dev/null
+      if wd_notify "$msg" "$det"; then
+         for n in $names; do wd_alert_mark "$n"; done
+      fi
+      [ "$det" != /dev/null ] && rm -f "$det"
+   elif [ -n "$stale" ]; then
+      log "watchdog 낡음 이어짐 (알림 생략, 같은 이름 6 시간 안) : $(printf '%s' "$stale" | cut -d' ' -f1 | tr '\n' ' ')"
+   fi
+   return 0
+}
+
+#  소리 알람 한 번. 실제로 켰을 때만 0
+wd_raise() {             # $1 = 사유
+   if [ "$NONOTIFY" -eq 1 ]; then log "알람 생략 (--no-notify) : $1"; return 1; fi
+   if "$ALARM_BIN" --params "$PARAMS" --raise "$1" </dev/null >/dev/null 2>&1 9>&-; then
+      log "소리 알람을 켰다 : $1"; return 0
+   fi
+   log "WARN 소리 알람을 켜지 못했다 ($ALARM_BIN) -- 표시를 남기지 않는다, 다음 회차가 다시 시도"
+   return 1
+}
+
+#  메일이 막혔을 때는 메일로 알릴 수 없다 -> 소리 알람 한 번 (사람이 --silence). 큐가 비어도 스스로 끄지 않고 로그에 '해소' 만.
+#  ★ mail_auth_alarm (mailq-send 의 인증 실패 알람) 과는 따로 돈다. 그 키의 동작은 바꾸지 않는다
+#  ★ 드릴 중에는 소리를 내지 않는다 (daq-notify 의 드릴 억제와 같게)
+check_mail_stall() {
+   local was reason seen
+   mail_stall_eval
+   was=$(st_get mail_stall); was=${was:-0}
+   if [ "$MS_STALL" -eq 1 ]; then
+      WD_ALERT_LINES="$WD_ALERT_LINES★ 메일 막힘 : $MS_MSG (문턱 ${MAIL_STALL_MIN}분) -- 메일로는 알릴 수 없어 소리 알람"$'\n'
+      say "  메일 막힘 : $MS_MSG (문턱 ${MAIL_STALL_MIN}분)"
+      if [ "$DRY" -eq 1 ]; then say "  -> [DRY] $ALARM_BIN --raise 'mail_stall : …'"
+      else
+         [ "$was" = 1 ] || { log "메일 막힘 시작 : $MS_MSG (문턱 ${MAIL_STALL_MIN}분)"; st_set mail_stall 1; }
+         if [ "$(st_get mail_stall_alarmed)" != 1 ]; then
+            reason="mail_stall : $MS_MSG -- 메일이 ${MAIL_STALL_MIN}분 넘게 안 나간다 (인증 실패도 이 기준, scripts/mailq-send.sh --status)"
+            if [ "$WD_DRILL" -eq 1 ]; then log "알람 보류 (드릴 중) : $reason"
+            elif wd_raise "$reason"; then st_set mail_stall_alarmed 1; fi
+         fi
+      fi
+   elif [ "$was" = 1 ] && [ "$DRY" -eq 0 ]; then
+      log "메일 막힘 해소 : $MS_MSG -- 알람은 스스로 끄지 않는다 (사람이 scripts/daq-alarm.sh --silence)"
+      say "  메일 막힘 : 해소"
+      st_set mail_stall 0; st_set mail_stall_alarmed 0
+   fi
+
+   #  failed/ 에 최근 새로 들어온 메일 (mailq-send 가 포기한 것 -- 큐가 비어 위 검사로는 안 보인다, 리뷰 참고 1)
+   if [ "$MF_N" -gt 0 ]; then
+      WD_ALERT_LINES="$WD_ALERT_LINES★ 메일 포기 : 최근 ${MAIL_FAILED_WINDOW_H}시간 failed/ 에 ${MF_N} 통 (가장 최근 제목 : ${MF_SUBJ:-?}) -- 보내지 못한 알림이 있다"$'\n'
+      say "  메일 포기 : 최근 ${MAIL_FAILED_WINDOW_H}시간 failed/ ${MF_N} 통 (최근 : ${MF_SUBJ:-?})"
+      seen=$(st_get mail_failed_seen); seen=${seen:-0}
+      if [ "$DRY" -eq 1 ]; then say "  -> [DRY] $ALARM_BIN --raise 'mail_failed : …'"
+      elif [ "$MF_NEWEST" -gt "$seen" ]; then
+         reason="mail_failed : 최근 ${MAIL_FAILED_WINDOW_H}시간 failed/ 에 ${MF_N} 통 -- 가장 최근 제목 '${MF_SUBJ:-?}' (scripts/mailq-send.sh --status)"
+         if [ "$WD_DRILL" -eq 1 ]; then log "알람 보류 (드릴 중) : $reason"
+         elif wd_raise "$reason"; then st_set mail_failed_seen "$MF_NEWEST"; fi
+      fi
+   fi
+   return 0
+}
+
+#  rcmon 이 읽는 ★ 줄. 회차마다 갈아쓴다 (비면 빈 파일)
+wd_write_alerts() {
+   [ "$DRY" -eq 1 ] && return 0
+   type wd_stamp >/dev/null 2>&1 || return 0
+   mkdir -p "$WATCHDOG_DIR" 2>/dev/null
+   printf '%s' "$WD_ALERT_LINES" > "$WATCHDOG_DIR/alerts.txt.tmp.$$" 2>/dev/null \
+      && mv -f "$WATCHDOG_DIR/alerts.txt.tmp.$$" "$WATCHDOG_DIR/alerts.txt" 2>/dev/null
+   rm -f "$WATCHDOG_DIR/alerts.txt.tmp.$$" 2>/dev/null
+   return 0
+}
+
+# ---- H1 : 재부팅 · 수집이 서 있는데 아무도 모르는 경우 (2026-12-27) -------------------------
+#  게이트(gate_on)는 tmux 도 감시자도 없으면 '사람이 세운 것' 으로 보고 아무것도 안 본다. 그런데 PC 가 예기치 않게
+#  재부팅되거나 tmux 세션이 실수로 닫혀도 정확히 그 상태다 -> 수집이 서 있는데 알림 0. 11-05 부터 일부러 세울 때는
+#  chainwatch.hold 를 남기는 것이 규칙(CLAUDE.md 10)이므로 '일부러' 인지는 hold 로 가린다. 게이트·hold 와 무관하게 매 회차.
+REBOOT_HINT="PC 만 켜졌다고 수집을 띄우지 말 것 -- 복구 순서 : 저장소 IPv4 -> /scratch -> HV 망 -> 보드 전원(PDU, TCB 먼저) -> NOTICE -> usbreset 2 회 -> 확인 런 -> HV 채널 -> scripts/daq-tmux.sh (CLAUDE.md 11.225 · 11.244)"
+#  알림 한 통. 실제로 보냈을 때만 0 (표시는 보낸 뒤에만 남긴다)
+h1_notify() {            # $1=이벤트 $2=msg $3=상세 파일
+   if [ "$NONOTIFY" -eq 1 ] || [ "$STATUS" -eq 1 ]; then say "  -> 알림 생략 (--no-notify/--status)"; return 1; fi
+   if [ "$DRY" -eq 1 ]; then say "  -> [DRY] $NOTIFY $1 --msg '$2'"; return 1; fi
+   if "$NOTIFY" --params "$PARAMS" "$1" --msg "$2" --detail-file "$3" >/dev/null 2>&1 9>&-; then return 0; fi
+   log "WARN 알림을 보내지 못했다 ($1) -- 표시를 남기지 않는다, 다음 회차가 다시 시도"
+   return 1
+}
+#  지금 수집 상태 한 줄 (본문용)
+h1_state_lines() {
+   local a
+   echo "tmux 세션 $SESSION : $("$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null && echo 있음 || echo 없음)"
+   echo "감시자 rcsupervisor : $("$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && echo 살아 있음 || echo 없음)"
+   echo "멈춤 파일 $HOLD : $( [ -e "$HOLD" ] && echo "있음 ($(stat -c %y "$HOLD" 2>/dev/null | cut -c1-19))" || echo 없음)"
+   echo "$NFS_ROOT : $(is_mounted "$NFS_ROOT" && echo 마운트됨 || echo '마운트 안 됨')"
+   if a=$(hb_age); then
+      echo "heartbeat : 마지막 갱신 $(date -d @"$(( $(date +%s) - a ))" '+%F %T') ($(wd_dur "$a") 전) · phase=$(hb_field phase) run=$(hb_field run) sub=$(hb_field subrun)"
+   else
+      echo "heartbeat : 파일 없음 ($HB)"
+   fi
+}
+check_host_reboot() {
+   [ "$DRY" -eq 1 ] && return 0
+   case "$BOOT_EPOCH" in ''|*[!0-9]*) return 0 ;; esac
+   local last d det
+   last=$(st_get last_boot)
+   case "$last" in
+      ''|*[!0-9]*) st_set last_boot "$BOOT_EPOCH"; log "부팅 시각을 처음 남긴다 ($(date -d @"$BOOT_EPOCH" '+%F %T')) -- 알리지 않는다"; return 0 ;;
+   esac
+   d=$(( BOOT_EPOCH - last )); [ "$d" -lt 0 ] && d=$(( -d ))
+   [ "$d" -le 2 ] && return 0
+   det=$(mktemp "${TMPDIR:-/tmp}/chainwatch-boot.XXXXXX" 2>/dev/null) || det=/dev/null
+   {
+      echo "부팅 시각 : $(date -d @"$BOOT_EPOCH" '+%F %T')   (직전에 본 부팅 $(date -d @"$last" '+%F %T'))"
+      h1_state_lines
+      echo
+      if [ -e "$HOLD" ]; then echo "멈춤 파일이 있어 계획된 작업으로 봅니다 (소리 알람 없이 책임자 메일만). 수집을 다시 받을 때 rm $HOLD"
+      else echo "수집이 서 있으면 : 일부러면 touch $HOLD, 아니면 아래 순서로 다시 띄운다 (안 띄우면 ${IDLE_MIN}분 뒤 daq_idle 이 따로 온다)"; fi
+      echo "$REBOOT_HINT"
+   } > "$det" 2>/dev/null
+   local ev=host_rebooted; [ -e "$HOLD" ] && ev=host_rebooted_hold
+   local msg="PC 가 다시 켜졌다 ($(date -d @"$BOOT_EPOCH" '+%F %T')) -- 수집 상태를 확인할 것 : tmux $("$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null && echo 있음 || echo 없음) · 감시자 $("$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && echo 있음 || echo 없음) · hold $( [ -e "$HOLD" ] && echo 있음 || echo 없음)"
+   log "$ev : $msg"
+   say "  $ev : $msg"
+   #  알린 회차에는 정지 시계를 지금으로 -- 같은 회차의 daq_idle 과 겹치지 않게 (본문에 다시 띄우는 법이 있다). 60 분 뒤에도 서 있으면 daq_idle
+   if h1_notify "$ev" "$msg" "$det"; then st_set last_boot "$BOOT_EPOCH"; st_set idle_since "$(date +%s)"; fi
+   [ "$det" != /dev/null ] && rm -f "$det"
+   return 0
+}
+#  수집이 돌고 있나. 1 = 돌지 않음. standby(감시자가 스스로 재시도 중)는 '돌고 있음' 으로 본다
+H1_COVERED=""
+daq_running() {
+   "$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && return 0
+   in_standby && return 0
+   local a
+   if [ "$(hb_field phase)" = running ] && a=$(hb_age) && [ "$a" -le "$HB_MAX_AGE" ]; then return 0; fi
+   return 1
+}
+#  '돌지 않게 된 시각' : state 의 idle_since, 없으면 heartbeat mtime(마지막으로 살아 있던 때), 그것도 없으면 지금
+idle_since_now() {
+   local s t
+   s=$(st_get idle_since)
+   case "$s" in ''|*[!0-9]*) ;; *) echo "$s"; return 0 ;; esac
+   t=$(stat -c %Y "$HB" 2>/dev/null)
+   case "$t" in ''|*[!0-9]*) date +%s ;; *) echo "$t" ;; esac
+}
+#  감시자 부재를 이미 다른 사건이 맡고 있나 (gate on 일 때만) : FATAL · 사라짐은 supervisor_down, 하루 상한에 닿은 manual 도 그쪽
+h1_covered() {
+   H1_COVERED=""
+   gate_on || return 1
+   "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null || return 1
+   check_supervisor && return 1
+   case "$SUPKIND" in
+      fatal|gone) H1_COVERED="supervisor_down ($SUPKIND) 이 알린다"; return 0 ;;
+      manual)
+         local day cnt n
+         day=$(date +%Y%m%d); cnt=$(st_get autorestart_supervisor_day)
+         case "$cnt" in "$day":*) n=${cnt#*:} ;; *) n=0 ;; esac
+         [ "$n" -ge "$SUP_RESTART_DAILY" ] && { H1_COVERED="자동 재기동 하루 상한 -- supervisor_down 이 알린다"; return 0; }
+         return 1 ;;
+   esac
+   return 1
+}
+#  운영이 잘못 잠긴 것을 드러낸다 (3 회전) : 표식이 있고 다른 경로를 가리키면 진짜 알람·메일이 전부 조용히 안 나간다.
+#  chainwatch 자신이 '운영 아님' 이면 1 시간에 한 번 로그 ★ + 매 회차 alerts 줄(rcmon). 알림은 낼 수 없다(잠겨 있으므로)
+check_ops_mark() {
+   [ "$DRY" -eq 1 ] && return 0
+   type ops_guard_eval >/dev/null 2>&1 || return 0
+   ops_guard_eval "$DIR"
+   local now last
+   now=$(date +%s)
+   if [ -n "${OPS_WARN:-}" ]; then
+      last=$(st_get ops_warn_logged); case "$last" in ''|*[!0-9]*) last=0 ;; esac
+      [ $(( now - last )) -ge 3600 ] && { log "★ $OPS_WARN ($OPS_MARK)"; st_set ops_warn_logged "$now"; }
+   fi
+   [ "$OPS_STATE" = nonops ] || return 0
+   WD_ALERT_LINES="$WD_ALERT_LINES★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다 ($OPS_MARK -> $OPS_MARK_REPO, 이 판 $OPS_SELF)"$'\n'
+   last=$(st_get ops_mark_logged); case "$last" in ''|*[!0-9]*) last=0 ;; esac
+   [ $(( now - last )) -ge 3600 ] || return 0
+   log "★ 운영 표식이 이 저장소가 아니다 -- 알람·메일이 잠겨 있다 : $OPS_MARK -> $OPS_MARK_REPO (이 판 $OPS_SELF). 운영이면 표식을 고칠 것"
+   st_set ops_mark_logged "$now"
+   return 0
+}
+check_daq_idle() {
+   [ "$DRY" -eq 1 ] && return 0
+   if daq_running; then
+      if [ -n "$(st_get idle_since)" ]; then
+         log "수집 재개 -- 서 있던 상태 해소 (idle_since 지움)"; say "  daq_idle : 해소됨"
+         st_set idle_since ""; st_set idle_alert ""; st_set idle_hold_since ""
+      fi
+      return 0
+   fi
+   local since now age last det why="" selfend="" hs
+   now=$(date +%s)
+   #  ★ hold · 드릴 동안은 정지 시계를 매 회차 지금으로 다시 심는다 -- hold 를 지운 때부터 잰다 (3 회전 B2 :
+   #    72 시간 세워 둔 뒤 rm 하는 순간 72 시간짜리 daq_idle 이 나갔다). 세워 둔 기간은 idle_hold_since 로 따로 보인다
+   if [ -e "$HOLD" ]; then
+      hs=$(st_get idle_hold_since); case "$hs" in ''|*[!0-9]*) hs=$(idle_since_now); st_set idle_hold_since "$hs" ;; esac
+      st_set idle_since "$now"
+      say "  daq_idle : 세워 둠 (hold) $(wd_dur $(( now - hs )))째 -- 알리지 않는다"; return 0
+   fi
+   [ -n "$(st_get idle_hold_since)" ] && st_set idle_hold_since ""
+   if drill_active; then st_set idle_since "$now"; log "daq_idle 보류 (드릴 중)"; return 0; fi
+   since=$(idle_since_now)
+   [ -n "$(st_get idle_since)" ] || st_set idle_since "$since"
+   age=$(( now - since ))
+   if h1_covered; then say "  daq_idle : $H1_COVERED -- 겹쳐 알리지 않는다"; return 0; fi
+   [ "$age" -ge $(( IDLE_MIN * 60 )) ] || { say "  daq_idle : 서 있음 $(wd_dur "$age")째 (${IDLE_MIN}분 넘으면 알린다)"; return 0; }
+   #  rcmon ★ 줄 : 문턱을 넘은 동안은 매 회차 (알림은 6 시간에 한 번)
+   WD_ALERT_LINES="$WD_ALERT_LINES★ 수집 서 있음 : $(wd_dur "$age")째, 멈춤 파일 없음 -- 일부러면 touch $HOLD, 아니면 scripts/daq-tmux.sh --start"$'\n'
+   last=$(st_get idle_alert)
+   case "$last" in ''|*[!0-9]*) last=0 ;; esac
+   if [ $(( now - last )) -lt ${WATCHDOG_REALERT_SEC:-21600} ]; then return 0; fi
+   #  --max-cycles · --dry-run 으로 스스로 끝난 시험 런이면 문구로 남긴다 (대기 시간은 같다)
+   tail -n 400 "$SUPLOG" 2>/dev/null | grep -a '\[SUP\]' | tail -5 | grep -qE 'max cycles reached|dry-run: stopping' \
+      && selfend=" (감시자는 --max-cycles/--dry-run 시험 런으로 스스로 끝났다)"
+   [ "$BOOT_EPOCH" -gt "$since" ] 2>/dev/null && why=" · 그 사이 PC 가 다시 켜졌다 ($(date -d @"$BOOT_EPOCH" '+%F %T'))"
+   det=$(mktemp "${TMPDIR:-/tmp}/chainwatch-idle.XXXXXX" 2>/dev/null) || det=/dev/null
+   {
+      echo "서 있기 시작한 때 : $(date -d @"$since" '+%F %T') ($(wd_dur "$age")째)$why$selfend"
+      h1_state_lines
+      echo
+      echo "일부러 세운 것이면 : touch $HOLD   (세워 둔 동안 이 알림이 멎는다. 다시 받을 때 rm)"
+      echo "아니면 : scripts/daq-tmux.sh --start   (재부팅 뒤라면 아래 순서부터)"
+      echo "$REBOOT_HINT"
+   } > "$det" 2>/dev/null
+   local msg="수집이 $(wd_dur "$age")째 서 있다 (멈춤 파일 없음) -- 마지막 run $(hb_field run | grep . || echo ?)${why}${selfend}"
+   log "daq_idle : $msg"
+   say "  daq_idle : $msg"
+   if h1_notify daq_idle "$msg" "$det"; then st_set idle_alert "$now"; fi
+   [ "$det" != /dev/null ] && rm -f "$det"
+   return 0
+}
+
 # ---- 한 조건을 처리한다 ----------------------------------------------
 #  연속 CONSEC 회여야 알리고, 이어지는 동안은 REALERT_MIN 간격으로만 알린다.
 handle() {               # $1=이벤트  $2=이상이면 1  $3=사유  [$4=연속 문턱 (기본 CONSEC)]
@@ -725,6 +1266,13 @@ handle() {               # $1=이벤트  $2=이상이면 1  $3=사유  [$4=연�
 
 # =====================================================================
 main() {
+   #  ★ 감시의 감시와 메일 막힘은 게이트·멈춤 파일과 무관하게 언제나 본다 (수집을 세워 둔 동안에도 cron 감시는 살아 있어야 한다)
+   check_watchdog
+   check_mail_stall
+   check_ops_mark
+   check_host_reboot
+   check_daq_idle
+   wd_write_alerts
    if ! gate_on; then
       say "운용 중이 아니다 (tmux 세션 daq 도 없고 감시자도 없다). 점검하지 않는다."
       #  세워 둔 동안 카운터가 남아 있으면 다음 기동 때 곧바로 알림이 나간다.
@@ -816,6 +1364,49 @@ if [ "$STATUS" -eq 1 ]; then
       else echo "  감시자      : 없음 (사람이 세웠다 -- chain_sup_restart_manual=0 이라 다시 띄우지 않는다)"; fi
    fi
    mailauth_status_line "  " || true
+   #  ---- 감시의 감시 (읽기 전용 : '처음 본 시각' 도 남기지 않는다) ----
+   if type wd_eval >/dev/null 2>&1; then
+      echo "  감시의 감시 : 성공 표식 $WATCHDOG_DIR · 표 $WATCHDOG_LIST$( [ -r "$WATCHDOG_LIST" ] || echo ' (없음 -- 내장 표)')"
+      wd_hold_env; wd_cron_probe
+      [ "$WD_CRON_OK" -eq 0 ] && echo "    ★ crontab 을 읽지 못했다 -- cron 회차는 아무것도 판정하지 않는다"
+      [ "$WD_DRILL" -eq 1 ] && echo "    ★ 드릴 중 -- 전부 보류"
+      [ "$WD_NET_DOWN" -eq 1 ] && echo "    망 단절 (netsync net=down) -- needs=net 인 이름 보류"
+      [ "$WD_NFS_DOWN" -eq 1 ] && echo "    $NFS_ROOT 마운트 안 됨 -- needs=nfs 인 이름 보류"
+      printf '    %-18s %-19s %-14s %-7s %s\n' 이름 마지막성공 나이 허용분 판정
+      wd_row() {   # 이름 판정변수들
+         local v
+         case "$WD_VERDICT" in
+            ok) v="정상" ;; stale) v="★ 낡음 -- 감시가 멎었다" ;; grace) v="유예 (표식 아직 없음, 처음 본 뒤 잰다)" ;;
+            new) v="표식 없음 (다음 회차부터 잰다)" ;; nocron) v="crontab 에 없음 -- 판정 안 함" ;; badline) v="★ 표 줄 오류" ;;
+            held) v="보류 : $WD_HOLD (낡았으나 원인이 이미 알려졌다)" ;; *) v=$WD_VERDICT ;;
+         esac
+         printf '    %-18s %-19s %-14s %-7s %s\n' "$1" "$( [ -n "$WD_LAST" ] && date -d @"$WD_LAST" '+%m-%d %H:%M:%S' || echo -)" "$( [ -n "$WD_AGE" ] && wd_dur "$WD_AGE" || echo -)" "${WD_MAX:-?}" "$v"
+      }
+      while IFS= read -r line; do [ -n "$line" ] || continue; wd_judge_line "$line" 0; wd_row "$WD_NAME"; done < <(wd_list)
+      #  chainwatch 자신은 netsync 가 판정한다 (허용 15 분). 여기서는 보여만 준다
+      WD_MAX=${NETSYNC_CHAINWATCH_MAX_MIN:-15}
+      if wd_cron_has /chainwatch.sh; then wd_eval chainwatch "$WATCHDOG_DIR/chainwatch.ok" "$WD_MAX"; else WD_VERDICT=nocron; WD_LAST=$(wd_mtime "$WATCHDOG_DIR/chainwatch.ok"); WD_AGE=""; fi
+      wd_row "chainwatch(netsync)"
+      postrun_lag_now
+      if [ -n "$LAG_NOW" ]; then
+         echo "    postrun_lag        $LAG_MSG$( [ "$LAG_NOW" -gt "$LAG_LIMIT" ] && echo "  ★ (연속 $(st_get wd_fail_postrun_lag | grep . || echo 0)/2)" )"
+      else
+         echo "    postrun_lag        수집 중이 아니다 -- 판정 안 함 (문턱 $LAG_LIMIT)"
+      fi
+   fi
+   mail_stall_eval
+   echo "  메일 큐     : $MS_MSG$( [ "$MS_STALL" -eq 1 ] && echo "  ★ ${MAIL_STALL_MIN}분 넘게 막혔다 -- 메일로는 알릴 수 없어 소리 알람 (알람 켬 $(st_get mail_stall_alarmed | grep . || echo 0))" )"
+   [ "$MF_N" -gt 0 ] && echo "  ★ 메일 포기 : 최근 ${MAIL_FAILED_WINDOW_H}시간 failed/ 에 ${MF_N} 통 (가장 최근 제목 : ${MF_SUBJ:-?})"
+   #  H1 (읽기 전용 : idle_since 를 심지 않는다)
+   if daq_running; then echo "  수집        : 도는 중"
+   else
+      _s=$(idle_since_now); _a=$(( $(date +%s) - _s ))
+      _h=$(st_get idle_hold_since); case "$_h" in ''|*[!0-9]*) ;; *) _a=$(( $(date +%s) - _h )) ;; esac
+      if [ -e "$HOLD" ]; then echo "  수집        : 서 있음 $(wd_dur "$_a")째 (hold 있음 -- 세워 둠, hold 를 지우면 그때부터 ${IDLE_MIN}분을 잰다)"
+      else echo "  수집        : ★ 서 있음 $(wd_dur "$_a")째 (hold 없음 -- ${IDLE_MIN}분 넘으면 daq_idle$(h1_covered && echo ", 지금은 $H1_COVERED"))"; fi
+   fi
+   case "$BOOT_EPOCH" in ''|*[!0-9]*) ;; *) echo "  부팅        : $(date -d @"$BOOT_EPOCH" '+%F %T') ($(wd_dur $(( $(date +%s) - BOOT_EPOCH ))) 전)$( [ -n "$(st_get last_boot)" ] && [ "$(st_get last_boot)" != "$BOOT_EPOCH" ] && echo '  ★ 아직 알리지 않은 재부팅')" ;; esac
+   echo "  $(ops_guard_line "$DIR")$( type ops_guard_eval >/dev/null 2>&1 && ops_guard_eval "$DIR" && [ "$OPS_STATE" = nonops ] && echo '  ★ 알람·메일이 잠겨 있다 -- 운영이면 표식을 고칠 것')"
    [ -e "$HOLD" ] && echo "  ★ 멈춤 파일 : $HOLD -- pane 자동 재기동을 하지 않는다 (알림은 나간다)"
    echo "  꼬리 마감   : chain_tailfinish=$TAIL_FINISH  (상세 : scripts/tailfinish.sh --status)"
    echo "  자동 재기동 : postrun/dataflow chain_autorestart=$AUTORESTART · 감시자 chain_sup_autorestart=$SUP_AUTORESTART (하루 ${SUP_RESTART_DAILY} 회, 끝난 뒤 ${SUP_RESTART_AFTER_MIN}분) · 마지막 $(for k in postrun dataflow supervisor; do t=$(st_get autorestart_$k); printf '%s=%s ' $k "$( [ -n "$t" ] && date -d @"$t" '+%m-%d %H:%M' || echo -)"; done)"
@@ -827,4 +1418,6 @@ exec 9>"$LOCK" 2>/dev/null || exec 9>/dev/null
 flock -n 9 2>/dev/null || { log "이미 실행 중. 건너뛴다"; exit 0; }
 
 main
+#  ★ 성공 표식은 잠금을 얻어 회차를 끝까지 돈 때만 (잠금에 막힌 회차 · --dry-run 은 남기지 않는다). netsync 가 이 나이를 본다
+[ "$DRY" -eq 1 ] || wd_stamp chainwatch
 exit 0

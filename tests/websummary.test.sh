@@ -23,6 +23,8 @@ set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 SUT="$DIR/tools/monitor/websummary.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
+export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 #  ★ 어느 검사가 진짜 daq-notify.sh 로 빠져도 운영 로그·메일 큐·메일에 닿지 않게 (2026-11-05 : 검사 [7] 이
 #    /Data/LOG/daq-notify.log 에 run 4300 가짜 사건을 남겼다. 메일은 work 클론에 params 가 없어 rc=2 로 안 나간 것뿐)
 printf 'import sys\nsys.exit(0)\n' > "$T/fake_mail.py"
@@ -306,7 +308,7 @@ mkdir -p "$T/6/tsv"
 mkrun "$T/6/RAW" 004293 2 2
 mkparams "$T/6/params" "$T/6/tsv" 4293
 
-OUT6=$(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$T/6" \
+OUT6=$(env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK PATH=/usr/local/bin:/usr/bin:/bin HOME="$T/6" \
        WEBSUMMARY_ROOTS="$T/6/RAW" WEBSUMMARY_LOCK="$T/6/.lock" \
        WEBSUMMARY_STATE="$T/6/state" WEBSUMMARY_LOG="$T/6/log" \
        WEBSUMMARY_STAGES_DISABLED=1 \
