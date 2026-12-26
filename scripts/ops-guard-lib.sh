@@ -13,15 +13,17 @@
 #  잠그는 곳은 물리적 부작용 두 곳뿐 : daq-alarm.sh --raise/--loop · send_mail.py 실제 발송 (같은 판정을 python 으로 따로 한다)
 #  그리고 daq-notify.sh 가 망 단절이라 send_mail 을 거치지 않고 운영 큐에 바로 쌓는 길.
 # ---------------------------------------------------------------------
-OPS_STATE=nomark; OPS_MARK=""; OPS_MARK_REPO=""; OPS_SELF=""
+OPS_STATE=nomark; OPS_MARK=""; OPS_MARK_REPO=""; OPS_SELF=""; OPS_WARN=""
 ops_guard_eval() {        # $1 = 이 스크립트의 저장소 뿌리
    local r
    OPS_MARK=${DAQ_OPS_MARK:-/Data/LOG/ops-repo.path}
-   OPS_STATE=nomark; OPS_MARK_REPO=""
+   OPS_STATE=nomark; OPS_MARK_REPO=""; OPS_WARN=""
    OPS_SELF=$(readlink -f "${1:-.}" 2>/dev/null) || OPS_SELF=${1:-.}
    [ -f "$OPS_MARK" ] && [ -r "$OPS_MARK" ] || return 0
    OPS_MARK_REPO=$(head -n 1 "$OPS_MARK" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
    [ -n "$OPS_MARK_REPO" ] || return 0
+   #  ★ 절대 경로가 아니면 cwd 에 따라 판정이 갈린다 -- 표식 없음으로 보고(잠그지 않는다) 경고만 (3 회전)
+   case "$OPS_MARK_REPO" in /*) ;; *) OPS_WARN="표식 내용이 절대 경로가 아니다 ('$OPS_MARK_REPO') -- 표식 없음으로 본다"; OPS_MARK_REPO=""; return 0 ;; esac
    r=$(readlink -f "$OPS_MARK_REPO" 2>/dev/null) || r=$OPS_MARK_REPO
    if [ "$r" = "$OPS_SELF" ]; then OPS_STATE=ops; else OPS_STATE=nonops; fi
    return 0
@@ -37,6 +39,6 @@ ops_guard_line() {        # $1 = 저장소 뿌리
    case "$OPS_STATE" in
       ops)    echo "운영 표식 : $OPS_MARK -> $OPS_MARK_REPO (이 판은 운영)" ;;
       nonops) echo "운영 표식 : $OPS_MARK -> $OPS_MARK_REPO (이 판 $OPS_SELF 은 운영 아님 -- 실제 알람·메일 잠김$( [ "${DAQ_ALLOW_NONOPS:-0}" = 1 ] && echo ', 단 DAQ_ALLOW_NONOPS=1 로 풀림'))" ;;
-      *)      echo "운영 표식 : $OPS_MARK (표식 없음 -- 잠그지 않는다)" ;;
+      *)      echo "운영 표식 : $OPS_MARK (표식 없음 -- 잠그지 않는다)${OPS_WARN:+  ★ $OPS_WARN}" ;;
    esac
 }

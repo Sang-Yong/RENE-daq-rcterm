@@ -116,6 +116,10 @@ def ops_guard():
         return "nomark", mark, "", me
     if not want:
         return "nomark", mark, "", me
+    if not os.path.isabs(want):
+        # 절대 경로가 아니면 cwd 에 따라 판정이 갈린다 -- 표식 없음으로 보고 경고만 (3 회전)
+        print("send_mail: ★ 운영 표식 내용이 절대 경로가 아니다 (%r, %s) -- 표식 없음으로 본다" % (want, mark), file=sys.stderr)
+        return "nomark", mark, "", me
     return ("ops" if os.path.realpath(want) == me else "nonops"), mark, want, me
 
 

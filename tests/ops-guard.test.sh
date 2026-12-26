@@ -145,6 +145,18 @@ sleep 1.5
 check "env -i 운영 : 소리 루프"           '[ -n "$lp" ] && [ "$(nplay)" -ge 1 ]'
 "$ALARM" --params "$T/alarm.params" --silence >/dev/null 2>&1
 
+echo "[7b] 표식 내용이 절대 경로가 아니면 '표식 없음' (잠그지 않음) + 경고 -- cwd 에 따라 갈리지 않게 (3 회전)"
+#  cwd 를 이 저장소의 부모로 두면 상대 경로 'work…' 가 이 저장소로 풀린다. 그래도 운영으로 보면 안 되고, 다른 cwd 에서 운영 아님으로 보면 안 된다
+echo "$(basename "$DIR")" > "$T/mark.rel"
+out=$(cd "$(dirname "$DIR")" && DAQ_OPS_MARK="$T/mark.rel" "$ALARM" --params "$T/alarm.params" --status 2>&1 | head -1)
+check "status (cwd=부모) : 표식 없음 + 경고"   'printf "%s" "$out" | grep -Fq "표식 없음" && printf "%s" "$out" | grep -Fq "절대 경로가 아니다"'
+( cd / && DAQ_OPS_MARK="$T/mark.rel" raise_once )
+check "cwd=/ 에서도 소리 루프 (잠그지 않음)"   '[ "$(nplay)" -ge 1 ]'
+d0=$(ndata)
+( cd / && DAQ_OPS_MARK="$T/mark.rel" timeout 30 python3 "$SM" --params "$T/mail.params" --to routine --subject rel > "$T/rel.out" 2>&1; echo $? > "$T/rel.rc" )
+check "send_mail (cwd=/) : rc 0 · 보냄"       '[ "$(cat "$T/rel.rc")" = 0 ] && [ "$(ndata)" -gt "$d0" ]'
+check "send_mail : 경고 한 줄"                'grep -Fq "절대 경로가 아니다" "$T/rel.out"'
+
 echo "[8] 운영 상태 파일 무접촉"
 check "/Data/LOG/daq-alarm.state 불변"   '[ "$OPS_BEFORE" = "$(ops_sig)" ]'
 

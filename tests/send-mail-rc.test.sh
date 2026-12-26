@@ -53,6 +53,8 @@ DAQ_OPS_MARK="$T/ops-mark.self"  case_rc "표식 = 이 저장소 -> 보냄"     
 DAQ_OPS_MARK="$T/ops-mark.other" DAQ_ALLOW_NONOPS=1 case_rc "DAQ_ALLOW_NONOPS=1 -> 보냄 (가짜 SMTP)" 0 none 'None'
 : > "$T/ops-mark.empty"
 DAQ_OPS_MARK="$T/ops-mark.empty" case_rc "빈 표식 -> 예전처럼 (fail-open)"     0 none 'None'
+echo "../relative" > "$T/ops-mark.rel"
+DAQ_OPS_MARK="$T/ops-mark.rel" case_rc "상대 경로 표식 -> 표식 없음 (fail-open, 3 회전)" 0 none 'None'
 
 # ---------------------------------------------------------------------
 #  가짜 SMTP 서버(127.0.0.1, TLS 없음)와 실제로 대화한다. 응답 문구는 12-08 Gmail 실측.
