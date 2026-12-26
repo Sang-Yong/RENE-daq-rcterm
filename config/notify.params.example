@@ -95,6 +95,7 @@ on_tail_finish_failed = mail    # 꼬리 자동 마감 실패 (시도 상한). �
 on_trigger_fault    = both      # 트리거 다중도 고장 의심 (scripts/faultwatch.sh, 11.246). 알람 + 메일
 on_trigger_fault_resolved = mail  # 위 지표가 정상으로 돌아옴. 메일 한 번
 on_faultwatch_stuck = mail      # faultwatch 가 여러 회차 진전 없음 (감시가 멎음). 책임자만 (아래 목록에 넣지 말 것)
+on_watchdog_stale   = both      # 감시의 감시 (2026-12-27) : cron 감시의 성공 표식이 낡았다 · postrun 뒤처짐. 알람 + 책임자 메일 (아래 목록에 넣지 말 것)
 mail_queue          = /Data_ssd/LOG/MAILQ   # 못 보낸 메일을 쌓는 곳. mailq-send.sh 가 비운다
 #  메일 로그인 거부 (send_mail rc 4 = 535, 2026-12-08). mailq-send.sh 가 읽는다.
 #  인증 실패는 메일 잘못이 아니라 큐를 그대로 두고, 상태 파일 /Data_ssd/LOG/mailq-send.authfail 을 남긴다.
@@ -186,8 +187,21 @@ chain_hold_file     = /Data_ssd/LOG/chainwatch.hold   # ★ 이 파일이 있으
                                  # 사람이 손으로 작업할 때 :  touch … 하고, 끝나면 rm …
 #  pane 에 넣는 명령은 scripts/daq-tmux.sh --print-cmd supervisor|postrun|dataflow 가 찍는 줄 그대로다
 
+# ---- 감시의 감시 (watchdog, chainwatch · netsync, 2026-12-27, dqwatch 설계 §2 P5 · §3.5) ----
+#  cron 감시 스크립트가 회차를 제대로 마칠 때마다 /Data_ssd/LOG/watchdog/<이름>.ok 를 touch 하고(scripts/watchdog-lib.sh),
+#  chainwatch 가 그 나이를 본다 (표 config/watchdog.list, 예시 .example). chainwatch 자신의 표식은 netsync 가 본다(15 분).
+#  ★ 운용 게이트·멈춤 파일과 무관하게 언제나 본다. 상태 : scripts/chainwatch.sh --status 의 '감시의 감시' 표
+#  chain_watchdog_list = config/watchdog.list   # 표 경로 (상대 경로는 저장소 기준). 없으면 내장 표
+chain_postrun_lag_max = 30       # 수집 중 heartbeat 서브런 - 그 런의 PRD 개수가 이보다 크면 (연속 2 회) watchdog_stale postrun_lag.
+                                 #   ★ 동굴 저계수율은 late_wait_min(60 분)까지 PRD 가 늦을 수 있다 -- 거짓 알림이 잦으면 올린다
+mail_stall_alarm_min = 120       # 메일 큐(mail_queue · /scratch/MAILQ)의 가장 오래된 메일이나 인증 실패 상태가 이 분을 넘으면
+                                 #   소리 알람 한 번 + --status · rcmon 에 ★ (메일이 막혔으니 메일로는 알릴 수 없다).
+                                 #   큐가 비어도 알람은 스스로 끄지 않는다 (scripts/daq-alarm.sh --silence). 망 단절로 쌓인 큐도 같다.
+                                 #   mail_auth_alarm(위) 과는 따로 돈다
+
 # ---- 바깥 망 감시 (scripts/netsync.sh, cron */5) ----------------------
 #  키는 없다. 환경변수 NETSYNC_DOWN_CONSEC(기본 2) · NETSYNC_FRESH_SEC(기본 900) 로만 바꾼다.
+#  NETSYNC_CHAINWATCH_MAX_MIN(기본 15) : chainwatch 성공 표식이 이보다 낡으면 netsync 가 watchdog_stale(chainwatch)
 
 # ---- 비정상 런 꼬리 자동 마감 (scripts/tailfinish.sh, chainwatch 가 5 분마다 부른다) ----
 #  런이 kill -9 · exit 2 · USB 이탈 · 정전으로 끝나면 postrun --follow 가 새 런으로 넘어가
