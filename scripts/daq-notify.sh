@@ -38,6 +38,12 @@
 #                      알람 + 메일, 기본 전문가 목록 (params 에 mail_expert_events 가 있으면 거기에 넣을 것)
 #     trigger_fault_resolved  위 지표가 정상으로 돌아왔다. 메일 한 번
 #     faultwatch_stuck faultwatch 가 여러 회차 연속 서브런을 못 읽어 감시가 멎었다. 책임자만 (전문가 목록에 넣지 말 것)
+#     dq_alarm         ★ 자료 품질 이상 -- 채널별 원시 관측량(파형 모양·기준선·전하·시각·비트)이 기준과 다르다 (scripts/dqwatch.sh).
+#                      설계상 전문가 목록 + 책임자이나 시운전(처음 7 일)은 책임자만 : mail_expert_events 에 넣지 않는다
+#     dq_resolved      위 지표가 기준으로 돌아왔다. 메일 한 번
+#     dq_intermittent  짧은 이상 구간(알람 1~2 창)이 24 시간에 여러 번. 책임자만
+#     dq_digest        자료 품질 일일 요약 (09:05). 책임자만. ★ 오지 않는 날은 감시가 멎은 것
+#     dqwatch_stuck    dqwatch 가 잠금 · 추출기 문제로 멎었다. 책임자만
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -90,7 +96,8 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [rotate]=mail [resumed]=mail [backup_session]=mail [websummary]=mail \
                 [supervisor_down]=both [disk_low]=mail [mid_disk_low]=mail [standby_retry]=none [net_down]=mail [net_restored]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
-                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail )
+                [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail \
+                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -134,6 +141,11 @@ load_params() {
          on_trigger_fault)   ON[trigger_fault]=$v ;;
          on_trigger_fault_resolved) ON[trigger_fault_resolved]=$v ;;
          on_faultwatch_stuck) ON[faultwatch_stuck]=$v ;;
+         on_dq_alarm)        ON[dq_alarm]=$v ;;
+         on_dq_resolved)     ON[dq_resolved]=$v ;;
+         on_dq_intermittent) ON[dq_intermittent]=$v ;;
+         on_dq_digest)       ON[dq_digest]=$v ;;
+         on_dqwatch_stuck)   ON[dqwatch_stuck]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -265,6 +277,7 @@ build_body() {
          case "$EVENT" in
             rotate|resumed) echo "== 런 교체 상세 ==" ;;
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
+            dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck) echo "== 자료 품질 (dqwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -363,6 +376,25 @@ build_body() {
             echo "  트리거 고장 감시(scripts/faultwatch.sh)가 서브런을 못 읽고 있다. 수집과는 별개지만 그동안 고장을 못 본다."
             echo "  1) scripts/faultwatch.sh --status   2) /Data_ssd/LOG/faultwatch/build/extract.log (ROOT·매크로 컴파일)"
             echo "  3) SADC 원시 파일이 늦게 쓰이는지 (ls -t /Data_ssd/RAW/<런>/SADC_* | head) -- 진전이 생기면 저절로 풀린다" ;;
+         dq_alarm)
+            echo "  ★ 채널의 원시 신호(파형 모양·기준선·전하·시각·비트)가 기준과 다르다. 수집은 계속된다 -- 고칠 것은 대개 현장이다."
+            echo "  1) 위 '자료 품질' 표 : 어느 채널(PMT·판)의 무엇이 기준 얼마 -> 지금 얼마, 언제부터. '볼 곳' 문장대로 본다"
+            echo "  2) 하드웨어를 방금 만졌으면(HV·케이블·전원·문턱) 그 작업이 바꾼 것이다. 의도한 변화면 기준을 승인한다 :"
+            echo "     scripts/dqwatch.sh --bless --run <런> --from <S> --to <E> --part <fadc|sadc|glob|cfg> --reason \"<사유>\""
+            echo "  3) 알려진 문제로 당분간 접어 두려면 : scripts/dqwatch.sh --ack <열쇠> --until <날짜> --reason \"<사유>\" (메일만 멈춘다)"
+            echo "  4) 이 구간은 /Data_ssd/LOG/dqwatch/dq_flags.tsv 에 남아 분석에서 가를 수 있다. 고쳐지면 dq_resolved 가 스스로 온다"
+            echo "  상태 :  scripts/dqwatch.sh --status   (2026-06-14 PMT A 파형 일그러짐을 192 일 동안 몰랐던 일의 재발 방지)" ;;
+         dq_resolved)
+            echo "  자료 품질 지표가 기준으로 돌아와 연속 판정 창이 OK 다. 할 일은 없다. 표 :  scripts/dqwatch.sh --status" ;;
+         dq_intermittent)
+            echo "  짧게 나타났다 사라지는 이상이 24 시간에 여러 번이다. 굳기 전의 간헐 고장일 수 있다 (2026-06-14 PMT A 는 굳기 4 시간 전에 두 번 나타났다)."
+            echo "  위 표의 채널·지표를 보고, 커넥터·케이블 접촉부터. 상태 :  scripts/dqwatch.sh --status" ;;
+         dq_digest)
+            echo "  자료 품질 일일 요약이다. '판정 못 함' 줄은 표본이 모자라거나 기준이 없어 보지 못한 것이다 (침묵 = 정상이 아니다)."
+            echo "  ★ 이 메일이 오지 않는 날은 감시가 멎은 것이다 :  scripts/dqwatch.sh --status ;  crontab -l" ;;
+         dqwatch_stuck)
+            echo "  자료 품질 감시(scripts/dqwatch.sh)가 멎었다. 수집과는 별개지만 그동안 이상을 못 본다."
+            echo "  1) scripts/dqwatch.sh --status   2) /Data_ssd/LOG/dqwatch/build/extract.log (ROOT·매크로)   3) 잠금 보유 프로세스는 위 본문" ;;
          rotate)
             echo "  정상적인 런 교체다. 할 일은 없다."
             echo "  계수율이 이전 런과 크게 다르면 그때만 볼 것 (위 '런 교체 상세')." ;;
