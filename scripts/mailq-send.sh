@@ -90,6 +90,12 @@ pget() {                  # $1=key $2=기본값  -- notify.params 에서 ('#' �
 }
 # shellcheck source=/dev/null
 . "$REPO/scripts/netsync-lib.sh" 2>/dev/null || netsync_is_down() { return 1; }
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$REPO/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
+#  ★ 망 단절로 미룬 회차 · 인증 재시도 간격을 기다린 회차도 '제대로 마친 회차' 다 (일부러 쉰 것). 잠금에 막힌 회차 ·
+#    발송기/설정이 없는 회차 · --dry-run 은 남기지 않는다. 메일이 실제로 막힌 것은 chainwatch 의 '메일 큐 최고령' 이 본다
+wd_ok() { [ "$DRYRUN" -eq 0 ] && wd_stamp mailq-send; return 0; }
 NQUEUE=$(set -- $QUEUES; echo $#)
 req_mount_of() {          # 큐가 요구하는 마운트 (없으면 빈 문자열)
 	if [ "$NQUEUE" -eq 1 ] && [ -n "${MAILQ_REQUIRE_MOUNT-}" ]; then echo "$MAILQ_REQUIRE_MOUNT"; return; fi
@@ -139,7 +145,7 @@ fi
 #  ★ 망이 끊긴 것을 netsync 가 이미 안다면 보내지 않는다. 한 통에 30 초씩 타임아웃을 기다리면
 #    한 회차가 cron 5 분을 넘는다. 큐는 그대로 남고 망이 돌아오면 netsync 가 이것을 부른다.
 #    (상태 파일이 오래됐으면 모르는 것으로 보고 그냥 시도한다 -- netsync-lib.sh)
-if [ "$DRYRUN" -eq 0 ] && netsync_is_down; then exit 0; fi
+if [ "$DRYRUN" -eq 0 ] && netsync_is_down; then wd_ok; exit 0; fi
 [ -x "$SENDER" ] || { log "발송기가 없다 : $SENDER"; exit 0; }
 [ -r "$PARAMS" ] || { log "설정을 읽을 수 없다 : $PARAMS"; exit 0; }
 
@@ -167,7 +173,7 @@ if [ "$DRYRUN" -eq 0 ] && [ -f "$MAILAUTH_STATE" ]; then
 		if [ -t 2 ]; then
 			echo "mailq-send : 인증 실패 대기 중 — 다음 시도 $(date -d @$(( last + AUTH_RETRY_MIN * 60 )) '+%H:%M'). 지금 시도하려면 MAILQ_AUTH_RETRY_MIN=0 $0" >&2
 		fi
-		exit 0
+		wd_ok; exit 0
 	fi
 fi
 
@@ -329,4 +335,5 @@ for q in $QUEUES; do
 	[ "$NETFAIL" -eq 1 ] && break
 	process_queue "$q"
 done
+wd_ok
 exit 0

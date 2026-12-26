@@ -14,6 +14,7 @@ echo "시험 대상 : $D ($(git -C "$DIR" rev-parse --short HEAD 2>/dev/null || 
 ok() { pass=$((pass+1)); echo "  ok   $1"; }; ng() { fail=$((fail+1)); echo "  FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else ng "$1"; fi; }
 TOP=$(mktemp -d)
+export WATCHDOG_DIR="$TOP/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 
 #  ---- 가짜 세계 (드릴의 셸 안에 source 된다) ----
 cat > "$TOP/hook.sh" <<'HOOK'
@@ -271,7 +272,7 @@ unset SC_INT_AT
 
 echo "[17] cron 환경 (env -i) 에서 --dry-run"
 new_world
-out=$(env -i PATH=/usr/bin:/bin HOME="$HOME" DRILL_TEST_HOOK=$TOP/hook.sh DRILL_W=$W DRILL_HB=$DRILL_HB DRILL_SUPLOG=$DRILL_SUPLOG \
+out=$(env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$HOME" DRILL_TEST_HOOK=$TOP/hook.sh DRILL_W=$W DRILL_HB=$DRILL_HB DRILL_SUPLOG=$DRILL_SUPLOG \
       DRILL_ROOT=$T/root DRILL_SSD=$T DRILL_NSSTATE=$DRILL_NSSTATE DRILL_HOLD=$DRILL_HOLD DRILL_NETSYNC=$T/netsync.sh \
       bash -c "cd / && bash $D --plan quick --dry-run --confirm-test-run --log $T/out" 2>&1); rc=$?
 chk "rc 0" "[ $rc = 0 ]"; chk "계획 7 줄" "[ \$(printf '%s\n' \"\$out\" | grep -c '\[계획\] 단계') = 7 ]"

@@ -21,6 +21,7 @@ command -v sqlite3 >/dev/null 2>&1 || { echo "SKIP: sqlite3 없음"; exit 0; }
 [ -r "$SUT" ] || { echo "FAIL: $SUT 없음"; exit 1; }
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 R=""
 
 type_of() { awk -F'\t' -v r="$2" '$1==r{print $2}' "$1"; }   # $1=runclass.tsv $2=run

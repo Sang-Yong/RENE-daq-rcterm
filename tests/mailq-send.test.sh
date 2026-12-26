@@ -15,6 +15,7 @@ chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "기대 '$3' / 실제 '$
 
 setup() {                 # $1 = 가짜 발송기의 종료코드
 	T=$(mktemp -d); Q="$T/MAILQ"; mkdir -p "$Q"
+	export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 	export MAILQ_AUTH_STATE="$T/authfail"      # ★ 운영 /Data_ssd/LOG/mailq-send.authfail 에 닿지 않게
 	export MAILQ_ALARM="$T/fake_alarm.sh"        # ★ 운영 알람에 닿지 않게
 	printf '#!/bin/bash\necho "ALARM $*" >> "%s/alarm.calls"\nexit 0\n' "$T" > "$T/fake_alarm.sh"; chmod +x "$T/fake_alarm.sh"
@@ -190,7 +191,7 @@ teardown
 echo ""; echo "[12] cron 환경(env -i)에서도 돈다"
 setup 0
 mkmail a "cron" routine "본문"
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" NETSYNC_STATE="$NETSYNC_STATE" \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" NETSYNC_STATE="$NETSYNC_STATE" \
 	MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" \
 	MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.mailq.lock" \
 	bash "$SUT" > "$T/out.txt" 2>&1
@@ -368,10 +369,10 @@ echo ""; echo "[15c] cron 환경 (env -i, cd /) 에서 --status · --dry-run"
 setup 0
 mkmail a "크론" routine "본문"
 printf 'first=%s\nlast=%s\ncount=3\nalarmed=0\nreply=535 x\n' "$(( $(date +%s) - 7300 ))" "$(date +%s)" > "$MAILQ_AUTH_STATE"
-out=$(cd / && env -i PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" NETSYNC_STATE=/nonexistent bash "$SUT" --status 2>&1); rc=$?
+out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" NETSYNC_STATE=/nonexistent bash "$SUT" --status 2>&1); rc=$?
 chk "--status rc 0" "$rc" "0"
 if printf '%s' "$out" | grep -q '★ 메일 인증 실패 2 시간 1 분째'; then ok "cron 환경 --status ★ 2 시간째"; else bad "cron --status" "$out"; fi
-out=$(cd / && env -i PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.l" NETSYNC_STATE=/nonexistent bash "$SUT" --dry-run 2>&1); rc=$?
+out=$(cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$T" MAILQ_DIR="$Q" MAILQ_PARAMS="$T/params" MAILQ_SENDER="$T/fake_send.py" MAILQ_AUTH_STATE="$MAILQ_AUTH_STATE" MAILQ_LOG="$T/mailq.log" MAILQ_LOCK="$T/.l" NETSYNC_STATE=/nonexistent bash "$SUT" --dry-run 2>&1); rc=$?
 chk "--dry-run rc 0" "$rc" "0"
 chk "cron 환경 --dry-run 이 발송기를 불렀다" "$(ncall)" "1"
 teardown

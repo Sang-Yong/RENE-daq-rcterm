@@ -11,6 +11,7 @@ CW=$DIR/scripts/chainwatch.sh
 FX=$DIR/tests/fixtures
 command -v tmux >/dev/null || { echo "tmux 없음 -- 건너뜀"; exit 0; }
 T=$(mktemp -d); SOCK="cwtest$$"
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 trap 'tmux -L "$SOCK" kill-server 2>/dev/null; rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
@@ -29,7 +30,7 @@ chmod +x "$T"/bin/*
 sed -e "s/^time=.*/time=$(date +%s)/" -e "s/^phase=.*/phase=running/" -e "s/^daqtime=.*/daqtime=600/" \
     "$FX/rcterm_hb_ended_20261105.txt" > "$T/hb"
 
-SH="env -i PATH=/usr/bin:/bin HOME=$T TERM=xterm PS1='\$ ' bash --norc --noprofile -i"
+SH="env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME=$T TERM=xterm PS1='\$ ' bash --norc --noprofile -i"
 tmux -L "$SOCK" new-session -d -s daq -x 120 -y 30 "$SH"
 P1=$(tmux -L "$SOCK" list-panes -t daq -F '#{pane_id}' | head -1)
 P2=$(tmux -L "$SOCK" split-window -t "$P1" -P -F '#{pane_id}' "$SH")

@@ -49,6 +49,9 @@ PARAMS=$DIR/config/notify.params
 #  메일 인증 실패(mailq-send.authfail) 를 --status 에 ★ 한 줄로 (2026-12-08). 없으면 조용히 넘어간다
 # shellcheck source=/dev/null
 . "$DIR/scripts/mailauth-lib.sh" 2>/dev/null || mailauth_status_line() { return 1; }
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
 
 STATE=${CHAINWATCH_STATE:-/Data_ssd/LOG/chainwatch.state}
 LOG=${CHAINWATCH_LOG:-/Data_ssd/LOG/chainwatch.log}
@@ -827,4 +830,6 @@ exec 9>"$LOCK" 2>/dev/null || exec 9>/dev/null
 flock -n 9 2>/dev/null || { log "이미 실행 중. 건너뛴다"; exit 0; }
 
 main
+#  ★ 성공 표식은 잠금을 얻어 회차를 끝까지 돈 때만 (잠금에 막힌 회차 · --dry-run 은 남기지 않는다). netsync 가 이 나이를 본다
+[ "$DRY" -eq 1 ] || wd_stamp chainwatch
 exit 0

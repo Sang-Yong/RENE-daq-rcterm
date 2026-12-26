@@ -2,6 +2,7 @@
 # minerwatch.test.sh -- scripts/minerwatch.sh 시험. ps/ss/find 를 픽스처로 갈아끼우고 가짜 send_mail 로 메일을 센다. 실 시스템·실 메일 무접촉.
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); pass=0; fail=0
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 ok() { pass=$((pass+1)); echo "  ok   $1"; }; ng() { fail=$((fail+1)); echo "  FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else ng "$1"; fi; }
 cat > "$T/mail.py" <<'EOF'
@@ -42,7 +43,7 @@ run "$T/ps.ok" "$T/ss.ok" "$T/find.ok"; chk "해소 기록" "grep -q '해소' $T
 echo "[7] --dry-run 은 본문을 찍고 보내지 않는다"
 out=$(run "$T/ps.bad" "$T/ss.bad" "$T/find.bad" --dry-run); chk "본문에 cleanup-root.sh 안내" "[[ \"\$out\" == *'cleanup-root.sh'* ]]"; chk "여전히 3 통" "[ \$(wc -l < $T/mail.log) = 3 ]"
 echo "[8] cron 환경 (env -i)"
-env -i PATH=/usr/bin:/bin HOME=$HOME MINERWATCH_MAIL="$T/mail.py" MW_MAILLOG="$T/mail.log" MINERWATCH_LOGDIR="$T/log" MINERWATCH_MOUNT="$T/mnt.ok" MINERWATCH_PARAMS="$T/none.params" MINERWATCH_PS="$T/ps.ok" MINERWATCH_SS="$T/ss.ok" MINERWATCH_FIND="$T/find.ok" "$DIR/scripts/minerwatch.sh"; chk "exit 0" "[ \$? = 0 ]"
+env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME=$HOME MINERWATCH_MAIL="$T/mail.py" MW_MAILLOG="$T/mail.log" MINERWATCH_LOGDIR="$T/log" MINERWATCH_MOUNT="$T/mnt.ok" MINERWATCH_PARAMS="$T/none.params" MINERWATCH_PS="$T/ps.ok" MINERWATCH_SS="$T/ss.ok" MINERWATCH_FIND="$T/find.ok" "$DIR/scripts/minerwatch.sh"; chk "exit 0" "[ \$? = 0 ]"
 
 # ===== 2026-12-14 강/약 · N · L (§11.249) =====
 S=$T/shm; mkdir -p "$S/.hid"
@@ -160,7 +161,7 @@ case_env dry2; MINERWATCH_PARAMS=$T/login.params MINERWATCH_JOURNAL=$T/j1 mw "$T
 chk "기준선 없는 dry-run 은 파일을 만들지 않는다" "[ ! -e \$MINERWATCH_LOGDIR ]"
 
 echo "[15] cron 환경 (env -i) : 약 + L"
-case_env cron; env -i PATH=/usr/bin:/bin HOME=$HOME MINERWATCH_MAIL="$T/mail.py" MW_MAILLOG="$MW_MAILLOG" MW_BODYLOG="$MW_BODYLOG" \
+case_env cron; env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME=$HOME MINERWATCH_MAIL="$T/mail.py" MW_MAILLOG="$MW_MAILLOG" MW_BODYLOG="$MW_BODYLOG" \
    MINERWATCH_LOGDIR="$MINERWATCH_LOGDIR" MINERWATCH_MOUNT="$T/mnt.ok" MINERWATCH_PARAMS="$T/login.params" MINERWATCH_JOURNAL="$T/j1" \
    MINERWATCH_PS="$T/ps.ok" MINERWATCH_SS="$T/ss.ok" MINERWATCH_FIND="$T/find.weak" "$DIR/scripts/minerwatch.sh"
 chk "exit 0, 참고 메일 1 통, 기준선 생성" "[ \$? = 0 ] && [ \$(nm \$MW_MAILLOG) = 1 ] && [ -f \$MINERWATCH_LOGDIR/minerwatch.logins ]"

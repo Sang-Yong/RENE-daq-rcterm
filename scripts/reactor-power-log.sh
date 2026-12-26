@@ -13,6 +13,9 @@
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 PY=$DIR/tools/reactor/reactor_power_log.py
+#  감시의 감시 : 기록에 성공한 회차에 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 실패 회차는 자기 메일이 따로 있다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
 LOGDIR=${REACTOR_LOG_DIR:-/Data_ssd/LOG/reactor-power}
 LOG=$LOGDIR/reactor-power-log.log
 STATE=$LOGDIR/reactor-power-log.state
@@ -88,6 +91,7 @@ $(printf '%s\n' "$OUT" | tail -4)
    fi
    setst fails 0 last_ok "$(date '+%F %T')"
    log "[OK  ] rc=0"
+   wd_stamp reactor-power-log
    exit 0
 fi
 fails=$((fails + 1))

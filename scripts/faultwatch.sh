@@ -55,6 +55,9 @@ CUPENV=${FAULTWATCH_CUPENV:-/home/frontend/DAQ/DAQ_cup/cupdaq_env.sh}
 INCDIR=${FAULTWATCH_INCDIR:-/home/frontend/DAQ/DAQ_cup/install/include}
 EXTRACT=${FAULTWATCH_EXTRACT:-}          # 시험용 : ROOT 대신 SUB 줄을 찍는 명령 (인자는 추출기와 같다)
 NOW_OVERRIDE=${FAULTWATCH_NOW:-}
+#  감시의 감시 : cron 회차를 끝까지 돌면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
 
 FWDIR=/Data_ssd/LOG/faultwatch
 GROUP=10; LAG=2; SKIP=1; WARMUP=300; MAXPER=300; MINLIVE=300; MINMU=200; CONSEC=2; REALERT_H=6
@@ -426,6 +429,8 @@ NOW=$(now)
 quit() {
    st_set checked "$NOW"; st_set note "$1"; [ -n "${2:-}" ] && log "$2"
    if [ -e "$WORK/lock_stuck_sent" ]; then rm -f "$WORK/lock_stuck_sent"; log "잠금 풀림 -- 회차가 다시 돈다"; fi
+   #  ★ quit 은 잠금을 쥔 cron 회차의 끝이다 ('수집 안 함' · '새 서브런 없음' 같은 할 일 없는 회차 포함). --dry-run 은 남기지 않는다
+   [ "$DRY" -eq 1 ] || wd_stamp faultwatch
    exit 0
 }
 

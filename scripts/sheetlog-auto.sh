@@ -50,6 +50,12 @@ ROOTS=${SHEETLOG_ROOTS:-"/Data_ssd/RAW /data/RAW /scratch/RAW"}
 # shellcheck source=/dev/null
 . "$DIR/scripts/netsync-lib.sh" 2>/dev/null || netsync_is_down() { return 1; }
 type drill_active >/dev/null 2>&1 || { drill_active() { return 1; }; drill_flag_param() { :; }; }
+#  감시의 감시 : 회차를 제대로 마치면 성공 표식 (scripts/watchdog-lib.sh, 2026-12-27). 없어도 죽지 않는다
+# shellcheck source=/dev/null
+. "$DIR/scripts/watchdog-lib.sh" 2>/dev/null; type wd_stamp >/dev/null 2>&1 || wd_stamp() { :; }
+#  ★ '밀린 런 없음' · '후처리 미완이라 미룸' · '문턱 전이라 대기' · '드릴 중이라 건너뜀' 도 제대로 마친 회차다.
+#    미리보기 실패 · 등재 실패 · 잠금에 막힘 · --dry-run · --status 는 남기지 않는다
+wd_ok() { [ "$DRY" -eq 0 ] && [ "$STATUS" -eq 0 ] && wd_stamp sheetlog-auto; return 0; }
 
 THRESHOLD=5
 INTERVAL_H=24
@@ -87,7 +93,7 @@ run_complete() {
 #  드릴 중이면 쓰지 않는다 (--force · --dry-run 도). --status 는 그래도 보여 준다
 if [ $STATUS -eq 0 ] && drill_active; then
    log "[SKIP] drill -- 자율 복구 드릴 중 (pid $(drill_flag_get pid), $DRILL_FLAG). 드릴 시험 런을 싣지 않는다"
-   exit 0
+   wd_ok; exit 0
 fi
 
 #  망이 끊긴 것을 이미 안다 -- 구글에 붙어 보지도 않고 원장에만 등재한다 (--status 는 그래도 보여 준다)
@@ -183,10 +189,10 @@ if [ $STATUS -eq 1 ]; then
    exit 0
 fi
 
-if [ "$pending" -eq 0 ]; then log "밀린 런 없음"; exit 0; fi
+if [ "$pending" -eq 0 ]; then log "밀린 런 없음"; wd_ok; exit 0; fi
 if [ "$ok" -eq 0 ]; then
    log "밀린 런 $pending 개이나 후처리 미완 (run $blocked 부터). 미룬다"
-   exit 0
+   wd_ok; exit 0
 fi
 
 # ---- 쓸 것인가 --------------------------------------------------------
@@ -196,7 +202,7 @@ elif [ "$ok" -ge "$THRESHOLD" ];           then reason="밀린 런 $ok 개 (문�
 elif [ "$elapsed_h" -ge "$INTERVAL_H" ];   then reason="일일 등재 (${elapsed_h}시간 경과)"
 else
    log "대기 : 완결 $ok 개 < 문턱 $THRESHOLD, 경과 ${elapsed_h}h < ${INTERVAL_H}h"
-   exit 0
+   wd_ok; exit 0
 fi
 
 if [ $DRY -eq 1 ]; then
@@ -259,4 +265,6 @@ if [ $NONOTIFY -eq 0 ] && [ $send_mail -eq 1 ] && [ -x "$NOTIFY" ]; then
    "$NOTIFY" --params "$PARAMS" sheetlog --msg "$msg" --detail-file "$DETAIL" >/dev/null 2>&1
 fi
 rm -f "$DETAIL"
-[ -n "$localok" ] || [ -n "$wrote" ]
+#  종료코드는 전과 같다 : 로컬 등재(또는 시트 기록)가 있으면 0, 아니면 1. 0 일 때만 성공 표식
+if [ -n "$localok" ] || [ -n "$wrote" ]; then wd_ok; exit 0; fi
+exit 1

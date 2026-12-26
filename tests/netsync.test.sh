@@ -8,6 +8,7 @@ set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 SUT=$DIR/scripts/netsync.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -104,7 +105,7 @@ check "잠금이 있으면 아무것도 안 바꾼다" 'cmp -s "$T/state" "$T/s2
 exec 8>&-
 
 echo "[9] cron 환경 (env -i), 종료코드 0"
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" NETSYNC_PROBE=$T/probe NETSYNC_STATE=$T/state NETSYNC_LOG=$T/log \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" NETSYNC_PROBE=$T/probe NETSYNC_STATE=$T/state NETSYNC_LOG=$T/log \
    NETSYNC_LOCK=$T/.lock NETSYNC_NOTIFY=$T/notify NETSYNC_MAILQ_CMD=$T/mailq NETSYNC_SHEETLOG_CMD=$T/sheetlog \
    NETSYNC_BACKUPSHEET_CMD=$T/backupsheet NETSYNC_REACTOR_CMD=$T/reactor NETSYNC_WEBSUMMARY_CMD=$T/websummary \
    NETSYNC_QUEUES=$T/Q NETSYNC_BG=0 NETSYNC_LEDGER_CMD=$T/ledger bash "$SUT" >/dev/null 2>&1; rc=$?

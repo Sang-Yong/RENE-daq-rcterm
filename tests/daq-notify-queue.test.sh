@@ -9,6 +9,7 @@ DIR=$(cd "$(dirname "$0")/.." && pwd)
 NT=$DIR/scripts/daq-notify.sh
 MQ=$DIR/scripts/mailq-send.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }

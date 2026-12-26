@@ -12,6 +12,7 @@ bad() { FAIL=$((FAIL+1)); echo "FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 OPS_FW=/Data_ssd/LOG/faultwatch; OPS_NL=/Data/LOG/daq-notify.log
 ops_sig() { { stat -c '%n %Y %s' "$OPS_FW" "$OPS_FW"/* 2>/dev/null; stat -c '%n %Y %s' "$OPS_NL" 2>/dev/null; } | md5sum; }
 OPS_BEFORE=$(ops_sig)
@@ -175,7 +176,7 @@ chk "옛 꼴 인자 (정상 m6 OK)" 'grep -q "12-06_22:24" "$T/man2.out" && ! gr
 
 # [11] cron 환경 (env -i, cd /)
 newdir 11; hb 4478 32 running
-( cd / && env -i PATH=/usr/bin:/bin HOME="$HOME" FAULTWATCH_PARAMS="$FAULTWATCH_PARAMS" FAULTWATCH_DB="$FAULTWATCH_DB" \
+( cd / && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$HOME" FAULTWATCH_PARAMS="$FAULTWATCH_PARAMS" FAULTWATCH_DB="$FAULTWATCH_DB" \
     FAULTWATCH_HB="$T/hb" FAULTWATCH_CONFIG_DIRS="$T/cfg" FAULTWATCH_RAW_ROOTS="$T/raw" FAULTWATCH_TCBLOG_DIRS="$T/tcb" \
     FAULTWATCH_EXTRACT="$FAULTWATCH_EXTRACT" FAULTWATCH_NOTIFY="$FAULTWATCH_NOTIFY" FAULTWATCH_DIR="$FAULTWATCH_DIR" \
     FW_FIX="$FW_FIX" FW_ARGS="$FW_ARGS" FW_NOTES="$FW_NOTES" bash "$FW" ); rc=$?

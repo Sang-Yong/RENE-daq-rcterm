@@ -43,6 +43,7 @@ command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 없음"; exit 0; }
 [ -r "$SUT" ] || { echo "FAIL: $SUT 없음"; exit 1; }
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 mkdir -p "$T/tsv" "$T/web" "$T/fake-home"
 
 # ---------------------------------------------------------------- 픽스처 ----
@@ -172,7 +173,7 @@ PYEOF
 
 run_offline() {   # $1=params파일  나머지=publish_google.py 에 넘길 인자
    local params="$1"; shift
-   env -i PATH="$PATH" HOME="$T/fake-home" \
+   env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH="$PATH" HOME="$T/fake-home" \
       python3 "$T/offline_run.py" "$SUT" --params "$params" "$@"
 }
 
@@ -268,7 +269,7 @@ fi
 #    나왔을 것이다(9시간 차이) -- 그 값이 없는 것까지 함께 확인한다.
 #    run_offline() 을 안 쓰고 TZ 를 직접 준다 -- 셸 함수 앞에 붙인
 #    임시 대입이 실제로 전달되는지에 기대지 않기 위해서다.
-OUT6=$(env -i PATH="$PATH" HOME="$T/fake-home" TZ=Asia/Seoul \
+OUT6=$(env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH="$PATH" HOME="$T/fake-home" TZ=Asia/Seoul \
    python3 "$T/offline_run.py" "$SUT" --params "$T/websummary.params" --dry-run 2>"$T/err6.txt")
 RC6=$?
 if [ "$RC6" -eq 0 ] && ! grep -q "NETWORK ACCESS ATTEMPTED" "$T/err6.txt" && \
@@ -315,7 +316,7 @@ fi
 
 # ⑨ HEADER 상수 -- "Type" 이 인덱스 1(Run 다음)이고 전체 20열. main() 을
 #    부르지 않으므로(모듈 import 뿐) 네트워크 차단 하네스가 필요 없다.
-OUT9=$(env -i PATH="$PATH" HOME="$T/fake-home" python3 -c "
+OUT9=$(env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH="$PATH" HOME="$T/fake-home" python3 -c "
 import sys; sys.path.insert(0, '$DIR/tools/monitor')
 import publish_google as m
 print(m.HEADER[1])
@@ -450,7 +451,7 @@ printf 'sheet_backup_dir = %s\n' "$T/bak" >> "$T/drive.params"
 
 run_harness() {   # $1=params $2=mode   (★ 원장은 매번 새 샌드박스 -- 운영 /Data_ssd/LOG/sheetledger 무접촉)
    rm -rf "$T/hledger"
-   env -i PATH="$PATH" HOME="$T/fake-home" TZ=Asia/Seoul RENE_SHEET_LEDGER_DIR="$T/hledger" RENE_SHEET_BACKUP_DIR="$T/bak" DRILL_FLAG="$T/none" \
+   env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH="$PATH" HOME="$T/fake-home" TZ=Asia/Seoul RENE_SHEET_LEDGER_DIR="$T/hledger" RENE_SHEET_BACKUP_DIR="$T/bak" DRILL_FLAG="$T/none" \
       python3 "$T/drive_harness.py" "$SUT" "$1" "$2"
 }
 
@@ -509,7 +510,7 @@ printf 'map_file = config/websummary.map\nsheet_backup_dir = relbak\ntsv_dir = x
 printf 'sheet_backup_dir = /Data_ssd/LOG/websummary\ntsv_dir = x\nwebroot = y\n' \
    > "$T/repo2/config/abs.params"
 getkey() {   # getkey <params> <키>  -- cwd 를 저장소 밖으로 옮겨 놓고 읽는다
-   (cd "$T/cwdA" && env -i PATH="$PATH" HOME="$T/fake-home" python3 -c "
+   (cd "$T/cwdA" && env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH="$PATH" HOME="$T/fake-home" python3 -c "
 import sys, importlib.util
 spec = importlib.util.spec_from_file_location('pg', sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)

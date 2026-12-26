@@ -8,6 +8,7 @@ set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 SUT=$DIR/scripts/sheetlog-auto.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -100,7 +101,7 @@ check "오래된 down 은 믿지 않고 시도 (--offline 없이)" '[ -s "$T/too
 
 echo "[7] cron 환경 (env -i)"
 rm -f "$T/netsync.state"
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" SHEETLOG_TOOL=$T/fake_append.py SHEETLOG_NOTIFY=$T/notify \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$T" SHEETLOG_TOOL=$T/fake_append.py SHEETLOG_NOTIFY=$T/notify \
    SHEETLOG_STATE=$T/state SHEETLOG_LOG=$T/log SHEETLOG_LOCK=$T/.lock SHEETLOG_FAILSTATE=$T/failstate \
    SHEETLOG_ROOTS=$T/RAW NETSYNC_STATE=$T/netsync.state TCALLS=$T/tool.calls FAKE_COMMIT=ok \
    SHEETLOG_LEDGER_TOOL=$T/fake_ledger.py TCALLS_LEDGER=$T/ledger.calls RENE_SHEET_LEDGER_DIR=$T/ledger bash "$SUT" --force >/dev/null 2>&1; rc=$?

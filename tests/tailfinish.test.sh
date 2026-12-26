@@ -12,6 +12,7 @@ DIR=$(cd "$(dirname "$0")/.." && pwd)
 TF=$DIR/scripts/tailfinish.sh
 FX=$DIR/tests/fixtures
 T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
+export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -238,7 +239,7 @@ check "대상 없으면 일꾼을 안 띄운다"                        '[ ! -e 
 
 echo "[10] cron 환경 (env -i)"
 reset; mkrun 4434 6 3; mklog 4434 2
-env -i PATH=/usr/bin:/bin HOME="$HOME" TFT="$T" TAILFINISH_PGREP="$TAILFINISH_PGREP" TAILFINISH_POSTRUN="$TAILFINISH_POSTRUN" TAILFINISH_RUNCHECK="$TAILFINISH_RUNCHECK" \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/bin:/bin HOME="$HOME" TFT="$T" TAILFINISH_PGREP="$TAILFINISH_PGREP" TAILFINISH_POSTRUN="$TAILFINISH_POSTRUN" TAILFINISH_RUNCHECK="$TAILFINISH_RUNCHECK" \
    TAILFINISH_BADRUN="$TAILFINISH_BADRUN" TAILFINISH_NOTIFY="$TAILFINISH_NOTIFY" TAILFINISH_MERGE="$TAILFINISH_MERGE" \
    TAILFINISH_PS="$T/ps.txt" TAILFINISH_STATE="$T/state" TAILFINISH_LOG="$T/tf.log" TAILFINISH_RUNLOGDIR="$T/runlogs" \
    TAILFINISH_TMPROOT="$T/tmp" TAILFINISH_LOCKDIR="$T" TAILFINISH_RAWROOT="$T/RAW" TAILFINISH_HB="$T/rcterm.hb" \
@@ -249,7 +250,7 @@ echo "[10b] crontab 의 PATH (/usr/local/bin 에 root 가 있고 LD_LIBRARY_PATH
 #  2026-12-04 : 이 환경에서 일꾼이 cupdaq_env.sh 의 ${LD_LIBRARY_PATH} (set -u) 로 말없이 죽었다.
 #  launcher -> setsid 일꾼 사슬 그대로 (chainwatch 가 부르는 꼴)
 reset; mkrun 4434 6 3; mklog 4434 2
-env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" TFT="$T" TAILFINISH_PGREP="$TAILFINISH_PGREP" TAILFINISH_POSTRUN="$TAILFINISH_POSTRUN" TAILFINISH_RUNCHECK="$TAILFINISH_RUNCHECK" \
+env -i WATCHDOG_DIR=$WATCHDOG_DIR PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" TFT="$T" TAILFINISH_PGREP="$TAILFINISH_PGREP" TAILFINISH_POSTRUN="$TAILFINISH_POSTRUN" TAILFINISH_RUNCHECK="$TAILFINISH_RUNCHECK" \
    TAILFINISH_BADRUN="$TAILFINISH_BADRUN" TAILFINISH_NOTIFY="$TAILFINISH_NOTIFY" TAILFINISH_MERGE="$TAILFINISH_MERGE" \
    TAILFINISH_PS="$T/ps.txt" TAILFINISH_STATE="$T/state" TAILFINISH_LOG="$T/tf.log" TAILFINISH_RUNLOGDIR="$T/runlogs" \
    TAILFINISH_TMPROOT="$T/tmp" TAILFINISH_LOCKDIR="$T" TAILFINISH_RAWROOT="$T/RAW" TAILFINISH_HB="$T/rcterm.hb" \
