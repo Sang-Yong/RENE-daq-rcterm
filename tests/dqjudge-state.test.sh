@@ -20,9 +20,9 @@ printf '%s\n' '# metric part mode dir warn alarm minn consec cfgdep combine name
   "$(printf 'g_unread\tG\tlevel\tup\t0.2\t0.5\t5\t2\t0\tmean\t못 읽은 몫\tgunread')" > "$M"
 START=1800000000
 R=8001
-fresh() {    # $1 = params 줄들 (qa 끄기가 기본)
+fresh() {    # $1 = params 줄들 (qa 끄기 · 해소 시간 0 이 기본, 뒤 줄이 이긴다)
    W=$T/w$((++NW)); mkdir -p "$W/fp" "$W/ref" "$W/runinfo"
-   P=$W/p.params; printf 'dqwatch_qa_groups = 0\n%s\n' "${1:-}" > "$P"
+   P=$W/p.params; printf 'dqwatch_qa_groups = 0\ndqwatch_resolve_min = 0\n%s\n' "${1:-}" > "$P"
    printf 'run=%s\nstart=%s\ncfgid=cf1\nmthrsm=4\npids=11,12\ngroup=1\n' $R $START > "$W/runinfo/$R.env"
    printf '#part\tid\tmetric\tref\tngroups\tstatus\tsource\nF\tc0\tf_tail\t0.30\t10\tblessed\tt\nF\tc1\tf_tail\t0.30\t10\tblessed\tt\n' > "$W/ref/persistent.tsv"
    EV=$W/events.tsv; : > "$EV"
@@ -230,6 +230,16 @@ grp 2 1600 F:0:f_tail=$A; grp 3 1601 F:0:f_tail=$OK; jg $((START+1602*60))
 chk "짧은 이상 둘이 26 시간 떨어짐 -> dq_intermittent 없음" "[ \$(nev dq_intermittent) -eq 0 ]"
 grp 4 1700 F:0:f_tail=$A; grp 5 1701 F:0:f_tail=$OK; jg $((START+1702*60))
 chk "24 시간 안 둘째 -> dq_intermittent 한 통" "[ \$(nev dq_intermittent) -eq 1 ]"
+
+echo "[17] 해소에 시간 조건 (마지막 비-OK 창에서 dqwatch_resolve_min 분, 참고 2)"
+fresh 'dqwatch_resolve_min = 60'
+g=0; add() { local n=$1 v=$2 i; for ((i=0;i<n;i++)); do grp $g $g F:0:f_tail=$v; g=$((g+1)); done; jg $((START+60*g)); }
+add 3 $A; add 15 $OK; add 3 $A
+chk "ALARM 3 · OK 15 창 · ALARM 3 (1 분 묶음) -> 선언 1 · 해소 0" "[ \$(nev dq_alarm) -eq 1 ] && [ \$(nev dq_resolved) -eq 0 ]"
+add 59 $OK
+chk "OK 59 분 -> 아직 해소 없음" "[ \$(nev dq_resolved) -eq 0 ]"
+add 11 $OK
+chk "OK 70 창 -> 해소 1" "[ \$(nev dq_resolved) -eq 1 ]"
 
 echo "[14] 한 회차 실패 (증거 쓰기 실패 · 사건 파일 실패) : 그 회차의 선언 · 해소는 다음 회차에 한 번만 (N1)"
 fresh

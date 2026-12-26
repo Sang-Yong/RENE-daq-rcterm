@@ -133,6 +133,7 @@ class Work:
         self.window_h = float(self.params.get('dqwatch_window_h', 6))
         self.realert_h = float(self.params.get('dqwatch_realert_h', 6))
         self.resolve_n = int(self.params.get('dqwatch_resolve_windows', 10))
+        self.resolve_min = float(self.params.get('dqwatch_resolve_min', 60))
         self.fast_x = float(self.params.get('dqwatch_fast_factor', 2.5))
         self.prov_n = int(self.params.get('dqwatch_provisional_groups', 30))
         self.qa_groups = int(self.params.get('dqwatch_qa_groups', 3))
@@ -505,6 +506,7 @@ def judge(a):
                     k['ep_t'] = 0
                 k['ca'] += 1
                 k['ca_t1'] = t1
+                k['bad_t1'] = t1
                 k['co'] = 0
                 if k['ca'] == 1:
                     k['ep_t'] = buf[0][2]
@@ -553,13 +555,15 @@ def judge(a):
                 k['ep_t'] = 0
                 if level == 'OK':
                     k['co'] += 1
-                    if k['active'] and k['co'] >= W.resolve_n:
+                    # 해소 : OK 창 연속 resolve_n 개 + 마지막 비-OK 창 끝에서 resolve_min 분 (깜빡이는 열쇠가 10 분마다 선언 · 해소하지 않게)
+                    if k['active'] and k['co'] >= W.resolve_n and t1 - k.get('bad_t1', 0) >= W.resolve_min * 60:
                         k['active'] = 0
                         desc['since'] = k['since']
                         desc['since_sub'] = k.get('since_sub', desc['sub0'])
                         items['dq_resolved'].append(desc)
                 else:
                     k['co'] = 0
+                    k['bad_t1'] = t1
         if cnt or real:
             count_lines.append('%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d' % (run, gi, B['sub0'], t, cnt.get('OK', 0), cnt.get('WARN', 0),
                                                                   cnt.get('ALARM', 0), cnt.get('NA', 0)))
@@ -705,7 +709,7 @@ def write_event(W, ev, run, lst, ri, now):
         L.append('  * ' + HINTS.get(h, h))
     L.append('')
     if ev == 'dq_alarm':
-        L.append('고친 뒤 기대값 : 위 표의 기준 열. 기준으로 돌아와 연속 %d 창이면 dq_resolved 가 스스로 온다.' % W.resolve_n)
+        L.append('고친 뒤 기대값 : 위 표의 기준 열. 기준으로 돌아와 연속 %d 창 · %d 분이면 dq_resolved 가 스스로 온다.' % (W.resolve_n, W.resolve_min))
         L.append('알려진 문제로 접어 두려면 : scripts/dqwatch.sh --ack <열쇠> --until <날짜> --reason "<사유>"')
         L.append('  열쇠 : ' + ' '.join(sorted(set(x['key'] for x in lst))))
     L.append('이 구간은 %s 에 남아 분석에서 가를 수 있다.' % W.p('dq_flags.tsv'))
