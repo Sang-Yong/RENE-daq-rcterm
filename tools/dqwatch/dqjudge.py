@@ -422,6 +422,9 @@ def judge(a):
                     k['last_alert'] = t1
                     desc['since'] = k['since']
                     items['dq_alarm'].append(desc)
+                    # 알람 선언 기록 : 열쇠 · 시작 · 선언(창 끝) 시각 · 배수 -- 되돌려 보기와 사후 점검용
+                    append(W.p('alerts.tsv'), '%s\t%s\t%d\t%s\t%d\t%s\t%d\t%.2f' % (
+                        run, key, k['since'], fmt_t(k['since']), t1, fmt_t(t1), buf[-1][5], mult or 0))
                 elif k['active'] and t1 - k['last_alert'] >= W.realert_h * 3600:
                     k['last_alert'] = t1
                     desc['since'] = k['since']
