@@ -208,6 +208,29 @@ fresh 'dqwatch_qa_groups = 4'
 for i in 0 1 2 3; do grp $i $i F:0:f_tail=$A; jg; done
 chk "QA 창 4 묶음 내내 ALARM -> dq_alarm 한 통" "[ \$(nev dq_alarm) -eq 1 ] && ! grep -qF '이미 알림 중' \"\$(lastdetail)\""
 
+echo "[16] 변이를 잡는 시험 셋 (검토 참고 9)"
+WN=0.32
+#  WARN 은 해소 카운터를 끊는다
+fresh
+for i in 0 1 2; do grp $i $i F:0:f_tail=$A; jg; done
+for i in $(seq 3 11); do grp $i $i F:0:f_tail=$OK; done; grp 12 12 F:0:f_tail=$WN
+for i in $(seq 13 21); do grp $i $i F:0:f_tail=$OK; done; jg
+chk "OK 9 · WARN 1 · OK 9 -> 해소 없음 (WARN 이 카운터를 끊는다)" "[ \$(nev dq_alarm) -eq 1 ] && [ \$(nev dq_resolved) -eq 0 ]"
+grp 22 22 F:0:f_tail=$OK; jg
+chk "OK 10 째 -> 해소" "[ \$(nev dq_resolved) -eq 1 ]"
+#  못 읽은 묶음은 런 QA · 묶음 셈에 넣지 않는다
+fresh 'dqwatch_qa_groups = 3'
+for i in 0 1 2; do NF_=0 grp $i $i G:-1:g_unread=0.0:10; done
+grp 3 3 F:0:f_tail=$A; grp 4 4 F:0:f_tail=$A; jg
+chk "못 읽은 묶음 3 뒤 첫 진짜 묶음 2 창 -> 런 QA 로 dq_alarm" "[ \$(nev dq_alarm) -eq 1 ] && grep -qF 'f_tail' \"\$(lastdetail)\""
+#  짧은 이상은 24 시간 창 안에서만 센다
+fresh
+grp 0 0 F:0:f_tail=$A; grp 1 1 F:0:f_tail=$OK
+grp 2 1600 F:0:f_tail=$A; grp 3 1601 F:0:f_tail=$OK; jg $((START+1602*60))
+chk "짧은 이상 둘이 26 시간 떨어짐 -> dq_intermittent 없음" "[ \$(nev dq_intermittent) -eq 0 ]"
+grp 4 1700 F:0:f_tail=$A; grp 5 1701 F:0:f_tail=$OK; jg $((START+1702*60))
+chk "24 시간 안 둘째 -> dq_intermittent 한 통" "[ \$(nev dq_intermittent) -eq 1 ]"
+
 echo "[14] 한 회차 실패 (증거 쓰기 실패 · 사건 파일 실패) : 그 회차의 선언 · 해소는 다음 회차에 한 번만 (N1)"
 fresh
 grp 0 0 F:0:f_tail=$A; jg $((START+60)); grp 1 1 F:0:f_tail=$A; jg $((START+120))
