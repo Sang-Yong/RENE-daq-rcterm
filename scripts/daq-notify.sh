@@ -188,11 +188,13 @@ fi
 
 # ---- 도배 방지 -------------------------------------------------------
 #  놓치면 안 되는 둘은 제한하지 않는다.
+#  dq_* 도 제한하지 않는다 : dqwatch 가 열쇠별로 이미 중복을 막고, 같은 사건 이름이라도 다른 열쇠(다른 채널 ·
+#  지표)일 수 있다. 여기서 버리면 dqwatch 는 보낸 것으로 알고 6 시간 동안 다시 안 보낸다 (dq_resolved 는 영영).
 #  ★ 표식은 메일을 보냈거나 큐에 쌓은 뒤에만 남긴다 (throttle_mark). 예전에는 보내기 전에 남겨
 #    발송이 실패해도 MAIL_MIN_INTERVAL 동안 같은 사건을 다시 시도하지 않았다.
 throttle_markfile() { echo "$(dirname "$ALARM_STATE")/.notify-$EVENT.last"; }
 throttled() {
-   case "$EVENT" in recovery_failed|fatal) return 1 ;; esac
+   case "$EVENT" in recovery_failed|fatal|dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck) return 1 ;; esac
    local mark now last
    mark=$(throttle_markfile)
    now=$(date +%s)
