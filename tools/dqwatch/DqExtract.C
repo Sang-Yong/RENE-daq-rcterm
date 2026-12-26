@@ -118,11 +118,12 @@ void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
     PV('S', run, G.g, c, "s_ineff", s.ntag ? (double)s.ntagOff / s.ntag : NAN, s.ntag);
     PV('S', run, G.g, c, "s_tofs", Q(s.tofs, 0.5), (long)s.tofs.size());
     PV('S', run, G.g, c, "s_pair", s.non ? (double)s.nonPair / s.non : NAN, s.non);
-    // 뒤바뀜 : 자기 켜질 때 가장 자주 같이 켜지는 채널이 짝이 아니고, 짝보다 1.5 배 넘게 잦다
+    // 뒤바뀜 : 자기 켜질 때 가장 자주 같이 켜지는 채널이 짝이 아니고, 그 채널은 60 % 넘게 · 짝은 30 % 못 되게 같이 켜진다
+    //   (둘이 비슷하게 잦은 배치에서 묶음마다 0/1 로 뒤집히지 않게 절대 기준)
     int top = -1; long tv = -1;
     for (int k = 0; k < G.nS; k++) if (k != c && s.co[k] > tv) { tv = s.co[k]; top = k; }
     double sw = NAN;
-    if (s.non > 0 && p < G.nS) sw = (top != p && tv > 1.5 * s.co[p]) ? 1. : 0.;
+    if (s.non > 0 && p < G.nS) sw = (top != p && tv > 0.6 * s.non && s.co[p] < 0.3 * s.non) ? 1. : 0.;
     PV('S', run, G.g, c, "s_swap", sw, s.non);
     PV('S', run, G.g, c, "s_topch", (double)top, s.non);
     PV('S', run, G.g, c, "s_bit_hz", s.non / L, s.non);
@@ -201,7 +202,9 @@ void DqExtract(int run, int first, int last, const char* prddir, int group, int 
       for (int k = 0; k < nS; k++) {
         SCh& c = G->S[k]; const int p = k ^ 1; const bool on = strg[k] != 0;
         if (!on) { c.noff++; c.offAdc.push_back((float)sadc[k]); if (sadc[k] > 50) c.noff50++; }
-        if (p < nS && strg[p] && nb - (on ? 1 : 0) >= (mthrsm > 0 ? mthrsm : 2)) { c.ntag++; c.tagAdc.push_back((float)sadc[k]); if (!on) c.ntagOff++; }
+        // 짝 태그 표본 : 짝 비트가 켜졌고, 나와 짝을 뺀 켜진 비트가 트리거 조건보다 둘 더 (최소 4) -- 뮤온꼴만 남긴다.
+        //   동굴 MTHRSM 4 의 n=4 사건은 대부분 뮤온이 아닌 두 판 짝이라(11.247) 트리거 조건만으로는 표본이 절반쯤 잡음이었다
+        if (p < nS && strg[p] && nb - (on ? 1 : 0) - 1 >= std::max((mthrsm > 0 ? mthrsm : 2) + 2, 4)) { c.ntag++; c.tagAdc.push_back((float)sadc[k]); if (!on) c.ntagOff++; }
         if (on) {
           c.non++; if (p < nS && strg[p]) c.nonPair++;
           for (int j = 0; j < nS; j++) if (j != k && strg[j]) c.co[j]++;

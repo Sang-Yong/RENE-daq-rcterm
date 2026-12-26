@@ -144,7 +144,7 @@ for g in $(seq 0 39); do
    printf 'B\t9\t%d\t%d\t%d\t10\t500\t600\nS\t9\t%d\t0\ts_tag_med\t610\t60\nS\t9\t%d\t1\ts_tag_med\t610\t5\n' $g $((g*10)) $((g*10+9)) $g $g >> "$A/fp/9.tsv"
 done
 python3 "$J" judge --work "$A" --run 9 >/dev/null
-chk "ch0 (60/묶음) : 4 묶음을 이어 첫 판정" "grep -P '^9\tS:P38:s_tag_med\t' $A/firstjudge.tsv | awk -F'\t' '\$5==4' | grep -q ."
+chk "ch0 (60/묶음, minn 500) : 9 묶음을 이어 첫 판정" "grep -P '^9\tS:P38:s_tag_med\t' $A/firstjudge.tsv | awk -F'\\t' '\$5==9' | grep -q ."
 chk "ch1 (5/묶음, 기준 없음) : 판정 못 함" "! grep -qP '^9\tS:P27:s_tag_med' $A/firstjudge.tsv"
 chk "상한 6 시간을 넘긴 창은 NA 줄" "grep -P '\tS:P27:s_tag_med\t' $A/judged.tsv | grep -qP '\tNA\t'"
 
