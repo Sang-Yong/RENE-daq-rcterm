@@ -559,6 +559,7 @@ esac
 #  triage_enable = 1 이고 사건이 triage_events 에 있을 때만. ★ 기본은 꺼짐 (pull 만으로 Claude 호출이 시작되면 안 된다).
 #  자식은 이 스크립트를 부른 쪽의 fd(특히 flock 잠금)를 물려받지 않는다 -- daq-alarm.sh 의 close_inherited_fds 와 같은 방식
 #  (12-25 faultwatch 가 알람 루프의 잠금 fd 상속으로 9 시간 50 분 멎었다). 상세 파일은 부른 쪽이 곧 지울 수 있어 사본을 넘긴다.
+#  운영 표식(ops-guard)이 '운영 아님' 이면 띄우지 않는다 -- 우회는 DAQ_ALLOW_NONOPS=1 뿐.
 #  키는 이 자리에서만 읽는다 (load_params 를 건드리지 않게). 도배 방지로 위에서 빠진 사건은 진단도 붙지 않는다.
 TRIAGE=${NOTIFY_TRIAGE:-$DIR/scripts/triage.sh}
 tg_param() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$PARAMS" 2>/dev/null | sed 's/#.*//; s/[[:space:]]*$//' | tail -1; }
@@ -566,12 +567,16 @@ TG_EN=$(tg_param triage_enable)
 TG_EV=$(tg_param triage_events)
 [ -n "$TG_EV" ] || TG_EV="restart stale fatal recovery_failed no_events rate_low rate_high chain_down supervisor_down trigger_fault dq_alarm dq_intermittent watchdog_stale host_rebooted daq_idle disk_low"
 if [ "${TG_EN:-0}" = "1" ] && case " $TG_EV " in *" $EVENT "*) true ;; *) false ;; esac; then
-   if [ "$DRY" -eq 1 ]; then
+   if ops_guard_blocked "$DIR"; then
+      #  운영 사본이 아니면 진단도 띄우지 않는다 (진단은 Claude 비용 · 운영 상태를 쓴다, 검토 B2). 시험용 우회 DAQ_ALLOW_NONOPS=1
+      if [ "$DRY" -eq 1 ]; then echo "[DRY] 1 차 진단 : 운영 사본이 아니라 띄우지 않음"
+      else log "1 차 진단 안 띄움 (운영 사본 아님) : $(ops_guard_line "$DIR")"; fi
+   elif [ "$DRY" -eq 1 ]; then
       echo "[DRY] 1 차 진단 : $TRIAGE --params $PARAMS --event $EVENT${RUN:+ --run $RUN}${MSG:+ --msg '$MSG'}${DETAIL:+ --detail-file <사본>}"
    elif [ -x "$TRIAGE" ]; then
       TG_DET=""
       if [ -n "$DETAIL" ] && [ -r "$DETAIL" ]; then
-         TG_DET=$(mktemp /tmp/daq-triage-detail-XXXXXX 2>/dev/null) && cp "$DETAIL" "$TG_DET" 2>/dev/null || TG_DET=""
+         TG_DET=$(mktemp "${TMPDIR:-/tmp}/daq-triage-detail-XXXXXX" 2>/dev/null) && cp "$DETAIL" "$TG_DET" 2>/dev/null || TG_DET=""
       fi
       TG_ARGS=(--params "$PARAMS" --event "$EVENT")
       [ -n "$RUN" ] && TG_ARGS+=(--run "$RUN")

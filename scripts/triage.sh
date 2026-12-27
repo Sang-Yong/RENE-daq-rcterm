@@ -28,7 +28,8 @@
 #     triage_model            sonnet                      비우면 CLI 기본 (2026-12-27 : fable-5-2, 생각 토큰이 많아 한 번 1 달러 넘음)
 #     triage_effort           low                         --effort (비우면 CLI 기본)
 #     triage_timeout          300                         Claude 호출 전체 [s]
-#     triage_max_budget_usd   1.00                        --max-budget-usd
+#     triage_max_budget_usd   0.50                        --max-budget-usd (★ 사후 상한 : 넘으면 CLI 가 결과를 버린다. sonnet+low 실측 0.13~0.14 달러)
+#     triage_evidence_timeout 90                          증거 수집 전체 [s] (/scratch NFS 가 멎어도 잠금을 쥔 채 매달리지 않게)
 #     triage_daily_max        12
 #     triage_dedupe_h         6
 #     triage_mail_to          routine                     routine | expert | both
@@ -37,6 +38,11 @@
 #     fieldlog_file           /Data_ssd/LOG/fieldlog/fieldlog.tsv
 #     mail_queue · drill_flag  daq-notify 와 같은 키
 #  daq-notify.sh 가 부르는 조건(triage_enable · triage_events)은 daq-notify.sh 쪽에 있다.
+#
+#  운영 표식 : scripts/ops-guard-lib.sh 가 '운영 사본 아님' 이라 하면 첫머리에서 아무것도 쓰지 않고 끝난다
+#            (잠금 · state.tsv · Claude · 메일 전부 없음). 시험용 우회는 DAQ_ALLOW_NONOPS=1 하나뿐 (ops-guard 와 같은 변수)
+#  --dry-run : 산출 폴더 · 잠금 · 상태를 만들지 않는다. 증거는 ${TMPDIR:-/tmp}/triage-dry-* 에 모았다가 끝에 지운다
+#  --scrub   : 표준 입력을 증거와 같은 거르기(주소 · 비밀 줄 · 홈 경로의 계정 · 호스트 이름 · 사설 주소)로 걸러 낸다 (시험 · 점검용)
 #
 #  종료코드 : 언제나 0 (알림 사슬을 끌고 내려가지 않는다). 무슨 일이 있었는지는 triage.log 와 산출 폴더의 meta
 # ---------------------------------------------------------------------
@@ -70,7 +76,8 @@ CLAUDE_EN=1
 MODEL=sonnet
 EFFORT=low
 CL_TIMEOUT=300
-BUDGET=1.00
+BUDGET=0.50
+EV_TIMEOUT=90
 DAILY_MAX=12
 DEDUPE_H=6
 MAIL_TO=routine
@@ -106,6 +113,7 @@ load_params() {
          triage_dedupe_h)        DEDUPE_H=$v ;;
          triage_mail_to)         MAIL_TO=$v ;;
          triage_evidence_max_kb) EV_MAX_KB=$v ;;
+         triage_evidence_timeout) EV_TIMEOUT=$v ;;
          triage_db)              DB=$v ;;
          fieldlog_file)          FIELDLOG=$v ;;
          mail_queue)             MAILQ=$v ;;
@@ -115,8 +123,29 @@ load_params() {
    done < "$f"
 }
 
+# ---- 거르기 ---------------------------------------------------------
+#  메일 주소 -> <주소>, 비밀이 든 줄은 버린다. 증거는 바깥(Claude API)으로 나가므로 홈 경로의 계정 이름 -> ~,
+#  이 PC · 저장소 서버의 호스트 이름 -> <host>, 사설 주소(10.x · 192.168.x · 172.16~31.x · fe80::) -> <addr>.
+#  런 번호 · 오류 문자열 · 수치는 그대로. 모든 절이 이것을 지난다
+ME_USER=$(id -un 2>/dev/null)
+REDACT_HOSTS="$(hostname 2>/dev/null) $(hostname -s 2>/dev/null) ${TRIAGE_REDACT_HOSTS:-nfs-server}"
+SCRUB_ARGS=(-e '/[Pp][Aa][Ss][Ss][Ww]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|smtp_pass|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa]uthorization:|BEGIN [A-Z ]*PRIVATE KEY/d'
+            -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<주소>/g'
+            -e 's#/home/[A-Za-z0-9._-]+#~#g'
+            -e 's/(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)/\1<addr>\4/g'
+            -e 's/(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)/\1<addr>\4/g'
+            -e 's/[Ff][Ee]80:[0-9A-Fa-f:]*(%[A-Za-z0-9_.-]+)?/<addr>/g')
+for h in $REDACT_HOSTS; do
+   case "$h" in ''|*[!A-Za-z0-9.-]*) continue ;; esac
+   [ "${#h}" -ge 3 ] || continue
+   SCRUB_ARGS+=(-e "s/(^|[^A-Za-z0-9_.-])${h//./\\.}([^A-Za-z0-9_-]|\$)/\\1<host>\\2/g")
+   SCRUB_ARGS+=(-e "s/(^|[^A-Za-z0-9_.-])${h//./\\.}([^A-Za-z0-9_-]|\$)/\\1<host>\\2/g")
+done
+case "$ME_USER" in ''|*[!A-Za-z0-9._-]*) ;; *) [ "${#ME_USER}" -ge 3 ] && SCRUB_ARGS+=(-e "s/(^|[^A-Za-z0-9_])${ME_USER//./\\.}([^A-Za-z0-9_]|\$)/\\1<user>\\2/g") ;; esac
+scrub() { LC_ALL=C sed -E "${SCRUB_ARGS[@]}"; }
+
 # ---- 인자 ------------------------------------------------------------
-EVENT=""; RUN=""; MSG=""; DETAIL=""; DETAIL_OWNED=0; OUT=""; DRY=0; NOCLAUDE=0; NOMAIL=0; STATUS=0
+EVENT=""; RUN=""; MSG=""; DETAIL=""; DETAIL_OWNED=0; OUT=""; DRY=0; NOCLAUDE=0; NOMAIL=0; STATUS=0; SCRUBONLY=0
 while [ $# -gt 0 ]; do
    case "$1" in
       --event)        EVENT=$2; shift 2 ;;
@@ -130,10 +159,12 @@ while [ $# -gt 0 ]; do
       --no-claude)    NOCLAUDE=1; shift ;;
       --no-mail)      NOMAIL=1; shift ;;
       --status)       STATUS=1; shift ;;
-      -h|--help)      sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      --scrub)        SCRUBONLY=1; shift ;;
+      -h|--help)      sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *)              echo "모르는 인자 : $1" >&2; exit 0 ;;
    esac
 done
+if [ "$SCRUBONLY" -eq 1 ]; then scrub; exit 0; fi
 load_params "$PARAMS"
 #  환경변수가 params 를 이긴다 (시험용)
 [ -n "${TRIAGE_DIR:-}" ] && TRIAGE_ROOT=$TRIAGE_DIR
@@ -153,7 +184,29 @@ if [ "$STATUS" -eq 1 ]; then
    echo "1 차 진단 (scripts/triage.sh) -- 읽기 전용"
    echo "  산출 폴더   : $TRIAGE_ROOT"
    echo "  Claude CLI  : $CLAUDE_BIN $( [ -x "$CLAUDE_BIN" ] && echo '(있음)' || echo '★ 실행 불가')  enable=$CLAUDE_EN model=${MODEL:-CLI 기본} effort=${EFFORT:-CLI 기본} timeout=${CL_TIMEOUT}s budget=\$$BUDGET"
-   echo "  상한        : 같은 열쇠 ${DEDUPE_H} 시간 · 하루 ${DAILY_MAX} 회 · 수신 $MAIL_TO"
+   echo "  상한        : 같은 열쇠 ${DEDUPE_H} 시간 · 하루 ${DAILY_MAX} 회 · 수신 $MAIL_TO · 증거 수집 ${EV_TIMEOUT}s"
+   echo "  $(ops_guard_line "$DIR")"
+   if [ -e "$LOCK" ]; then
+      #  fuser 는 /usr/sbin 에 있어 cron PATH 에 없다 -- 없으면 /proc/*/fd 를 직접 훑는다 (이 계정 프로세스만 보인다)
+      FUSER=$(command -v fuser 2>/dev/null || { [ -x /usr/sbin/fuser ] && echo /usr/sbin/fuser; })
+      if [ -n "$FUSER" ]; then
+         holders=$("$FUSER" "$LOCK" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' | tr '\n' ' ')
+      else
+         lk=$(readlink -f "$LOCK"); holders=""
+         for fd in /proc/[0-9]*/fd/*; do [ "$(readlink "$fd" 2>/dev/null)" = "$lk" ] && { hp=${fd#/proc/}; holders="$holders ${hp%%/*}"; }; done
+         holders=$(printf '%s\n' $holders | sort -u | tr '\n' ' ')
+      fi
+      if [ -n "$holders" ]; then
+         echo "  잠금 쥔 것  :"
+         for hp in $holders; do
+            echo "    pid $hp · $(ps -o etimes= -p "$hp" 2>/dev/null | tr -d ' ') 초째 · $(ps -o args= -p "$hp" 2>/dev/null | cut -c1-150)"
+         done
+         st=$(grep -F ' 시작 event=' "$TLOG" 2>/dev/null | tail -1 | cut -c1-19)
+         [ -n "$st" ] && echo "    (마지막 '시작' 기록 : $st)"
+      else
+         echo "  잠금 쥔 것  : 없음"
+      fi
+   fi
    if [ -r "$STATE" ]; then
       now=$(date +%s)
       echo "  지난 24 시간 : $(awk -F'\t' -v t=$((now-86400)) '$1>=t' "$STATE" | wc -l) 회"
@@ -165,11 +218,23 @@ fi
 if [ -z "$EVENT" ]; then echo "사건이 없다 (--event)" >&2; cleanup_detail; exit 0; fi
 case "$EVENT" in *[!a-z0-9_]*) echo "사건 이름이 이상하다 : $EVENT" >&2; cleanup_detail; exit 0 ;; esac
 
+# ---- 운영 표식 (첫머리) -------------------------------------------------
+#  ★ 운영 사본이 아니면 여기서 끝난다 -- 잠금 · state.tsv · triage.log · Claude(비용) · 메일 어느 것도 하지 않는다.
+#    운영 params(triage_dir = 운영 자리)를 가리키는 시험 · probe 가 작업 클론에서 돌아도 운영 상한을 소모하지 않게 (검토 B2).
+#    표식이 없으면 잠그지 않는다 (ops-guard 와 같은 규칙). 시험용 우회 = DAQ_ALLOW_NONOPS=1
+if ops_guard_blocked "$DIR"; then
+   echo "운영 사본이 아니다 -- 1 차 진단을 하지 않는다 : $(ops_guard_line "$DIR")" >&2
+   cleanup_detail; exit 0
+fi
+
 # ---- 드릴 · 잠금 · 중복 · 하루 상한 ------------------------------------
 if drill_active; then tlog "건너뜀 (드릴 중) event=$EVENT run=${RUN:-?}"; cleanup_detail; exit 0; fi
-mkdir -p "$TRIAGE_ROOT" 2>/dev/null || { echo "산출 폴더를 못 만든다 : $TRIAGE_ROOT" >&2; cleanup_detail; exit 0; }
-exec 8> "$LOCK" 2>/dev/null || { tlog "잠금 파일을 못 연다 : $LOCK"; cleanup_detail; exit 0; }
-if ! flock -n 8; then tlog "건너뜀 (다른 진단이 도는 중) event=$EVENT run=${RUN:-?}"; cleanup_detail; exit 0; fi
+if [ "$DRY" -ne 1 ]; then
+   #  --dry-run 은 운영 자리에 아무것도 만들지 않는다 (폴더 · 잠금 · 상태 모두)
+   mkdir -p "$TRIAGE_ROOT" 2>/dev/null || { echo "산출 폴더를 못 만든다 : $TRIAGE_ROOT" >&2; cleanup_detail; exit 0; }
+   exec 8> "$LOCK" 2>/dev/null || { tlog "잠금 파일을 못 연다 : $LOCK"; cleanup_detail; exit 0; }
+   if ! flock -n 8; then tlog "건너뜀 (다른 진단이 도는 중) event=$EVENT run=${RUN:-?}"; cleanup_detail; exit 0; fi
+fi
 
 #  열쇠 : dqwatch 상세의 '열쇠 : X' 가 있으면 그것, 없으면 런
 DQKEY=""
@@ -189,9 +254,10 @@ if [ "$DRY" -ne 1 ] && [ -r "$STATE" ]; then
 fi
 [ "$DRY" -ne 1 ] && printf '%s\t%s\n' "$NOW" "$KEY" >> "$STATE"
 
+DRY_TMP=""
 # ---- 산출 폴더 ------------------------------------------------------
 if [ -z "$OUT" ]; then
-   if [ "$DRY" -eq 1 ]; then OUT=$(mktemp -d /tmp/triage-dry-XXXXXX)
+   if [ "$DRY" -eq 1 ]; then OUT=$(mktemp -d "${TMPDIR:-/tmp}/triage-dry-XXXXXX") && DRY_TMP=$OUT
    else OUT=$TRIAGE_ROOT/$(date +%Y%m%d-%H%M%S)_$EVENT; [ -e "$OUT" ] && OUT="${OUT}_$$"; fi
 fi
 mkdir -p "$OUT" 2>/dev/null || { tlog "산출 폴더를 못 만든다 : $OUT"; cleanup_detail; exit 0; }
@@ -201,12 +267,6 @@ EV=$OUT/evidence.txt
 tlog "시작 event=$EVENT run=${RUN:-?} key=$KEY out=$OUT"
 T0=$(date +%s)
 
-# ---- 거르기 ---------------------------------------------------------
-#  메일 주소 -> <주소>, 비밀이 든 줄은 버린다. 모든 절이 이것을 지난다
-scrub() {
-   LC_ALL=C sed -E -e '/[Pp][Aa][Ss][Ss][Ww]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|smtp_pass|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa]uthorization:|BEGIN [A-Z ]*PRIVATE KEY/d' \
-                   -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<주소>/g'
-}
 #  절 하나 : 제목, 바이트 상한, 명령 (timeout 아래). 출력은 거르고 자른다
 section() {
    local title=$1 cap=$2; shift 2
@@ -231,7 +291,6 @@ daqlog() {   # $1 = TCB|FADCDAQ|SADCDAQ  -> 지금 런의 로그 경로 (없으�
    return 0
 }
 cnt() { local n; n=$(grep -cE "$1" "$2" 2>/dev/null); echo "${n:-0}"; }
-TCBL=$(daqlog TCB); FADL=$(daqlog FADCDAQ); SADL=$(daqlog SADCDAQ)
 USBPAT='LIBUSB_ERROR|TIMEOUT|OVERFLOW'
 facts() {
    local now hbage fa sa al fl ut uf us tt ysec dm
@@ -295,9 +354,13 @@ facts() {
 }
 
 # ---- 증거 묶음 ------------------------------------------------------
+#  ★ 이 함수 전체가 triage_evidence_timeout(90 s) 아래에서 돈다 (아래 timeout bash -c). /scratch 를 보는 ls · grep · [ -r ]
+#    가 NFS hard 무응답에 매달려도 잠금을 쥔 채 영원히 서 있지 않는다 (검토 B3)
+collect_evidence() {
+TCBL=$(daqlog TCB); FADL=$(daqlog FADCDAQ); SADL=$(daqlog SADCDAQ)
 {
    echo "# 1 차 진단 증거 묶음 (scripts/triage.sh, 읽기 전용으로 모음)"
-   echo "사건 : $EVENT   런 : ${RUN:--}   시각 : $(date '+%F %T %Z')   호스트 : $(hostname)"
+   echo "사건 : $EVENT   런 : ${RUN:--}   시각 : $(date '+%F %T %Z')"
    [ -n "$MSG" ] && echo "알림 내용 : $MSG" | scrub
    echo
    echo "== 사실 (규칙 판정용) =="
@@ -327,7 +390,7 @@ for s in chainwatch dqwatch faultwatch mailq-send; do
 done
 section "최근 usb-recover 로그 끝 25 줄" 4000 "f=\$(ls -1t $(q "$USBREC_DIR")/usb-recover-*.log 2>/dev/null | head -1); [ -n \"\$f\" ] && { echo \"\$f\"; tail -25 \"\$f\"; } || echo '(없음)'"
 section "디스크와 /scratch" 2000 "df -h /Data_ssd /data $(q "$SCRATCH") 2>&1; echo; findmnt $(q "$SCRATCH") || echo '/scratch : 마운트 아님'"
-section "부하와 메모리 (프로세스는 사용자 · RSS · 이름만)" 3000 "uptime; free -m; echo; ps -eo user:12,rss,comm --sort=-rss | head -12"
+section "부하와 메모리 (프로세스는 소유(self = 이 계정 · root · other) · RSS · 이름만)" 3000 "uptime; free -m; echo; ps -eo uid=,rss=,comm= --sort=-rss | head -12 | awk -v me=\$(id -u) '{o=(\$1==me?\"self\":(\$1==0?\"root\":\"other\")); printf \"%-6s %10s %s\\n\", o, \$2, \$3}'"
 if [ -r "$FIELDLOG" ]; then
    section "현장 작업 기록 마지막 20 줄 ($FIELDLOG)" 4000 "grep -v '^#' $(q "$FIELDLOG") | tail -20"
 else
@@ -341,6 +404,23 @@ if [ -r "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then
 else
    echo "== runcatalog == 읽을 수 없음 ($DB)" >> "$EV"; echo >> "$EV"
 fi
+}
+isint "$EV_TIMEOUT" || EV_TIMEOUT=90; [ "$EV_TIMEOUT" -ge 5 ] || EV_TIMEOUT=5
+CENV=$OUT/.collect.env
+{ declare -p EVENT RUN R6 MSG OUT EV HB SUPLOG RCLOG DAQLOG RAWLOG USBREC_DIR NOTIFY_LOG_SRC THRLOG STATUS_DIR DMESG_CMD \
+             DMESG_RECENT_CMD STORAGE_IP SCRATCH FIELDLOG DB USBPAT SCRUB_ARGS
+  declare -f scrub section q isint daqlog cnt facts collect_evidence; } > "$CENV" 2>/dev/null
+#  환경 파일은 export 하지 않는다 (상태 스크립트에 이 이름들이 새지 않게). 잠금 fd 8 도 넘기지 않는다
+timeout -k 5 "$EV_TIMEOUT" bash -c '. "$1" && collect_evidence' _ "$CENV" </dev/null >/dev/null 2>&1 8>&-
+EV_RC=$?
+rm -f "$CENV"
+EV_TIMED_OUT=no
+if [ "$EV_RC" -eq 124 ] || [ "$EV_RC" -eq 137 ]; then
+   EV_TIMED_OUT=yes
+   printf '\n== 증거 수집 시간 초과 (%s s) -- 여기까지 모은 것만 싣는다 ==\nFACT evidence_timeout=yes\n' "$EV_TIMEOUT" >> "$EV"
+   tlog "증거 수집 시간 초과 (${EV_TIMEOUT}s) -- 모은 것까지로 진행"
+fi
+[ -e "$EV" ] || : > "$EV"
 #  전체 상한
 isint "$EV_MAX_KB" || EV_MAX_KB=120
 MAXB=$(( EV_MAX_KB * 1024 ))
@@ -351,6 +431,9 @@ EVB=$(stat -c %s "$EV")
 
 # ---- 규칙 요약 ------------------------------------------------------
 RULES=$OUT/rules.txt
+#  규칙은 FACT 줄에만 맞춘다 (로그 본문에 'FACT …' 꼴 문자열이 있어도 판정이 흔들리지 않게)
+FACTS=$OUT/facts.txt
+grep '^FACT ' "$EV" > "$FACTS" 2>/dev/null
 {
    echo "규칙 기반 요약 (tools/triage/rules.tsv, 위에 있을수록 유력)"
    n=0
@@ -367,8 +450,8 @@ RULES=$OUT/rules.txt
          rest=$conds
          while [ -n "$rest" ]; do
             c=${rest%% && *}; [ "$c" = "$rest" ] && rest="" || rest=${rest#* && }
-            if [ "${c:0:1}" = "!" ]; then grep -qE -- "${c:1}" "$EV" && { hit=0; break; }
-            else grep -qE -- "$c" "$EV" || { hit=0; break; }; fi
+            if [ "${c:0:1}" = "!" ]; then grep -qE -- "${c:1}" "$FACTS" && { hit=0; break; }
+            else grep -qE -- "$c" "$FACTS" || { hit=0; break; }; fi
          done
       fi
       [ "$hit" -eq 1 ] || continue
@@ -377,7 +460,7 @@ RULES=$OUT/rules.txt
    [ "$n" -eq 0 ] && echo "(맞는 규칙 없음 -- 저장소 .claude/skills/daq-incident-playbook/SKILL.md 의 분기표를 볼 것)"
    echo
    echo "판정에 쓴 사실 :"
-   grep '^FACT ' "$EV" | sed 's/^FACT /  /'
+   sed 's/^FACT /  /' "$FACTS"
 } > "$RULES"
 NRULES=$(grep -cE '^[0-9]+\. ' "$RULES")
 
@@ -395,7 +478,7 @@ else
       echo "# (1) 처방 발췌"; cat "$TDATA/playbook.md"; echo
       echo "# (2) 규칙 기반 요약"; cat "$RULES"; echo
       echo "# (3) 증거 묶음"; cat "$EV"
-   } > "$OUT/prompt.in"
+   } | scrub > "$OUT/prompt.in"
    margs=(); [ -n "$MODEL" ] && margs=(--model "$MODEL"); [ -n "$EFFORT" ] && margs+=(--effort "$EFFORT")
    isint "$CL_TIMEOUT" || CL_TIMEOUT=300
    #  ★ --safe-mode : 사용자 설정의 CLAUDE.md · 스킬 · 플러그인 · 훅 · MCP 를 끈다. 없으면 저장소 밖 cwd 에서도
@@ -406,7 +489,7 @@ else
         -u CLAUDE_CODE_SESSION_ATTENDED -u CLAUDE_PID -u CLAUDE_EFFORT -u AI_AGENT \
         timeout -k 10 "$CL_TIMEOUT" "$CLAUDE_BIN" -p --safe-mode --tools "" --strict-mcp-config --disable-slash-commands \
         --no-session-persistence --output-format json --max-budget-usd "$BUDGET" "${margs[@]}" \
-        --system-prompt "$(cat "$TDATA/prompt.md")" < "$OUT/prompt.in" > "$CLJ" 2> "$OUT/claude.err" )
+        --system-prompt "$(cat "$TDATA/prompt.md")" < "$OUT/prompt.in" > "$CLJ" 2> "$OUT/claude.err" 8>&- )
    CL_RC=$?
    if [ "$CL_RC" -eq 124 ] || [ "$CL_RC" -eq 137 ]; then CL_WHY="시간 초과 (${CL_TIMEOUT}s)"
    elif [ ! -s "$CLJ" ]; then CL_WHY="빈 출력 (rc $CL_RC) $(head -c 200 "$OUT/claude.err" 2>/dev/null | tr '\n' ' ')"
@@ -437,6 +520,7 @@ with open(meta, "w") as f:
     for k, v in m.items():
         f.write("%s=%s\n" % (k, v))
 if not d.get("is_error") and res.strip():
+    res = res.replace("\r\n", "\n").replace("\r", "\n")
     open(out, "w").write(res.strip() + "\n")
 else:
     why = res or "; ".join(map(str, d.get("errors") or [])) or str(d.get("subtype") or "")
@@ -462,10 +546,23 @@ if [ "$HAVE_CL" -eq 1 ]; then
 fi
 [ -z "$CONCL" ] && CONCL=$(sed -n 's/^1\. //p' "$RULES" | head -1 | sed 's/ -- .*//')
 [ -z "$CONCL" ] && CONCL="맞는 규칙 없음 -- 증거 폴더를 볼 것"
-CONCL=$(printf '%s' "$CONCL" | tr '\n\t' '  ' | cut -c1-120)
+#  ★ 제목은 문자 단위로 자르고 제어 문자(CR 포함)를 모두 지운다 -- 로캘에 기대지 않는다 (검토 B1 : cron 의 C 로캘에서
+#    cut -c 가 바이트로 잘라 한글이 깨진 제목 -> send_mail 실패 -> 큐 -> failed/ -> 메일 정체 소리 알람으로 갈 수 있었다)
+clean_line() {   # $1 = 최대 글자 수. 표준 입력 -> 한 줄
+   python3 -c '
+import sys, unicodedata
+n = int(sys.argv[1])
+s = sys.stdin.buffer.read().decode("utf-8", "replace")
+s = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Cs") else c for c in s)
+s = " ".join(s.split())
+if len(s) > n:
+    s = s[:n - 1].rstrip() + "…"
+sys.stdout.buffer.write(s.encode("utf-8"))' "$1" 2>/dev/null || LC_ALL=C tr -cd '\040-\176' | LC_ALL=C cut -c1-"$1"
+}
+CONCL=$(printf '%s' "$CONCL" | clean_line 60)
 SUBJ="1 차 진단 : $EVENT"
 [ -n "${RUN:-}" ] && SUBJ="$SUBJ run $RUN"
-SUBJ="$SUBJ — $CONCL"
+SUBJ=$(printf '%s — %s' "$SUBJ" "$CONCL" | clean_line 110)
 MAILF=$OUT/mail.txt
 {
    echo "자동 작성입니다. 사람 확인 전에는 참고로만 쓰십시오. 이 메일은 앞서 나간 '$EVENT' 알림의 뒤를 잇는 1 차 진단입니다."
@@ -492,7 +589,7 @@ elif [ "$DRY" -eq 1 ]; then
 elif ops_guard_blocked "$DIR"; then
    MAIL_RC=guard; tlog "mail 안 보냄 (운영 사본 아님) : $(ops_guard_line "$DIR")"
 else
-   mo=$(timeout 90 python3 "$MAILER" --params "$PARAMS" --to "$MAIL_TO" --subject "$SUBJ" --body-file "$MAILF" 2>&1)
+   mo=$(timeout 90 python3 "$MAILER" --params "$PARAMS" --to "$MAIL_TO" --subject "$SUBJ" --body-file "$MAILF" 2>&1 8>&-)
    MAIL_RC=$?
    tlog "mail rc=$MAIL_RC $(printf '%s' "$mo" | scrub | tr '\n' ' ' | cut -c1-300)"
    case "$MAIL_RC" in
@@ -508,10 +605,13 @@ fi
 T1=$(date +%s)
 {
    echo "event=$EVENT"; echo "run=${RUN:--}"; echo "key=$KEY"; echo "start=$T0"; echo "end=$T1"
-   echo "evidence_bytes=$EVB"; echo "rules=$NRULES"; echo "claude_rc=$CL_RC"; echo "claude_why=$CL_WHY"
+   echo "evidence_bytes=$EVB"; echo "evidence_timeout=$EV_TIMED_OUT"; echo "rules=$NRULES"; echo "claude_rc=$CL_RC"; echo "claude_why=$CL_WHY"
    echo "cost_usd=$COST"; echo "input_tokens=$TIN"; echo "cache_creation_tokens=$TCC"; echo "cache_read_tokens=$TCR"
    echo "output_tokens=$TOUT"; echo "thinking_tokens=$(sed -n 's/^thinking_tokens=//p' "$OUT/claude.meta" 2>/dev/null)"; echo "claude_ms=$CDUR"; echo "mail_rc=$MAIL_RC"; echo "subject=$SUBJ"
 } > "$OUT/meta"
 tlog "끝 event=$EVENT run=${RUN:-?} 규칙 $NRULES 개 · Claude ${CL_WHY:-ok}(rc $CL_RC, \$$COST) · mail $MAIL_RC · $((T1-T0)) s · $OUT"
-[ "$DRY" -eq 1 ] && { echo "[DRY] 산출 : $OUT"; cat "$RULES"; }
+if [ "$DRY" -eq 1 ]; then
+   echo "[DRY] 증거 $EVB 바이트 · 수집 시간 초과 $EV_TIMED_OUT"; cat "$RULES"
+   if [ -n "$DRY_TMP" ]; then rm -rf "$DRY_TMP"; echo "[DRY] 임시 산출을 지웠다 ($DRY_TMP)"; else echo "[DRY] 산출 : $OUT"; fi
+fi
 exit 0
