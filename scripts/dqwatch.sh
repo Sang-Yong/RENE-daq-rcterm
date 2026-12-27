@@ -12,8 +12,9 @@
 #     dqwatch.sh --dry-run            회차를 계산만 한다. 상태 · 표 · 알림 무접촉 (임시 사본에서 돈다)
 #     dqwatch.sh --no-notify          회차는 그대로, 알림만 로그로 대신한다
 #     dqwatch.sh --digest             일일 요약 (dq_digest, cron 09:07 -- */5 회차와 겹치지 않게. 잠금은 최대 10 분 기다린다)
-#     dqwatch.sh --bless --run R --from S --to E --part fadc|sadc|glob|cfg|all --reason "…" [--confirmed]
+#     dqwatch.sh --bless --run R --from S --to E --part fadc|sadc|glob|cfg|all|ped --reason "…" [--confirmed]
 #                                     기준 승인 (bless.log 에 남는다). --confirmed 면 기준 상태를 confirmed(확정)로
+#                                     ped = 그 런 TCB 로그의 런 시작 pedestal 만 (지문 없이 된다). ★ glob · all 도 pedestal 을 같이 다시 승인한다
 #     dqwatch.sh --ack <열쇠> --until YYYY-MM-DD --reason "…"     알려진 문제를 접어 둔다 (메일만 멈춘다)
 #     dqwatch.sh --unack <열쇠>
 #     dqwatch.sh --replay --run R [--from S] [--to E] --out DIR [--group N]
@@ -415,7 +416,7 @@ fi
 case "$MODE" in
    bless)
       is_int "$A_RUN" && is_int "${A_FROM:-x}" && is_int "${A_TO:-x}" && [ -n "$A_PART" ] && [ -n "$A_REASON" ] \
-         || { echo "--bless 는 --run R --from S --to E --part fadc|sadc|glob|cfg|all --reason \"…\" 가 필요하다"; exit 0; }
+         || { echo "--bless 는 --run R --from S --to E --part fadc|sadc|glob|cfg|all|ped --reason \"…\" 가 필요하다"; exit 0; }
       [ -r "$WORK/runinfo/$A_RUN.env" ] || write_runinfo "$A_RUN" ""
       if [ "$A_CONFIRMED" -eq 1 ]; then judge bless --run "$A_RUN" --from "$A_FROM" --to "$A_TO" --part "$A_PART" --reason "$A_REASON" --status confirmed
       else judge bless --run "$A_RUN" --from "$A_FROM" --to "$A_TO" --part "$A_PART" --reason "$A_REASON"; fi
