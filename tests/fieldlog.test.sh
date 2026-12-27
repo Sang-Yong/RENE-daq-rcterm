@@ -143,7 +143,27 @@ chk "env -i 에서도 UTF-8 글자 단위로 자른다" 'grep -v "^#" "$T/env.ts
 out=$(cd / && env -i PATH=/usr/bin:/bin HOME="$T" FIELDLOG_FILE="$T/env.tsv" bash "$S" --status 2>&1); rc=$?
 chk "env -i --status rc 0" '[ "$rc" = 0 ]'
 
-echo "[10] 운영 기록 자리 불변"
+echo "[10] src/NOTICE_CODE_RUN.sh 끝 줄 (격리 사본 : NOTICEDIR 을 가짜 폴더로, root 는 가짜 -- 진짜 보드에 닿지 않는다)"
+N=$T/notice; mkdir -p "$N/repo/src" "$N/repo/scripts" "$N/nd/test/nkfadc500" "$N/nd/test/m64adc" "$N/bin"
+cp "$S" "$N/repo/scripts/fieldlog.sh"; cp "$REPO/scripts/ops-guard-lib.sh" "$N/repo/scripts/"
+sed "s#^NOTICEDIR=.*#NOTICEDIR=\"$N/nd\"#" "$REPO/src/NOTICE_CODE_RUN.sh" > "$N/repo/src/NOTICE_CODE_RUN.sh"
+chk "사본의 NOTICEDIR 이 가짜 폴더다 (진짜 경로가 안 남았다)" 'grep -q "^NOTICEDIR=\"$N/nd\"" "$N/repo/src/NOTICE_CODE_RUN.sh" && ! grep -q "/home/frontend/DAQ/NOTICE" "$N/repo/src/NOTICE_CODE_RUN.sh"'
+#  ★ 사본에 진짜 NOTICE 경로가 남았으면 여기서 멈춘다 (진짜 notice_env.sh · root 매크로를 부르면 보드에 닿는다)
+grep -q "/home/frontend/DAQ/NOTICE" "$N/repo/src/NOTICE_CODE_RUN.sh" && { echo "  FAIL 사본에 진짜 NOTICE 경로가 남았다 -- 중단"; exit 1; }
+: > "$N/nd/notice_env.sh"
+printf '#!/bin/bash\necho "ROOT $*" >> "%s/root.calls"; exit ${FAKE_ROOT_RC:-0}\n' "$N" > "$N/bin/root"; chmod +x "$N/bin/root"
+export FIELDLOG_FILE=$T/notice.tsv
+PATH="$N/bin:$PATH" bash "$N/repo/src/NOTICE_CODE_RUN.sh" >/dev/null 2>&1; rc=$?
+chk "가짜 root 를 두 번 불렀다 (sadc_.C · fadc_.C)" '[ "$(grep -c "^ROOT" "$N/root.calls")" = 2 ]'
+chk "종료코드 0 그대로 · notice 한 줄" '[ "$rc" = 0 ] && [ "$(grep -v "^#" "$FIELDLOG_FILE" | cut -f3,4 | tr "\t" " ")" = "auto notice" ]'
+rm -f "$FIELDLOG_FILE"; FAKE_ROOT_RC=7 PATH="$N/bin:$PATH" bash "$N/repo/src/NOTICE_CODE_RUN.sh" >/dev/null 2>&1; rc=$?
+chk "마지막 root 의 종료코드 7 을 그대로 돌려준다 (usb-recover 가 이것을 본다)" '[ "$rc" = 7 ] && grep -v "^#" "$FIELDLOG_FILE" | grep -q "마지막 종료코드 7"'
+rm -f "$FIELDLOG_FILE"; NOTICE_NO_FIELDLOG=1 PATH="$N/bin:$PATH" bash "$N/repo/src/NOTICE_CODE_RUN.sh" >/dev/null 2>&1
+chk "NOTICE_NO_FIELDLOG=1 이면 0 줄" '[ ! -s "$FIELDLOG_FILE" ]'
+rm -f "$N/repo/scripts/fieldlog.sh"; FAKE_ROOT_RC=3 PATH="$N/bin:$PATH" bash "$N/repo/src/NOTICE_CODE_RUN.sh" >/dev/null 2>&1; rc=$?
+chk "fieldlog.sh 가 없어도 종료코드 그대로 (3)" '[ "$rc" = 3 ]'
+
+echo "[11] 운영 기록 자리 불변"
 chk "/Data_ssd/LOG/fieldlog/fieldlog.tsv 를 건드리지 않았다" '[ "$(stat -c "%Y %s" "$OPS_DIR/fieldlog.tsv" 2>/dev/null || echo none)" = "$ops_before" ]'
 
 echo
