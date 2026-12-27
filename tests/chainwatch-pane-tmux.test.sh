@@ -11,6 +11,8 @@ CW=$DIR/scripts/chainwatch.sh
 FX=$DIR/tests/fixtures
 command -v tmux >/dev/null || { echo "tmux 없음 -- 건너뜀"; exit 0; }
 T=$(mktemp -d); SOCK="cwtest$$"
+#  ★ 현장 작업 기록(fieldlog) · 바깥 감시용 요약이 운영 자리를 읽거나 쓰지 않게 (2026-12-27)
+export FIELDLOG_FILE=$T/fieldlog.tsv CHAINWATCH_DQ_STATE=$T/none.dq.json CHAINWATCH_FW_STATE=$T/none.fw.state CHAINWATCH_ALARM_STATE=$T/none.alarm.state
 export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 #  ★ chainwatch 의 메일 막힘 검사가 진짜 daq-alarm · 운영 메일 큐 · 운영 crontab 을 보지 않게 (2026-12-27 검토 B1 : 실험실 알람이 울렸다)
@@ -36,7 +38,7 @@ chmod +x "$T"/bin/*
 sed -e "s/^time=.*/time=$(date +%s)/" -e "s/^phase=.*/phase=running/" -e "s/^daqtime=.*/daqtime=600/" \
     "$FX/rcterm_hb_ended_20261105.txt" > "$T/hb"
 
-SH="env -i WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK CHAINWATCH_ALARM=$CHAINWATCH_ALARM CHAINWATCH_MAILQ=$CHAINWATCH_MAILQ CHAINWATCH_MAILQ_DIRS=$CHAINWATCH_MAILQ_DIRS MAILQ_AUTH_STATE=$MAILQ_AUTH_STATE WATCHDOG_CRONTAB_FILE=$WATCHDOG_CRONTAB_FILE CHAINWATCH_POSTRUN_PARAMS=$CHAINWATCH_POSTRUN_PARAMS PATH=/usr/bin:/bin HOME=$T TERM=xterm PS1='\$ ' bash --norc --noprofile -i"
+SH="env -i FIELDLOG_FILE=$FIELDLOG_FILE CHAINWATCH_DQ_STATE=$CHAINWATCH_DQ_STATE CHAINWATCH_FW_STATE=$CHAINWATCH_FW_STATE CHAINWATCH_ALARM_STATE=$CHAINWATCH_ALARM_STATE WATCHDOG_DIR=$WATCHDOG_DIR DAQ_OPS_MARK=$DAQ_OPS_MARK CHAINWATCH_ALARM=$CHAINWATCH_ALARM CHAINWATCH_MAILQ=$CHAINWATCH_MAILQ CHAINWATCH_MAILQ_DIRS=$CHAINWATCH_MAILQ_DIRS MAILQ_AUTH_STATE=$MAILQ_AUTH_STATE WATCHDOG_CRONTAB_FILE=$WATCHDOG_CRONTAB_FILE CHAINWATCH_POSTRUN_PARAMS=$CHAINWATCH_POSTRUN_PARAMS PATH=/usr/bin:/bin HOME=$T TERM=xterm PS1='\$ ' bash --norc --noprofile -i"
 tmux -L "$SOCK" new-session -d -s daq -x 120 -y 30 "$SH"
 P1=$(tmux -L "$SOCK" list-panes -t daq -F '#{pane_id}' | head -1)
 P2=$(tmux -L "$SOCK" split-window -t "$P1" -P -F '#{pane_id}' "$SH")

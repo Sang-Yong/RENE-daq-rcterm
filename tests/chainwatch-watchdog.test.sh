@@ -13,6 +13,8 @@ NS=$DIR/scripts/netsync.sh
 NT=$DIR/scripts/daq-notify.sh
 LIB=$DIR/scripts/watchdog-lib.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+#  ★ 현장 작업 기록(fieldlog) · 바깥 감시용 요약이 운영 자리를 읽거나 쓰지 않게 (2026-12-27)
+export FIELDLOG_FILE=$T/fieldlog.tsv CHAINWATCH_DQ_STATE=$T/none.dq.json CHAINWATCH_FW_STATE=$T/none.fw.state CHAINWATCH_ALARM_STATE=$T/none.alarm.state
 export WATCHDOG_DIR="$T/watchdog"   # ★ 운영 /Data_ssd/LOG/watchdog 에 닿지 않게
 #  ★ 겹 안전 (2026-12-27) : 가짜를 빠뜨려 진짜 daq-notify/daq-alarm/send_mail 에 닿아도 이 사본은 '운영 아님' 이라 소리·메일이 잠긴다
 echo "/nonexistent/ops-repo-for-test" > "$T/ops-mark.other"; export DAQ_OPS_MARK="$T/ops-mark.other"
@@ -428,7 +430,7 @@ done
 
 echo "[22] cron 환경 (cd / · env -i)"
 reset; cron_all; fresh_all; age reactor-power-log 200; hb
-( cd / && env -i PATH=/usr/bin:/bin HOME="$T" WATCHDOG_DIR=$WATCHDOG_DIR WATCHDOG_CRONTAB_FILE=$CRON CALLS=$CALLS ACALLS=$ACALLS \
+( cd / && env -i FIELDLOG_FILE=$FIELDLOG_FILE CHAINWATCH_DQ_STATE=$CHAINWATCH_DQ_STATE CHAINWATCH_FW_STATE=$CHAINWATCH_FW_STATE CHAINWATCH_ALARM_STATE=$CHAINWATCH_ALARM_STATE PATH=/usr/bin:/bin HOME="$T" WATCHDOG_DIR=$WATCHDOG_DIR WATCHDOG_CRONTAB_FILE=$CRON CALLS=$CALLS ACALLS=$ACALLS \
      CHAINWATCH_LOCK=$T/.lock CHAINWATCH_TMUX=$T/bin/false CHAINWATCH_PGREP=$T/bin/false CHAINWATCH_KILL=$T/bin/false \
      CHAINWATCH_MOUNTPOINT=$T/bin/true CHAINWATCH_PS=$T/ps.txt CHAINWATCH_DF_FILE=$T/df.txt CHAINWATCH_SUPLOG=$T/sup.log \
      CHAINWATCH_HOLD=$T/hold CHAINWATCH_ALARM=$T/alarm.sh CHAINWATCH_RAW_ROOTS=$T/raw CHAINWATCH_MAILQ_DIRS=$T/mq2 \

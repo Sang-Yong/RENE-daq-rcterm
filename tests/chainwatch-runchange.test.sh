@@ -16,6 +16,8 @@ CW=$DIR/scripts/chainwatch.sh
 NT=$DIR/scripts/daq-notify.sh
 SM=$DIR/tools/notify/send_mail.py
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+#  ★ 현장 작업 기록(fieldlog) · 바깥 감시용 요약이 운영 자리를 읽거나 쓰지 않게 (2026-12-27)
+export FIELDLOG_FILE=$T/fieldlog.tsv CHAINWATCH_DQ_STATE=$T/none.dq.json CHAINWATCH_FW_STATE=$T/none.fw.state CHAINWATCH_ALARM_STATE=$T/none.alarm.state
 export WATCHDOG_DIR="$T/watchdog"   # ★ 감시의 감시 성공 표식을 운영 자리(/Data_ssd/LOG/watchdog)에 남기지 않는다 (2026-12-27)
 export DAQ_OPS_MARK="$T/ops-mark.none"   # ★ 운영 표식(/Data/LOG/ops-repo.path)에 따라 결과가 갈리지 않게 : 없는 파일 = 예전 동작 (2026-12-27)
 #  ★ chainwatch 의 메일 막힘 검사가 진짜 daq-alarm · 운영 메일 큐 · 운영 crontab 을 보지 않게 (2026-12-27 검토 B1 : 실험실 알람이 울렸다)
