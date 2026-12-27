@@ -14,6 +14,7 @@ f_base_w	F	abs	up	5	8	200	3	0	mean	FADC 기준선 흔들림(10~90% 폭)	fbase
 f_brms	F	abs	up	1.5	3	200	3	0	mean	FADC 기준선 RMS	fbase
 f_es	F	abs	both	8	20	50	3	0	mean	FADC 기록 끝 - 처음 기준선	fshape
 f_tail	F	abs	both	0.015/0.04	0.08	50	3	0	mean	FADC 꼬리 몫	fshape
+f_dist	F	abs	up	0.02	0.05	500	3	0	mean	FADC 일그러진 사건 몫 (꼬리 몫 > 컷)	fshape
 f_pkd	F	abs	both	2	3	50	3	0	mean	FADC 앞 가장자리 -> 봉우리	fshape
 f_w50	F	abs	both	4	8	50	3	0	mean	FADC 봉우리 절반 높이 폭	fshape
 f_shape	F	level	up	0.05	0.10	50	3	0	mean	FADC 평균 파형과 기준 파형의 최대 차	fshape

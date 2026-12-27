@@ -1,5 +1,6 @@
 // 시험용 합성 PRD (tests/dqwatch.test.sh). PRD 의 Event 트리와 같은 가지 이름 · 형식만 흉내 낸다.
 //   mode 0 정상 · 1 FADC ch0 파형 일그러짐(늦은 혹 + 끝 언더슈트) · 2 SADC ch10 <-> ch20 입력 뒤바뀜
+//   mode 3 = mode 1 의 일그러짐이 파일 뒤쪽 1/3 사건에만 (서브런 중간에 생긴 일그러짐)
 #include "TFile.h"
 #include "TTree.h"
 #include "TRandom3.h"
@@ -26,7 +27,7 @@ void MakePrd(const char* out, int sub, int mode, int nev = 2000) {
         double v = 176 + R.Gaus(0, 1.0);
         double x = k - 200;
         if (amp > 0 && x > 0) v += amp * (x / 8.0) * exp(1 - x / 8.0);
-        if (mode == 1 && c == 0 && amp > 0) { if (k > 230 && k < 280) v += 0.8 * amp * exp(-0.5 * pow((k - 250) / 10.0, 2)); if (k > 470) v -= 120; }
+        if ((mode == 1 || (mode == 3 && 3 * i >= 2 * nev)) && c == 0 && amp > 0) { if (k > 230 && k < 280) v += 0.8 * amp * exp(-0.5 * pow((k - 250) / 10.0, 2)); if (k > 470) v -= 120; }
         w[c][k] = (unsigned short)std::max(0., std::min(4095., v));
       }
     }

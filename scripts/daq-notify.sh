@@ -54,6 +54,8 @@
 #     dq_intermittent  짧은 이상 구간(알람 1~2 창)이 24 시간에 여러 번. 책임자만
 #     dq_digest        자료 품질 일일 요약 (09:07). 책임자만. ★ 오지 않는 날은 감시가 멎은 것
 #     dqwatch_stuck    dqwatch 가 잠금 · 추출기 문제로 멎었다. 책임자만
+#     dq_runqa         개입(현장 작업 · 설정 변경 · 긴 공백 · 비정상 종료 · 재부팅) 뒤 첫 런의 런 QA 보고 -- OK 여도 보낸다.
+#                      DAQ 로그(DRAM 정렬 · USB 오류 · pedestal)가 기준과 달라도 보낸다. 책임자만, 소리 없음
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -111,7 +113,7 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
                 [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both \
                 [host_rebooted]=both [host_rebooted_hold]=mail [daq_idle]=both \
-                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail )
+                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail [dq_runqa]=mail )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -164,6 +166,7 @@ load_params() {
          on_dq_intermittent) ON[dq_intermittent]=$v ;;
          on_dq_digest)       ON[dq_digest]=$v ;;
          on_dqwatch_stuck)   ON[dqwatch_stuck]=$v ;;
+         on_dq_runqa)        ON[dq_runqa]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -212,7 +215,7 @@ fi
 #    발송이 실패해도 MAIL_MIN_INTERVAL 동안 같은 사건을 다시 시도하지 않았다.
 throttle_markfile() { echo "$(dirname "$ALARM_STATE")/.notify-$EVENT.last"; }
 throttled() {
-   case "$EVENT" in recovery_failed|fatal|dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck) return 1 ;; esac
+   case "$EVENT" in recovery_failed|fatal|dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck|dq_runqa) return 1 ;; esac
    local mark now last
    mark=$(throttle_markfile)
    now=$(date +%s)
@@ -299,7 +302,7 @@ build_body() {
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
             watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
             host_rebooted|host_rebooted_hold|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
-            dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck) echo "== 자료 품질 (dqwatch) ==" ;;
+            dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck|dq_runqa) echo "== 자료 품질 (dqwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -444,6 +447,12 @@ build_body() {
          dq_digest)
             echo "  자료 품질 일일 요약이다. '판정 못 함' 줄은 표본이 모자라거나 기준이 없어 보지 못한 것이다 (침묵 = 정상이 아니다)."
             echo "  ★ 이 메일이 오지 않는 날은 감시가 멎은 것이다 :  scripts/dqwatch.sh --status ;  crontab -l" ;;
+         dq_runqa)
+            echo "  하드웨어 · 설정 개입 뒤 첫 런의 런 QA 보고다 (판정이 OK 여도 온다). 위 '개입' 줄이 무엇을 보고 개입으로 읽었는지다."
+            echo "  1) '판정' 줄이 OK 이고 움직인 지표 표에 큰 배수가 없으면 할 일은 없다 -- 개입이 신호를 바꾸지 않았다"
+            echo "  2) DAQ 로그 줄 : DRAM 정렬이 8 이 아니면 usbreset 2 회 + 확인 런 (CLAUDE.md 10 · 11.171), USB 오류 · pedestal 차이는 그 보드부터"
+            echo "  3) 새 설정(cfgid)이 잠정 기준으로 시작했으면 본문의 승인 명령으로 기준을 승인한다 (사유를 남긴다)"
+            echo "  상태 :  scripts/dqwatch.sh --status   (하드웨어를 만진 뒤에는 첫 런의 런 QA 를 보고 끝낸다, 11.262)" ;;
          dqwatch_stuck)
             echo "  자료 품질 감시(scripts/dqwatch.sh)가 멎었다. 수집과는 별개지만 그동안 이상을 못 본다."
             echo "  1) scripts/dqwatch.sh --status   2) /Data_ssd/LOG/dqwatch/build/extract.log (ROOT·매크로)   3) 잠금 보유 프로세스는 위 본문" ;;

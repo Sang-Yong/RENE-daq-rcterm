@@ -152,6 +152,19 @@ NA 와 연속      판정 못 함 창은 알람 연속을 끊지 않는다. 단 
 
 `chainwatch.sh` 에 표 하나 (`config/watchdog.list`, 예시는 `.example`) : 이름 · 마지막 성공 시각을 읽는 법(파일 mtime 또는 state 열쇠) · 허용 나이. 낡으면 `watchdog_stale` (알람 + 책임자 메일, 같은 이름 6 시간에 한 번). 대상 : chainwatch 자신(dqwatch 가 본다) · dqwatch · faultwatch · mailq-send · netsync · sheetlog-auto · websummary · backup-sheetlog · reactor-power-log · minerwatch · postrun 뒤처짐(PRD 가 heartbeat 서브런보다 30 개 넘게 뒤). 메일 큐의 가장 오래된 메일이 2 시간을 넘거나 인증 실패 상태면 메일이 아니라 소리 알람 + rcmon ★.
 
+### 3.6 인수인계 반영 (2026-12-27 밤, 코드 갈래 A)
+
+| 결정 | 무엇 | 어디 |
+|---|---|---|
+| D1 | `f_dist` = 꼬리 몫 > 0.45 인 pulse 사건 몫. 06-14 의 부분 서브런(일부 사건만 일그러짐)처럼 중앙값이 덜 움직일 때 먼저 잡는다 | DqExtract.C · metrics.tsv |
+| D2 | 기준 = 기준 구간을 판정과 같은 창으로 자른 창 값의 중앙값, σ = 1.4826 MAD 를 기준 파일에 남김 | dqjudge.py `windows` · `ref_from_windows` |
+| D3 | 유효 폭 = max(고유 폭, 3σ / 5σ) | `eff_widths` |
+| D4 | 이상 구간은 OK 창으로만 닫힌다. 구간 안 ALARM 누적 3 이면 선언. 짧은 이상 = 선언 없이 닫힌 구간 | 상태 기계 (`ep_na` · `ep_nw`) |
+| D5 | 런 QA 에 DAQ 로그 줄(DRAM · USB · pedestal), 로그 없으면 판정 못 함. 읽기 전용 표 `--daqscan` | `daq_checks` · `daqscan` |
+| D6 | 개입(현장 기록 · cfgid · 공백 · 비정상 종료 · 재부팅) 뒤 첫 런은 OK 여도 `dq_runqa` (책임자, 소리 없음) | `interventions` · `write_runqa_event` · daq-notify |
+
+현장 작업 기록은 갈래 B 의 `scripts/fieldlog.sh` 가 쓰고 dqwatch 는 읽기만 한다. 파일이 없으면 빈 것으로 본다.
+
 ## 4. 단계
 
 | 단계 | 내용 | 배포 |
