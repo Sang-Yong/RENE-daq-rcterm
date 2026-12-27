@@ -492,3 +492,49 @@ DAQ 로그 픽스처는 실물(`tests/fixtures/usb-recover/`). 옮겨진 로그 
 scripts/usb-recover.sh --diagnose --runs 4424,4427        # 읽기 전용
 scripts/usb-recover.sh --dry-run --force-power-cycle      # 계획만. PDU·usbreset·rcterm 0 회
 ```
+
+## 7. 1 차 진단 메일 (scripts/triage.sh, 2026-12-27)
+
+사용자 결정 2026-12-27 "7. 1차 진단으로 붙여줘". 알림 메일은 사건 이름과 상태 표까지만 싣는다. 그 뒤에 **'1 차 진단'
+메일이 따라와** 새벽에 메일만 보고도 "무엇이 가장 유력하고 무엇부터 볼지" 를 알게 한다.
+**진단만 한다 — 어떤 복구 · 하드웨어 동작도 하지 않는다.** 본 알림은 한 순간도 늦어지지 않는다.
+
+```
+daq-notify.sh <사건>  ->  알람 · 메일(또는 큐)  ->  (triage_enable = 1 이고 사건이 triage_events 에 있으면)
+                          setsid scripts/triage.sh 를 뒤에서 띄우고 곧바로 돌아온다 (부른 쪽의 잠금 fd 를 넘기지 않는다)
+triage.sh  1 증거 evidence.txt   읽기 전용 명령만 · 절마다 크기 상한 · 전체 120 kB · 명령마다 timeout
+                                  메일 주소 -> <주소>, 비밀(password · token · secret ...) 줄은 버림.
+                                  notify.params · pdu.params · HV 계정 파일은 읽지 않는다. HV 크레이트에 접속하지 않는다
+           2 규칙 rules.txt      tools/triage/rules.tsv (사건 글롭 · 증거 정규식 · 문장). 처방은 플레이북 · CLAUDE.md 10 에 있는 것만
+           3 서술 claude.txt     Claude Code CLI : -p --safe-mode --tools "" --strict-mcp-config --no-session-persistence
+                                  --output-format json --max-budget-usd 1 --model sonnet --effort low, cwd = 산출 폴더(저장소 밖)
+                                  프롬프트 = tools/triage/prompt.md(역할 · 형식) + playbook.md(처방 발췌) + 규칙 + 증거
+           4 메일 mail.txt       책임자에게만. 제목 "1 차 진단 : <사건> run <R> — <한 줄 결론>". SMTP 실패면 로컬 큐
+```
+
+**왜 이 옵션인가 (2026-12-27 실측, CLI 2.1.339, 구독 로그인)**
+
+| 옵션 | 실측 |
+|---|---|
+| `--safe-mode` 없이 (저장소 밖 cwd 라도) | 입력 341,355 토큰 · 5.46 달러 · 4.6 s (사용자 설정의 CLAUDE.md · 메모리 · 스킬 · 플러그인이 실린다) |
+| `--safe-mode --tools ""` | 입력 616 토큰 · 0.01 달러 · 0.8 s (같은 한 줄 질문) |
+| `--bare` | `Not logged in · Please run /login` (API 키 전용이라 이 PC 의 구독 로그인으로는 안 된다) |
+| `env -i HOME=… PATH=/usr/bin:/bin` | 인증되어 돈다 (cron 과 같은 환경) |
+| 모델 기본(fable-5-2), 실물 증거 44 kB | 생각 토큰 16,912 · 출력 19,240 · 179 s · 1.27 달러 -> `--max-budget-usd 1` 에 걸려 결과가 버려짐 |
+| `--model sonnet --effort low`, 같은 증거 | 입력 약 3.1 만 토큰(캐시 생성) · 출력 1,875 · 14.5 s · 0.14 달러 |
+
+**막는 것** : 같은 (사건, 런 또는 dqwatch 열쇠) 6 시간 안 재실행 없음 · 하루 12 회 · 한 번에 하나(flock -n, 바쁘면 건너뜀) ·
+자율 복구 드릴 중(drill.active)이면 건너뜀 · Claude 가 실패(비제로 · 시간 초과 · 빈 출력 · CLI 없음 · 인증 만료 · 예산 초과)하면
+규칙 요약만으로 메일. 그래도 메일 본문 첫 줄은 언제나 "자동 작성입니다. 사람 확인 전에는 참고로만".
+
+**켜기 (운영 반영은 사용자 승인 뒤)** : `config/notify.params` 에 `triage_enable = 1` (나머지는 기본값, 예시는 `notify.params.example` 끝).
+먼저 손으로 한 번 :
+
+```bash
+scripts/triage.sh --event dq_alarm --run <R> --dry-run          # 증거 · 규칙만 (Claude · 메일 0 회, 상태 안 남김)
+scripts/triage.sh --event dq_alarm --run <R> --no-mail          # Claude 까지, 메일은 안 보냄
+scripts/daq-notify.sh dq_alarm --run <R> --msg 시험 --dry-run    # '[DRY] 1 차 진단 : …' 줄이 보이면 연결된 것
+scripts/triage.sh --status
+```
+
+시험 `tests/triage.test.sh` (가짜 Claude · 가짜 메일기 · 가짜 알람, 운영 로그 · 큐 · 산출 폴더 무접촉).
