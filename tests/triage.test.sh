@@ -16,6 +16,11 @@ ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
+#  ★ 운영 자리를 절대 건드리지 않는다 : 시작과 끝의 /Data_ssd/LOG/triage 모습이 같아야 한다 (표식 없음 = 잠그지 않는 경우에도)
+OPS_TRIAGE=/Data_ssd/LOG/triage
+ops_snap() { ls -la --time-style=full-iso "$OPS_TRIAGE" 2>&1 | sed '/ \.\.$/d'; }
+OPS_BEFORE=$(ops_snap)
+export TMPDIR="$T/tmpd"; mkdir -p "$TMPDIR"
 export DAQ_OPS_MARK="$T/ops-mark.none"          # 운영 표식 판정이 결과를 가르지 않게 (없는 파일 = 예전 동작)
 export WATCHDOG_DIR="$T/watchdog"
 export DRILL_FLAG="$T/drill.active"
@@ -30,6 +35,7 @@ n=$(wc -c)
 { printf 'ARGS'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; echo "CWD $PWD"; echo "STDIN $n"; echo "CC ${CLAUDECODE:-unset}"; } >> "$CLAUDE_CALLS"
 case "${FAKE_CLAUDE_MODE:-ok}" in
    ok)      printf '{"type":"result","is_error":false,"subtype":"success","result":"한 줄 결론 : PMT 33 케이블 접촉이 가장 유력합니다\\n\\n가장 유력한 원인과 근거\\n- 접촉 (추정)","total_cost_usd":0.123,"duration_ms":4567,"usage":{"input_tokens":3,"output_tokens":400,"cache_creation_input_tokens":12000,"cache_read_input_tokens":0},"modelUsage":{"fake-model":{}}}\n' ;;
+   longko)  printf '{"type":"result","is_error":false,"subtype":"success","result":"한 줄 결론 : 수집은 정상이고 SADC 채널13 PMT 33 한 채널의 문턱 아래 신호가 기준의 일곱 배로 늘어 케이블 접촉 또는 빛샘을 의심하며 현장 재체결 전까지 알림이 계속됩니다\\r\\t끝\\n\\n가장 유력한 원인과 근거\\n- 접촉 (추정)","total_cost_usd":0.1,"duration_ms":1,"usage":{},"modelUsage":{}}\n' ;;
    sleep)   sleep 30 ;;
    fail)    echo "boom" >&2; exit 3 ;;
    empty)   exit 0 ;;
@@ -43,6 +49,8 @@ a = sys.argv[1:]
 body = a[a.index("--body-file") + 1] if "--body-file" in a else ""
 with open(os.environ["MAIL_CALLS"], "a") as f:
     f.write("CALL " + " | ".join(a) + "\n")
+    if "--subject" in a:
+        f.write("SUBJHEX " + os.fsencode(a[a.index("--subject") + 1]).hex() + "\n")
     if body:
         f.write("BODY " + open(body).read().replace("\n", "\\n") + "\n")
 sys.exit(int(os.environ.get("FAKE_MAIL_RC", "0")))
@@ -114,7 +122,7 @@ for f in evidence.txt rules.txt claude.txt mail.txt meta detail.in; do check "�
 check "Claude 를 --safe-mode 로"        'grep -q "\[--safe-mode\]" "$T/claude.calls"'
 check "도구 없음 (--tools \"\")"         'grep -q "\[--tools\] \[\]" "$T/claude.calls"'
 check "세션 저장 없음"                  'grep -q "\[--no-session-persistence\]" "$T/claude.calls"'
-check "json 출력 · 비용 상한"            'grep -q "\[--output-format\] \[json\]" "$T/claude.calls" && grep -q "\[--max-budget-usd\] \[1.00\]" "$T/claude.calls"'
+check "json 출력 · 비용 상한"            'grep -q "\[--output-format\] \[json\]" "$T/claude.calls" && grep -q "\[--max-budget-usd\] \[0.50\]" "$T/claude.calls"'
 check "cwd 가 산출 폴더 (저장소 밖)"      'grep -q "^CWD $O$" "$T/claude.calls"'
 check "부모 세션 환경변수를 넘기지 않음"  'grep -q "^CC unset$" "$T/claude.calls"'
 check "stdin 에 증거가 실림 (5 kB 넘음)"  '[ "$(sed -n "s/^STDIN //p" "$T/claude.calls" | head -1)" -gt 5000 ]'
@@ -148,13 +156,14 @@ for r in 1 2 3; do "$TR" --params "$T/p2" --event restart --run 90$r >/dev/null 
 check "세 번째는 건너뜀 (Claude 2)"     '[ "$(ncl)" = 2 ]'
 check "하루 상한 로그"                  'grep -q "하루 상한 2" "$T/triage/triage.log"'
 
-echo "[5] --dry-run 은 Claude 도 메일도 안 부르고 상태도 안 남긴다"
-reset; out=$("$TR" --params "$P" --event dq_alarm --run 4502 --detail-file "$T/detail.txt" --dry-run 2>&1)
+echo "[5] --dry-run 은 Claude 도 메일도 안 부르고 운영 자리에 아무것도 만들지 않는다 (임시 증거도 끝에 지운다)"
+reset; rm -rf "$TMPDIR"/triage-dry-*; out=$("$TR" --params "$P" --event dq_alarm --run 4502 --detail-file "$T/detail.txt" --dry-run 2>&1)
 check "Claude 0"            '[ "$(ncl)" = 0 ]'
 check "메일 0"              '[ "$(nml)" = 0 ]'
 check "[DRY] 줄"            'printf "%s" "$out" | grep -q "\[DRY\] 메일 -> routine"'
-check "상태 파일 없음"       '[ ! -s "$T/triage/state.tsv" ]'
-d=$(printf "%s" "$out" | sed -n "s/^\[DRY\] 산출 : //p"); check "dry 증거는 임시 폴더에" '[ -s "$d/evidence.txt" ]'; rm -rf "$d"
+check "triage_dir 를 만들지 않음 (폴더 · 잠금 · 상태 없음)" '[ ! -e "$T/triage" ]'
+check "규칙 요약이 화면에"  'printf "%s" "$out" | grep -q "판정에 쓴 사실"'
+check "임시 산출을 지웠다"   'printf "%s" "$out" | grep -q "임시 산출을 지웠다" && [ -z "$(ls -d "$TMPDIR"/triage-dry-* 2>/dev/null)" ]'
 
 echo "[6] Claude 실패 -> 규칙 요약만으로 메일이 나간다"
 for m in fail empty iserror sleep; do
@@ -234,6 +243,7 @@ fds=$(cat "$TRIAGE_CALLS.fd.$$"); rm -f "$TRIAGE_CALLS.fd.$$"
 { printf 'TARGS'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; echo "FDS $fds "; } >> "$TRIAGE_CALLS"
 d=""; while [ $# -gt 0 ]; do [ "$1" = --detail-file ] && d=$2; shift; done
 [ -n "$d" ] && [ -r "$d" ] && echo "DETAIL_OK" >> "$TRIAGE_CALLS"
+[ -n "$d" ] && rm -f "$d"     # 진짜 triage.sh 처럼 --detail-owned 사본을 치운다
 sleep 5
 SH
 chmod +x "$T/fake_triage.sh"
@@ -267,6 +277,110 @@ printf 'mail_to = x@y.z\nalarm_state = %s/daq-alarm.state\ntriage_enable = 0\n' 
 rm -f "$T/triage.calls"; "$NT" --params "$T/np3" restart --run 4505 --msg e >/dev/null 2>&1; sleep 1
 check "triage_enable = 0 : 안 띄움"              '[ "$(ntr)" = 0 ]'
 sleep 4   # 가짜 진단들이 끝나길
+check "daq-notify 상세 사본이 남지 않음 (TMPDIR 아래)" '[ -z "$(ls "$TMPDIR"/daq-triage-detail-* 2>/dev/null)" ]'
+
+echo "[13] B1 : LANG 없음(cron) + 긴 한글 결론 + CR -> 제목이 올바른 UTF-8 이고 길이 상한 안"
+subj_ok() {   # $1 = 기록 파일. SUBJHEX 줄이 전부 엄격한 UTF-8 · 제어 문자 없음 · 110 자 이하
+   python3 - "$1" <<'PY2'
+import sys, unicodedata
+hx = [l.split()[1] for l in open(sys.argv[1]) if l.startswith("SUBJHEX ")]
+assert hx, "제목 기록 없음"
+for h in hx:
+    s = bytes.fromhex(h).decode("utf-8")              # 깨졌으면 여기서 예외
+    assert len(s) <= 110, len(s)
+    assert not any(unicodedata.category(c) in ("Cc", "Cf") for c in s), repr(s)
+    assert "\r" not in s
+print("ok", len(s))
+PY2
+}
+ENVI=(env -i HOME="$HOME" PATH=/usr/bin:/bin DAQ_OPS_MARK="$DAQ_OPS_MARK" DRILL_FLAG="$DRILL_FLAG" NETSYNC_STATE="$NETSYNC_STATE" TMPDIR="$TMPDIR"
+      TRIAGE_DIR="$TRIAGE_DIR" TRIAGE_CLAUDE="$TRIAGE_CLAUDE" TRIAGE_MAILER="$TRIAGE_MAILER" TRIAGE_MAILQ="$TRIAGE_MAILQ"
+      TRIAGE_HB="$TRIAGE_HB" TRIAGE_SUPLOG="$TRIAGE_SUPLOG" TRIAGE_RCLOG="$TRIAGE_RCLOG" TRIAGE_DAQLOG="$TRIAGE_DAQLOG"
+      TRIAGE_RAWLOG="$TRIAGE_RAWLOG" TRIAGE_USBREC_DIR="$TRIAGE_USBREC_DIR" TRIAGE_NOTIFY_LOG="$TRIAGE_NOTIFY_LOG"
+      TRIAGE_THRLOG="$TRIAGE_THRLOG" TRIAGE_STATUS_DIR="$TRIAGE_STATUS_DIR" TRIAGE_DMESG_CMD="$TRIAGE_DMESG_CMD"
+      TRIAGE_DMESG_RECENT_CMD="$TRIAGE_DMESG_RECENT_CMD" TRIAGE_DB="$TRIAGE_DB" FIELDLOG_FILE="$FIELDLOG_FILE"
+      TRIAGE_STORAGE_IP=127.0.0.1 TRIAGE_SCRATCH=/ CLAUDE_CALLS="$CLAUDE_CALLS" MAIL_CALLS="$MAIL_CALLS")
+reset; ( cd / && "${ENVI[@]}" FAKE_CLAUDE_MODE=longko "$TR" --params "$P" --event dq_alarm --run 4502 --detail-file "$T/detail.txt" >/dev/null 2>&1 )
+check "env -i : 가짜 Claude 1 · 메일 1"       '[ "$(ncl)" = 1 ] && [ "$(nml)" = 1 ]'
+check "제목 : 엄격한 UTF-8 · 제어 문자 없음 · 110 자 이하" 'subj_ok "$T/mail.calls" >/dev/null 2>&1 || { subj_ok "$T/mail.calls"; false; }'
+check "제목에 결론 앞부분이 실림 (잘림 표시 …)" 'grep "^CALL" "$T/mail.calls" | grep -q "수집은 정상이고 SADC 채널13" && grep "^CALL" "$T/mail.calls" | grep -q "…"'
+reset; ( cd / && "${ENVI[@]}" FAKE_CLAUDE_MODE=longko FAKE_MAIL_RC=5 "$TR" --params "$P" --event dq_alarm --run 4502 >/dev/null 2>&1 )
+q=$(ls "$T"/MAILQ/*.mail 2>/dev/null | head -1)
+check "큐의 subject 줄도 엄격한 UTF-8" '[ -n "$q" ] && head -1 "$q" | python3 -c "import sys; sys.stdin.buffer.read().decode(\"utf-8\")"'
+
+echo "[14] B2 : 운영 표식이 '운영 아님' 이면 아무것도 쓰지 않고 끝난다"
+echo /home/frontend/DAQ/RENE-daq-rcterm-not-this > "$T/ops-mark.other"
+reset; DAQ_OPS_MARK="$T/ops-mark.other" run_tr --detail-file "$T/detail.txt"
+check "가드 : Claude 0 · 메일 0"                  '[ "$(ncl)" = 0 ] && [ "$(nml)" = 0 ]'
+check "가드 : triage_dir 자체를 만들지 않음 (잠금 · state · log 없음)" '[ ! -e "$T/triage" ]'
+cp "$T/detail.txt" "$T/det.g"; DAQ_OPS_MARK="$T/ops-mark.other" "$TR" --params "$P" --event dq_alarm --run 4502 --detail-file "$T/det.g" --detail-owned >/dev/null 2>&1
+check "가드 : 넘겨받은 상세 사본은 치운다"         '[ ! -e "$T/det.g" ] && [ ! -e "$T/triage" ]'
+reset; DAQ_OPS_MARK="$T/ops-mark.other" DAQ_ALLOW_NONOPS=1 run_tr
+check "DAQ_ALLOW_NONOPS=1 이면 돈다 (Claude 1)"   '[ "$(ncl)" = 1 ]'
+st=$(DAQ_OPS_MARK="$T/ops-mark.other" "$TR" --params "$P" --status 2>&1)
+check "--status 는 가드에도 읽힌다 (운영 아님 표시)" 'printf "%s" "$st" | grep -q "운영 아님"'
+rm -f "$T/triage.calls"
+DAQ_OPS_MARK="$T/ops-mark.other" "$NT" --params "$T/np1" dq_alarm --run 4502 --msg g >/dev/null 2>&1; sleep 1
+check "daq-notify : 가드면 진단을 띄우지 않음"      '[ "$(ntr)" = 0 ] && grep -q "1 차 진단 안 띄움 (운영 사본 아님)" "$T/notify.log"'
+out=$(DAQ_OPS_MARK="$T/ops-mark.other" "$NT" --params "$T/np1" dq_alarm --run 4502 --msg g --dry-run 2>&1)
+check "daq-notify --dry-run : 가드 표시"            'printf "%s" "$out" | grep -q "운영 사본이 아니라 띄우지 않음"'
+
+echo "[15] B3 : /scratch 쪽 ls 가 매달려도 증거 수집이 상한 안에서 끝난다"
+mkdir -p "$T/slowbin" "$T/hang"
+cat > "$T/slowbin/ls" <<'SH'
+#!/bin/bash
+case "$*" in *RAW_log*) echo "slow-ls $$" >> "$SLOW_CALLS"; sleep 25 ;; esac
+exec /usr/bin/ls "$@"
+SH
+chmod +x "$T/slowbin/ls"
+printf 'mail_to = x@y.z\ntriage_evidence_timeout = 6\n' > "$T/p6"
+reset; rm -f "$T/slow.calls"; t0=$(date +%s)
+PATH="$T/slowbin:$PATH" SLOW_CALLS="$T/slow.calls" TRIAGE_RAWLOG="$T/hang/RAW_log" "$TR" --params "$T/p6" --event chain_down --run 4502 >/dev/null 2>&1
+dt=$(( $(date +%s) - t0 )); O=$(lastout)
+check "느린 ls 가 정말 불렸다"                   '[ -s "$T/slow.calls" ]'
+check "전체 20 s 안에 끝남 (${dt} s)"             '[ "$dt" -lt 20 ]'
+check "meta evidence_timeout=yes"                'grep -q "^evidence_timeout=yes" "$O/meta"'
+check "증거에 '증거 수집 시간 초과'"              'grep -q "증거 수집 시간 초과" "$O/evidence.txt"'
+check "그래도 메일 1"                             '[ "$(nml)" = 1 ]'
+check "잠금이 풀려 있다"                          'flock -n "$T/triage/.lock" true'
+sleep 1; check "매달린 sleep 이 남지 않음"        '! ps -eo args= | grep -qx "sleep 25"'
+
+echo "[16] --status : 잠금을 쥔 프로세스와 시간"
+reset; mkdir -p "$T/triage"; ( exec 7>"$T/triage/.lock"; flock 7; sleep 4 ) & hp=$!; sleep 0.5
+st=$("$TR" --params "$P" --status 2>&1)
+check "잠금 쥔 것 : pid · 초째"                   'printf "%s" "$st" | grep -q "잠금 쥔 것" && printf "%s" "$st" | grep -qE "pid [0-9]+ · [0-9]+ 초째"'
+wait "$hp" 2>/dev/null
+st=$("$TR" --params "$P" --status 2>&1)
+check "풀린 뒤 : 없음"                            'printf "%s" "$st" | grep -q "잠금 쥔 것  : 없음"'
+
+echo "[17] 규칙은 FACT 줄만 본다 (로그 본문의 'FACT …' 꼴 문자열에 흔들리지 않음)"
+reset; echo "2026-12-27 [SUP] note FACT rate_zero=yes" >> "$T/log/rcsupervisor.log"
+EVN=rate_low run_tr --no-claude
+check "가짜 FACT 줄로 HV 규칙이 뜨지 않음"        '! grep -q "계수 0 인데 DRAM 8/8" "$(lastout)/rules.txt"'
+check "facts.txt 에는 rate_zero=no"               'grep -q "^FACT rate_zero=no" "$(lastout)/facts.txt"'
+echo "2026-12-27 [SUP] health OK run=4502 contact me at x@y.org" > "$T/log/rcsupervisor.log"
+
+echo "[18] 거르기 : 실물 증거 줄(12-27 표본)에서 계정 · 호스트 · 사설 주소가 남지 않는다"
+cat > "$T/real.txt" <<'EOF'
+사건 : dq_alarm   런 : 4502   시각 : 2026-12-27 21:38:24 KST   호스트 : rocky9
+  감시의 감시 : 성공 표식 /Data_ssd/LOG/watchdog · 표 /home/frontend/DAQ/RENE-daq-rcterm/config/watchdog.list (없음 -- 내장 표)
+10.0.0.10:/data  140T   39T   94T  30% /scratch
+/scratch 10.0.0.10:/data nfs4   rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=10.0.0.11,local_lock=none,addr=10.0.0.10
+frontend     841180 claude
+HV 192.168.0.39:4527 · fe80::6d1:5790:50e6:201c%enp3s0f1 · frontend@rocky9 · ssh nfs-server
+run=4502 LIBUSB_ERROR_TIMEOUT 23.9028 Hz vers=4.2
+EOF
+sc=$(TRIAGE_REDACT_HOSTS="rocky9 nfs-server" "$TR" --scrub < "$T/real.txt")
+check "10.0.0. · 192.168. 0 건"                   '! printf "%s" "$sc" | grep -qE "10\.0\.0\.|192\.168\."'
+check "/home/ · rocky9 · nfs-server · fe80 0 건"   '! printf "%s" "$sc" | grep -qiE "/home/|rocky9|nfs-server|fe80"'
+check "계정 이름 0 건 ($(id -un))"                 '! printf "%s" "$sc" | grep -qw "$(id -un)"'
+check "런 번호 · 오류 문자열 · 수치는 남음"        'printf "%s" "$sc" | grep -q "run=4502 LIBUSB_ERROR_TIMEOUT 23.9028 Hz vers=4.2"'
+check "<addr> · <host> · ~ 로 바뀜"               'printf "%s" "$sc" | grep -q "<addr>:/data" && printf "%s" "$sc" | grep -q "<host>" && printf "%s" "$sc" | grep -q "~/DAQ"'
+reset; run_tr
+check "증거의 ps 는 self/root/other 로만"         'awk "/^== 부하와 메모리/{f=1;next} /^== /{f=0} f" "$(lastout)/evidence.txt" | grep -qE "^(self|root|other) " && ! grep -qw "$(id -un)" "$(lastout)/evidence.txt"'
+check "증거 머리에 호스트 이름 없음"              '! grep -q "호스트 :" "$(lastout)/evidence.txt"'
+
+check "운영 자리 /Data_ssd/LOG/triage 를 건드리지 않음" '[ "$(ops_snap)" = "$OPS_BEFORE" ]'
 
 echo
 echo "결과 : 통과 $PASS · 실패 $FAIL"
