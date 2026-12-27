@@ -138,6 +138,11 @@ class Work:
         self.prov_n = int(self.params.get('dqwatch_provisional_groups', 30))
         self.qa_groups = int(self.params.get('dqwatch_qa_groups', 3))
         self.int_n = int(self.params.get('dqwatch_intermittent_n', 2))
+        # 정상 흔들림 바닥 : 유효 폭 = max(지표 고유 폭, k x sigma(기준 창 값)), 넓어지기만 한다
+        self.sig_w = float(self.params.get('dqwatch_sigma_warn', 3))
+        self.sig_a = float(self.params.get('dqwatch_sigma_alarm', 5))
+        # 한 이상 구간(OK 가 아닌 창이 이어지는 동안) 안의 ALARM 창 누적이 이만큼이면 선언 (연속이 아니어도)
+        self.ep_alarms = int(self.params.get('dqwatch_episode_alarms', 3))
         if create:      # status · refstat 는 아무것도 만들지 않는다
             for d in ('fp', 'ref', 'runinfo', 'evidence'):
                 os.makedirs(os.path.join(self.w, d), exist_ok=True)
@@ -219,14 +224,19 @@ class Work:
                     continue
                 c = line.rstrip('\n').split('\t')
                 if len(c) >= 6:
-                    r[(c[0], c[1], c[2])] = {'ref': float(c[3]), 'n': c[4], 'status': c[5], 'src': c[6] if len(c) > 6 else ''}
+                    # 7 · 8 째 칸 (2026-12-27 판부터) : 기준 창 값의 흩어짐 sigma 와 창 수. 옛 파일은 없다 -> sigma 없음
+                    r[(c[0], c[1], c[2])] = {'ref': float(c[3]), 'n': c[4], 'status': c[5], 'src': c[6] if len(c) > 6 else '',
+                                             'sigma': fnum(c[7]) if len(c) > 7 else None,
+                                             'nwin': c[8] if len(c) > 8 else ''}
         return r
 
     def save_ref(self, r, cfgid=None):
-        lines = ['#part\tid\tmetric\tref\tngroups\tstatus\tsource']
+        lines = ['#part\tid\tmetric\tref\tngroups\tstatus\tsource\tsigma\tnwin']
         for k in sorted(r):
             v = r[k]
-            lines.append('%s\t%s\t%s\t%.6g\t%s\t%s\t%s' % (k[0], k[1], k[2], v['ref'], v['n'], v['status'], v.get('src', '')))
+            sg = v.get('sigma')
+            lines.append('%s\t%s\t%s\t%.6g\t%s\t%s\t%s\t%s\t%s' % (k[0], k[1], k[2], v['ref'], v['n'], v['status'], v.get('src', ''),
+                                                           '-' if sg is None else '%.6g' % sg, v.get('nwin', '') or '-'))
         atomic_write(self.ref_file(cfgid), '\n'.join(lines) + '\n')
 
     def acks(self, now):
@@ -333,17 +343,71 @@ def combine(kind, items):
     return sum(v * n for v, n in vs) / wsum, ntot
 
 
-def evaluate(m, v, ref):
-    """-> (level, d, mult, fast). level OK/WARN/ALARM/NA, d = 벗어난 양(모드 단위), mult = |d|/경고폭"""
+def windows(m, items, window_h):
+    """판정과 똑같이 창으로 자른다. items = [(value, n, t0, t1)] 시각 순 (한 런 안).
+    창 = 표본 합이 minn 에 이르거나 첫 묶음부터 window_h 시간이 지날 때까지 이어 붙인 묶음들.
+    -> 다 찬(표본 >= minn) 창의 결합 값 목록. 표본이 모자라 상한으로 닫힌 창(판정에서는 NA)은 뺀다."""
+    out, buf = [], []
+    for it in items:
+        buf.append(it)
+        ntot = sum(x[1] for x in buf)
+        span = (it[3] - buf[0][2]) / 3600.0
+        if ntot < m['minn'] and span < window_h:
+            continue
+        if ntot >= m['minn']:
+            v, nn = combine(m['combine'], [(x[0], x[1]) for x in buf])
+            if v is not None:
+                out.append(v)
+        buf = []
+    return out
+
+
+def ref_from_windows(vals):
+    """창 값들 -> (기준 = 중앙값, sigma = 1.4826 x MAD, 창 수). 창이 5 개 미만이면 sigma 없음."""
+    if not vals:
+        return None, None, 0
+    med = statistics.median(vals)
+    sg = None
+    if len(vals) >= 5:
+        sg = 1.4826 * statistics.median([abs(x - med) for x in vals])
+    return med, sg, len(vals)
+
+
+def eff_widths(m, ref, sigma):
+    """-> (warn_up, warn_dn, alarm_up, alarm_dn, floored). 유효 폭 = max(고유 폭, k x sigma) (모드 단위).
+    rel 지표는 sigma / ref. level 지표 · sigma 없음은 고유 폭 그대로."""
+    wu, wd, au, ad = m['warn_up'], m['warn_dn'], m['alarm_up'], m['alarm_dn']
+    if sigma is None or sigma <= 0 or m['mode'] == 'level' or ref is None:
+        return wu, wd, au, ad, False
+    if m['mode'] == 'rel':
+        if ref <= 0:
+            return wu, wd, au, ad, False
+        sg = sigma / abs(ref)
+    else:
+        sg = sigma
+    kw, ka = SIGK[0], SIGK[1]
+    nwu, nwd = max(wu, kw * sg), max(wd, kw * sg)
+    nau = au if au == INF else max(au, ka * sg)
+    nad = ad if ad == INF else max(ad, ka * sg)
+    fl = (nwu > wu) or (nwd > wd) or (nau > au) or (nad > ad)
+    return nwu, nwd, nau, nad, fl
+
+
+SIGK = [3.0, 5.0]
+
+
+def evaluate(m, v, ref, sigma=None):
+    """-> (level, d, mult, fast, floored, warn_eff). level OK/WARN/ALARM/NA, d = 벗어난 양(모드 단위),
+    mult = |d|/유효 경고폭, floored = 정상 흔들림 바닥이 폭을 넓혔다"""
     if v is None:
-        return 'NA', None, None, False
+        return 'NA', None, None, False, False, None
     if m['mode'] == 'level':
         d = v
     elif ref is None:
-        return 'NA', None, None, False
+        return 'NA', None, None, False, False, None
     elif m['mode'] == 'rel':
         if ref <= 0:
-            return 'NA', None, None, False
+            return 'NA', None, None, False, False, None
         d = v / ref - 1.0
     else:
         d = v - ref
@@ -353,21 +417,22 @@ def evaluate(m, v, ref):
         d0 = 0.0
     else:
         d0 = d
+    wu, wd, au, ad, fl = eff_widths(m, ref, sigma)
     if m['mode'] == 'level' and m['dir'] == 'up':
-        w, al = m['warn_up'], m['alarm_up']
+        w, al = wu, au
         x = d
     elif d0 >= 0:
-        w, al = m['warn_up'], m['alarm_up']
+        w, al = wu, au
         x = d0
     else:
-        w, al = m['warn_dn'], m['alarm_dn']
+        w, al = wd, ad
         x = -d0
     mult = x / w if w > 0 else 0.0
     if x >= al:
-        return 'ALARM', d, mult, (al != INF and x >= W_FAST[0] * al)
+        return 'ALARM', d, mult, (al != INF and x >= W_FAST[0] * al), fl, w
     if x >= w:
-        return 'WARN', d, mult, False
-    return 'OK', d, mult, False
+        return 'WARN', d, mult, False, fl, w
+    return 'OK', d, mult, False, fl, w
 
 
 W_FAST = [2.5]
@@ -378,6 +443,7 @@ W_FAST = [2.5]
 def judge(a):
     W = Work(a)
     W_FAST[0] = W.fast_x
+    SIGK[0], SIGK[1] = W.sig_w, W.sig_a
     now = now_epoch(a)
     run = str(a.run)
     st = W.load_state()
@@ -436,13 +502,19 @@ def judge(a):
             cid = chan_id(part, ch, ri)
             key = '%s:%s:%s' % (part, cid, metric)
             # 잠정 기준 모으기 (설정 의존 지표, 그 cfgid 에 기준이 아직 없을 때). 정해지면 bless 전까지 안 바뀐다
-            if m['cfgdep'] and cfgid and (part, cid, metric) not in cref and val is not None and n > 0:
-                prov.setdefault(key, []).append(val)
-                if len(prov[key]) >= W.prov_n:
-                    cref[(part, cid, metric)] = {'ref': statistics.median(prov[key]), 'n': str(len(prov[key])),
-                                                 'status': 'provisional', 'src': 'auto run %s ..grp %d' % (run, gi)}
+            #   기준값은 bless 와 같은 방식 : 그 묶음들을 판정과 똑같이 창으로 잘라 창 값의 중앙값, sigma = 1.4826 MAD
+            if m['cfgdep'] and cfgid and (part, cid, metric) not in cref and n > 0:
+                pl = prov.setdefault(key, [])
+                pl.append([val, n, t, t1])
+                if len(pl) >= W.prov_n:
+                    # 옛 상태(값만 모은 목록)에서 넘어온 항목은 한 창으로 본다
+                    its = [tuple(x[:4]) if isinstance(x, list) else (x, m['minn'], 0, 0) for x in pl]
+                    rv, sg, nw = ref_from_windows(windows(m, its, W.window_h))
+                    if rv is not None:
+                        cref[(part, cid, metric)] = {'ref': rv, 'n': str(len(pl)), 'status': 'provisional',
+                                                     'src': 'auto run %s ..grp %d' % (run, gi), 'sigma': sg, 'nwin': str(nw)}
+                        ref_changed = True
                     prov.pop(key, None)
-                    ref_changed = True
             k = keys.setdefault(key, {'buf': [], 'ca': 0, 'co': 0, 'active': 0, 'since': 0, 'last_alert': 0,
                                       'eps': [], 'last_int': 0, 'na_since': 0, 'last_judged': 0, 'last': None})
             if k.get('run') != run:
@@ -470,10 +542,11 @@ def judge(a):
             else:
                 r = pers.get((part, cid, metric))
             refv = r['ref'] if r else None
+            sigv = r.get('sigma') if r else None
             provis = bool(r) and r.get('status') == 'provisional'
-            level, d, mult, fast = evaluate(m, v, refv)
+            level, d, mult, fast, floored, weff = evaluate(m, v, refv, sigv)
             k['last'] = {'level': level, 'v': v, 'ref': refv, 't': t1, 'mult': mult, 'sub0': buf[0][4], 'sub1': buf[-1][5],
-                         'prov': provis}
+                         'prov': provis, 'floor': floored, 'weff': weff}
             if level == 'NA':
                 if not k['na_since']:
                     k['na_since'] = buf[0][2]
@@ -488,9 +561,11 @@ def judge(a):
                 first_lines.append('%s\t%s\t%d\t%d\t%d' % (run, key, (t1 - start) if start > 0 else -1, nn, len(buf)))
             cnt[level] = cnt.get(level, 0) + 1
             if level != 'OK':
-                judged_lines.append('%s\t%d\t%d\t%d\t%s\t%.5g\t%s\t%s\t%s\t%d' % (
+                # 11 · 12 째 칸 : 유효 경고폭(모드 단위) · 정상 흔들림 바닥이 폭을 넓혔으면 floor
+                judged_lines.append('%s\t%d\t%d\t%d\t%s\t%.5g\t%s\t%s\t%s\t%d\t%s\t%s' % (
                     run, buf[0][4], buf[-1][5], buf[0][2], key, v, level,
-                    '-' if refv is None else '%.5g' % refv, '-' if mult is None else '%.2f' % mult, nn))
+                    '-' if refv is None else '%.5g' % refv, '-' if mult is None else '%.2f' % mult, nn,
+                    '-' if weff is None else '%.4g' % weff, 'floor' if floored else '-'))
             if level in ('WARN', 'ALARM'):
                 flags_lines.append('%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%.5g\t%s\t%s\t%.2f' % (
                     run, buf[0][4], buf[-1][5], time.strftime('%F %T', time.localtime(buf[0][2])),
@@ -498,26 +573,35 @@ def judge(a):
             desc = {'key': key, 'what': describe(part, ch, ri), 'name': m['name'], 'metric': metric, 'v': v, 'ref': refv,
                     'mult': mult, 'mode': m['mode'], 't': buf[0][2], 'sub0': buf[0][4], 'sub1': buf[-1][5],
                     'hint': m['hint'], 'run': run, 'qa': qa, 'acked': key in acks, 'gi': gi, 'part': part, 'ch': ch,
-                    'prov': provis}
-            if level == 'ALARM':
-                # 알람 창 사이 공백(판정 못 함 · 기준 없음)이 상한(dqwatch_window_h)보다 길면 이어 붙이지 않는다
-                if k['ca'] > 0 and k.get('ca_t1') and buf[0][2] - k['ca_t1'] > gap_s:
+                    'prov': provis, 'floor': floored, 'weff': weff, 'wint': m['warn_up'] if (d or 0) >= 0 else m['warn_dn']}
+            # ---- 이상 구간 : OK 가 아닌 창이 이어지는 동안 (WARN 으로 내려가도 닫히지 않는다, OK 창이 와야 닫힌다).
+            #      판정 못 한 공백이 상한(dqwatch_window_h)보다 길면 구간을 이어 붙이지 않는다
+            if level in ('WARN', 'ALARM'):
+                if k.get('ep_open') and k.get('ep_last_t1') and buf[0][2] - k['ep_last_t1'] > gap_s:
+                    k['ep_open'] = 0
                     k['ca'] = 0
                     k['ep_t'] = 0
-                k['ca'] += 1
-                k['ca_t1'] = t1
-                k['bad_t1'] = t1
-                k['co'] = 0
-                if k['ca'] == 1:
+                if not k.get('ep_open'):
+                    k['ep_open'] = 1
+                    k['ep_na'] = 0
+                    k['ep_nw'] = 0
                     k['ep_t'] = buf[0][2]
                     k['ep_sub'] = buf[0][4]
                     k['ep_run'] = run
+                k['ep_last_t1'] = t1
+                k['co'] = 0
+                k['bad_t1'] = t1
+            if level == 'ALARM':
+                k['ep_na'] = k.get('ep_na', 0) + 1
+                k['ca'] += 1
+                k['ca_t1'] = t1
                 need = m['consec']
                 if fast or qa:
                     need = min(need, 2)
                 if qa:
                     qa_bad.append(desc)
-                if k['ca'] >= need and not k['active']:
+                by_cum = k['ep_na'] >= W.ep_alarms and k['ca'] < need
+                if (k['ca'] >= need or by_cum) and not k['active']:
                     k['active'] = 1
                     k['since'] = k.get('ep_t') or buf[0][2]
                     k['since_sub'] = k.get('ep_sub', buf[0][4])
@@ -528,10 +612,13 @@ def judge(a):
                     desc['since'] = k['since']
                     desc['since_sub'] = k['since_sub']
                     desc['since_run'] = k['since_run']
+                    if by_cum:
+                        desc['cum'] = (k['ep_na'], k.get('ep_nw', 0))
                     items['dq_alarm'].append(desc)
-                    # 알람 선언 기록 : 열쇠 · 시작 · 선언(창 끝) 시각 · 배수 -- 되돌려 보기와 사후 점검용
-                    alert_lines.append('%s\t%s\t%d\t%s\t%d\t%s\t%d\t%.2f' % (
-                        run, key, k['since'], fmt_t(k['since']), t1, fmt_t(t1), buf[-1][5], mult or 0))
+                    # 알람 선언 기록 : 열쇠 · 시작 · 선언(창 끝) 시각 · 배수 · 선언 규칙 -- 되돌려 보기와 사후 점검용
+                    alert_lines.append('%s\t%s\t%d\t%s\t%d\t%s\t%d\t%.2f\t%s' % (
+                        run, key, k['since'], fmt_t(k['since']), t1, fmt_t(t1), buf[-1][5], mult or 0,
+                        'cum%d/%d' % (k['ep_na'], k.get('ep_nw', 0)) if by_cum else 'consec%d' % k['ca']))
                 elif k['active'] and qa and k.get('qa_run') != run:
                     # 새 런의 첫 묶음인데 이미 알림 중인 열쇠 : 런 QA 로 한 번 다시 싣는다 (재알림 시각도 맞춘다 -- 묶음 재알림과 겹치지 않게)
                     k['qa_run'] = run
@@ -540,30 +627,32 @@ def judge(a):
                                 since_run=k.get('since_run', run))
                     items['dq_alarm'].append(desc)
                 if k['active']:
-                    k['desc'] = {x: desc[x] for x in desc if x not in ('acked', 'qa', 'eps', 'again')}
-            else:
-                if k['ca'] > 0 and not k['active']:
-                    # 짧은 이상 구간 (알람 창 1 ~ need-1 개로 끝남)
-                    ep = {'t': k.get('ep_t') or buf[0][2], 'n': k['ca'], 'run': run}
+                    k['desc'] = {x: desc[x] for x in desc if x not in ('acked', 'qa', 'eps', 'again', 'cum')}
+            elif level == 'WARN':
+                k['ep_nw'] = k.get('ep_nw', 0) + 1
+                k['ca'] = 0
+            else:   # OK : 이상 구간이 닫힌다
+                if k.get('ep_open') and k.get('ep_na', 0) > 0 and not k['active']:
+                    # 선언 없이 OK 로 돌아온 짧은 이상 구간 (ALARM 창이 하나라도 있던 구간만 센다)
+                    ep = {'t': k.get('ep_t') or buf[0][2], 'n': k['ep_na'], 'nw': k.get('ep_nw', 0), 'run': run}
                     k['eps'] = [e for e in k['eps'] if t1 - e['t'] < 86400] + [ep]
-                    ep_lines.append('%s\t%s\t%d\t%s\t%d' % (key, run, ep['t'], fmt_t(ep['t']), ep['n']))
+                    ep_lines.append('%s\t%s\t%d\t%s\t%d\t%d' % (key, run, ep['t'], fmt_t(ep['t']), ep['n'], ep['nw']))
                     if len(k['eps']) >= W.int_n and t1 - k.get('last_int', 0) >= 86400:
                         k['last_int'] = t1
                         desc['eps'] = list(k['eps'])
                         items['dq_intermittent'].append(desc)
+                k['ep_open'] = 0
+                k['ep_na'] = 0
+                k['ep_nw'] = 0
                 k['ca'] = 0
                 k['ep_t'] = 0
-                if level == 'OK':
-                    k['co'] += 1
-                    # 해소 : OK 창 연속 resolve_n 개 + 마지막 비-OK 창 끝에서 resolve_min 분 (깜빡이는 열쇠가 10 분마다 선언 · 해소하지 않게)
-                    if k['active'] and k['co'] >= W.resolve_n and t1 - k.get('bad_t1', 0) >= W.resolve_min * 60:
-                        k['active'] = 0
-                        desc['since'] = k['since']
-                        desc['since_sub'] = k.get('since_sub', desc['sub0'])
-                        items['dq_resolved'].append(desc)
-                else:
-                    k['co'] = 0
-                    k['bad_t1'] = t1
+                k['co'] += 1
+                # 해소 : OK 창 연속 resolve_n 개 + 마지막 비-OK 창 끝에서 resolve_min 분 (깜빡이는 열쇠가 10 분마다 선언 · 해소하지 않게)
+                if k['active'] and k['co'] >= W.resolve_n and t1 - k.get('bad_t1', 0) >= W.resolve_min * 60:
+                    k['active'] = 0
+                    desc['since'] = k['since']
+                    desc['since_sub'] = k.get('since_sub', desc['sub0'])
+                    items['dq_resolved'].append(desc)
         if cnt or real:
             count_lines.append('%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d' % (run, gi, B['sub0'], t, cnt.get('OK', 0), cnt.get('WARN', 0),
                                                                   cnt.get('ALARM', 0), cnt.get('NA', 0)))
@@ -676,6 +765,7 @@ def write_event(W, ev, run, lst, ri, now):
         L.append('')
     L.append('%-28s %-34s %10s %10s %8s  %s' % ('무엇이', '지표', '기준', '지금', '배수', '런 · 서브런 (시작 · 선언) · 시작 시각'))
     nprov = 0
+    nfloor = 0
     for x in lst:
         since = x.get('since', x['t'])
         if ev == 'dq_alarm':
@@ -692,17 +782,28 @@ def write_event(W, ev, run, lst, ri, now):
         if x.get('prov'):
             nprov += 1
             tail += ' (잠정 기준 — 이 설정의 첫 %d 묶음, 사람 승인 전)' % W.prov_n
+        if x.get('floor') and x.get('weff') is not None:
+            nfloor += 1
+            tail += ' (정상 흔들림 바닥 : 경고폭 %.4g -> %.4g)' % (x.get('wint') or 0, x['weff'])
         L.append('%-28s %-34s %10s %10s %8s  %s  %s%s' % (
             x['what'], x['name'] + ' [' + x['metric'] + ']', fmtv(x['ref'], x['mode']), fmtv(x['v'], x['mode']),
             '-' if x['mult'] is None else 'x%.1f' % x['mult'], where, fmt_t(since), tail))
         if ev == 'dq_intermittent':
-            L.append('    짧은 구간 : ' + ', '.join('%s (%d 창)' % (fmt_t(e['t']), e['n']) for e in x.get('eps', [])))
+            L.append('    짧은 구간 (OK 로 돌아와 닫힌 구간) : ' + ', '.join(
+                '%s (ALARM %d 창%s)' % (fmt_t(e['t']), e['n'], (' · WARN %d 창' % e['nw']) if e.get('nw') else '')
+                for e in x.get('eps', [])))
+        if x.get('cum'):
+            L.append('    ★ 경고~알림 경계에 걸쳐 이어진다 : ALARM %d 창 · WARN %d 창 · OK 0 (한 이상 구간 안 ALARM 누적 %d 로 선언)'
+                     % (x['cum'][0], x['cum'][1], W.ep_alarms))
     if nprov:
         L.append('')
         L.append('★ 잠정 기준 %d 줄 : 이 설정(cfgid %s)의 첫 %d 묶음 중앙값이다. 사람이 확인하면 :' % (nprov, ri.get('cfgid', '?'), W.prov_n))
         L.append('  scripts/dqwatch.sh --bless --run <R> --from <S> --to <E> --part cfg --reason "<사유>"')
     L.append('')
-    L.append('배수 = 기준에서 벗어난 양 / 경고폭 (허용폭 표 tools/dqwatch/metrics.tsv). rel 지표의 기준·지금은 값 그대로, 벗어난 양은 비율')
+    L.append('배수 = 기준에서 벗어난 양 / 유효 경고폭. 유효 폭 = max(허용폭 표 tools/dqwatch/metrics.tsv, %g x 기준 창 값의 흩어짐 sigma)'
+             ' (알람은 %g sigma). rel 지표의 기준·지금은 값 그대로, 벗어난 양은 비율' % (W.sig_w, W.sig_a))
+    if nfloor:
+        L.append('  (정상 흔들림 바닥이 폭을 넓힌 줄 %d -- 기준 구간에서 창 값 자체가 그만큼 흔들렸다)' % nfloor)
     L.append('')
     L.append('-- 볼 곳 --')
     for h in sorted(set(x['hint'] for x in lst)):
@@ -874,8 +975,9 @@ def status(a):
         print('  ★ 알림 중 %d :' % len(act))
         for key, k in sorted(act):
             l = k.get('last') or {}
-            print('     %-28s %s 부터 · 지금 %s (x%s)%s' % (key, fmt_t(k.get('since')), l.get('level'),
-                  '%.1f' % l['mult'] if l.get('mult') is not None else '-', ' [접어 둠]' if key in acks else ''))
+            print('     %-28s %s 부터 · 지금 %s (x%s)%s%s' % (key, fmt_t(k.get('since')), l.get('level'),
+                  '%.1f' % l['mult'] if l.get('mult') is not None else '-', ' [접어 둠]' if key in acks else '',
+                  (' [정상 흔들림 바닥 : 유효 경고폭 %.4g]' % l['weff']) if l.get('floor') and l.get('weff') is not None else ''))
     else:
         print('  알림 중 없음')
     warn = [(key, k) for key, k in st.get('keys', {}).items() if (k.get('last') or {}).get('level') in ('WARN', 'ALARM') and not k.get('active')]
@@ -954,14 +1056,18 @@ def bless(a):
         print('★ fp/%s.tsv 에 묶음이 없다 -- 먼저 지문을 뽑을 것 : scripts/dqwatch.sh --seed --run %s --from %d --to %d' % (run, run, a.frm, min(a.to, 99999)))
         return
     want = {'fadc': ('F',), 'sadc': ('S',), 'glob': ('G',), 'all': ('F', 'S', 'G'), 'cfg': ('F', 'S', 'G')}[a.part]
-    vals = {}
-    for gi, g in fp.items():
+    start = int(float(ri.get('start') or 0))
+    items = {}
+    for gi in sorted(fp):
+        g = fp[gi]
         B = g.get('B')
         if not B or B['nfiles'] <= 0 or B['sub0'] < a.frm or B['sub1'] > a.to:
             continue
+        t0 = start + B['sub0'] * 60
+        t1 = start + (B['sub1'] + 1) * 60
         for part, ch, metric, v, n in g['v']:
             m = W.M.get(metric)
-            if not m or m['part'] != part or part not in want or v is None or n <= 0:
+            if not m or m['part'] != part or part not in want or n <= 0:
                 continue
             if a.part == 'cfg' and not m['cfgdep']:
                 continue
@@ -971,7 +1077,7 @@ def bless(a):
                 continue
             if m['mode'] == 'level':
                 continue
-            vals.setdefault((part, chan_id(part, ch, ri), metric), []).append((v, n))
+            items.setdefault((part, chan_id(part, ch, ri), metric), []).append((v, n, t0, t1))
     cfgid = ri.get('cfgid') if a.part == 'cfg' else None
     if a.part == 'cfg' and not cfgid:
         print('cfgid 를 모른다 (runinfo/%s.env)' % run)
@@ -979,21 +1085,27 @@ def bless(a):
     ref = W.load_ref(cfgid)
     src = 'run %s sub %d-%d' % (run, a.frm, a.to)
     changed = 0
-    for k, lst in sorted(vals.items()):
+    # 기준 = 그 구간을 판정과 똑같이 창으로 잘라 만든 창 값들의 중앙값 (판정 창은 표본 가중 결합이므로 묶음 중앙값들의
+    # 중앙값과 다르다 -- 표본이 적은 Type B 에서 3~7 %). sigma = 1.4826 x MAD(창 값), 창 5 개 미만이면 없음
+    status = a.status if getattr(a, 'status', None) else 'blessed'
+    for k, lst in sorted(items.items()):
         m = W.M[k[2]]
-        if sum(n for v, n in lst) < max(1, m['minn']):
+        if sum(x[1] for x in lst) < max(1, m['minn']):
             continue
-        newv = statistics.median([v for v, n in lst]) if m['combine'] != 'rate' else combine('rate', lst)[0]
+        newv, sg, nw = ref_from_windows(windows(m, lst, W.window_h))
+        if newv is None:
+            continue
         old = ref.get(k)
-        ref[k] = {'ref': newv, 'n': str(len(lst)), 'status': 'blessed', 'src': src}
-        append(W.p('ref', 'bless.log'), '%s\t%s\t%s\t%s\t%s\t%s:%s:%s\t%s -> %.6g\t%s' % (
+        ref[k] = {'ref': newv, 'n': str(len(lst)), 'status': status, 'src': src, 'sigma': sg, 'nwin': str(nw)}
+        append(W.p('ref', 'bless.log'), '%s\t%s\t%s\t%s\t%s\t%s:%s:%s\t%s -> %.6g\t%s\tsigma=%s nwin=%d status=%s' % (
             time.strftime('%F %T', time.localtime(now)), a.who, a.part, cfgid or 'persistent', src,
-            k[0], k[1], k[2], '-' if not old else '%.6g' % old['ref'], newv, a.reason))
+            k[0], k[1], k[2], '-' if not old else '%.6g' % old['ref'], newv, a.reason,
+            '-' if sg is None else '%.4g' % sg, nw, status))
         changed += 1
     W.save_ref(ref, cfgid)
     # 이어 붙이던 창 · 알림 상태 : 기준이 바뀐 열쇠는 연속 셈을 새로 시작한다 (알림 중이면 다음 창에서 판정)
     st = W.load_state()
-    for k in vals:
+    for k in items:
         key = '%s:%s:%s' % k
         if key in st['keys']:
             st['keys'][key]['ca'] = 0
@@ -1049,6 +1161,7 @@ def main():
     ap.add_argument('--key')
     ap.add_argument('--until')
     ap.add_argument('--hb')
+    ap.add_argument('--status', dest='status', default=None, help='bless : 기준 상태 표기 (기본 blessed, 예 confirmed)')
     a = ap.parse_args()
     if a.cmd in ('judge', 'bless') and not a.run:
         ap.error('--run 이 필요하다')

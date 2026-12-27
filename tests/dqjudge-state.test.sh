@@ -275,6 +275,86 @@ chk "다음 회차에 outbox 의 dq_alarm 한 통" "[ \$(nev dq_alarm) -eq 1 ] &
 grp 4 4 F:0:f_tail=$A; jg
 chk "outbox 중복 0" "[ \$(nev dq_alarm) -eq 1 ]"
 
+echo "[18] 기준 = 판정과 같은 창으로 자른 창 값의 중앙값 (표본 가중 결합), sigma = 1.4826 MAD (D2)"
+fresh
+# 묶음 둘이 한 창 (n 10 + 40 = minn 50) : 창 값 = (0.30x10 + 0.40x40)/50 = 0.38. 묶음 중앙값들의 중앙값이면 0.35 였다
+for i in $(seq 0 19); do if [ $((i % 2)) -eq 0 ]; then grp $i $i F:0:f_tail=0.30:10; else grp $i $i F:0:f_tail=0.40:40; fi; done
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 19 --part fadc --reason t > /dev/null 2>&1
+rv=$(awk -F'\t' '$1=="F" && $2=="c0" && $3=="f_tail" {print $4}' "$W/ref/persistent.tsv")
+chk "bless 기준 0.38 (창 값), 0.35 아님 -- 지금 $rv" "[ \"$rv\" = 0.38 ]"
+chk "창 10 개 · sigma 0" "awk -F'\t' '\$3==\"f_tail\" && \$2==\"c0\" {exit !(\$8==\"0\" && \$9==\"10\")}' $W/ref/persistent.tsv"
+fresh
+vals=(0.30 0.31 0.29 0.32 0.28 0.30 0.33 0.27 0.30 0.31)
+for i in $(seq 0 9); do grp $i $i F:0:f_tail=${vals[$i]}:60; done
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 9 --part fadc --reason t > /dev/null 2>&1
+sg=$(awk -F'\t' '$1=="F" && $2=="c0" && $3=="f_tail" {print $8}' "$W/ref/persistent.tsv")
+# 중앙값 0.30, |편차| 0 0.01 0.01 0.02 0.02 0 0.03 0.03 0 0.01 -> MAD 0.01 -> sigma 0.014826
+chk "sigma = 1.4826 x MAD = 0.014826 -- 지금 $sg" "[ \"$sg\" = 0.014826 ]"
+fresh
+for i in 0 1 2 3; do grp $i $i F:0:f_tail=0.30:60; done
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 3 --part fadc --reason t > /dev/null 2>&1
+chk "창 4 개 (< 5) -> sigma 없음 (-)" "awk -F'\t' '\$3==\"f_tail\" && \$2==\"c0\" {exit !(\$8==\"-\" && \$9==\"4\")}' $W/ref/persistent.tsv"
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 3 --part fadc --reason t --status confirmed > /dev/null 2>&1
+chk "--status confirmed 로 찍으면 상태 열 confirmed" "awk -F'\t' '\$3==\"f_tail\" && \$2==\"c0\" {exit !(\$6==\"confirmed\")}' $W/ref/persistent.tsv"
+
+echo "[19] 정상 흔들림 바닥 : 유효 폭 = max(고유 폭, 3 sigma / 5 sigma) (D3)"
+fresh
+printf '#part\tid\tmetric\tref\tngroups\tstatus\tsource\tsigma\tnwin\nF\tc0\tf_tail\t0.30\t10\tblessed\tt\t0.01\t20\n' > "$W/ref/persistent.tsv"
+# d = 0.045 : 고유 폭으로는 ALARM(0.04), 바닥(알람 0.05 · 경고 0.03)으로는 WARN
+for i in 0 1 2 3; do grp $i $i F:0:f_tail=0.345; done; jg $((START + 300))
+chk "sigma 0.01 : d 0.045 는 WARN -> 4 창에도 dq_alarm 없음" "[ \$(nev dq_alarm) -eq 0 ]"
+chk "judged.tsv 에 유효 경고폭 0.03 · floor" "grep -P '\tF:c0:f_tail\t' $W/judged.tsv | head -1 | grep -qP '\tWARN\t.*\t0.03\tfloor$'"
+for i in 4 5 6; do grp $i $i F:0:f_tail=0.36; done; jg $((START + 500))
+chk "d 0.06 (> 5 sigma 0.05) 3 창 -> dq_alarm, 본문에 바닥 표시" "[ \$(nev dq_alarm) -eq 1 ] && grep -qF '정상 흔들림 바닥 : 경고폭 0.015 -> 0.03' \"\$(lastdetail)\""
+st=$(python3 "$J" status --work "$W" --params "$P" --metrics "$M" --now $((START + 600)) 2>&1)
+chk "status 에 유효 경고폭" "printf '%s' \"\$st\" | grep -qF '정상 흔들림 바닥 : 유효 경고폭 0.03'"
+fresh 'dqwatch_sigma_warn = 1
+dqwatch_sigma_alarm = 1'
+printf '#part\tid\tmetric\tref\tngroups\tstatus\tsource\tsigma\tnwin\nF\tc0\tf_tail\t0.30\t10\tblessed\tt\t0.001\t20\n' > "$W/ref/persistent.tsv"
+for i in 0 1 2; do grp $i $i F:0:f_tail=0.36; done; jg $((START + 200))
+chk "sigma 가 작으면 고유 폭 그대로 (폭은 넓어지기만) -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+
+echo "[20] 지속 이탈 대 간헐 : OK 로 돌아와야 구간이 닫힌다, 구간 안 ALARM 누적 3 이면 선언 (D4)"
+fresh
+W_=0.32
+# PMT 17 (12-27 09:35) 의 창 판정 : W W W A W A A -- 한 번도 OK 로 안 돌아왔다
+seq7=($W_ $W_ $W_ $A $W_ $A $A)
+for i in $(seq 0 6); do grp $i $i F:0:f_tail=${seq7[$i]}; jg $((START + 60 * (i + 1))); done
+chk "W W W A W A A -> dq_alarm 한 통 (누적 3), dq_intermittent 0" "[ \$(nev dq_alarm) -eq 1 ] && [ \$(nev dq_intermittent) -eq 0 ]"
+chk "본문 : 경고~알림 경계 · ALARM 3 창 · WARN 4 창 · OK 0" "grep -qF 'ALARM 3 창 · WARN 4 창 · OK 0' \"\$(lastdetail)\""
+chk "alerts.tsv 선언 규칙 cum3/4" "tail -1 $W/alerts.tsv | grep -qP '\tcum3/4$'"
+chk "시작 = 구간 첫 창 (sub 0)" "grep -qF 'sub 0 시작' \"\$(lastdetail)\""
+for i in 7 8 9 10; do grp $i $i F:0:f_tail=${seq7[$((i % 3 + 3))]}; jg $((START + 60 * (i + 1))); done
+chk "알림 중 : 더 보내지 않음" "[ \$(nev dq_alarm) -eq 1 ] && [ \$(nev dq_intermittent) -eq 0 ]"
+fresh
+# 옛 규칙의 '짧은 구간' 오판 : A W W A W (OK 없음) 는 간헐이 아니다
+for v in $A $W_ $W_ $A $W_ $W_; do grp $((g2=${g2:--1}+1)) $g2 F:0:f_tail=$v; jg $((START + 60 * (g2 + 1))); done; unset g2
+chk "A W W A W W (누적 2, OK 없음) -> 알림 0 · 간헐 0" "[ \$(nev dq_alarm) -eq 0 ] && [ \$(nev dq_intermittent) -eq 0 ]"
+fresh
+for v in $A $W_ $OK $A $W_ $OK; do grp $((g2=${g2:--1}+1)) $g2 F:0:f_tail=$v; jg $((START + 60 * (g2 + 1))); done; unset g2
+chk "A W OK · A W OK (OK 로 닫힌 구간 둘) -> dq_intermittent 한 통" "[ \$(nev dq_intermittent) -eq 1 ] && [ \$(nev dq_alarm) -eq 0 ]"
+chk "본문 : ALARM 1 창 · WARN 1 창" "grep -qF '(ALARM 1 창 · WARN 1 창)' \"\$(lastdetail)\""
+fresh
+for v in $W_ $OK $W_ $OK $W_ $OK; do grp $((g2=${g2:--1}+1)) $g2 F:0:f_tail=$v; jg $((START + 60 * (g2 + 1))); done; unset g2
+chk "WARN 만 있는 구간은 간헐로 세지 않는다" "[ \$(nev dq_intermittent) -eq 0 ]"
+
+echo "[21] 옛 상태(413632a 판)에서 넘어올 때 알림 중인 열쇠가 끊기지 않는다"
+OLDJ=$T/old_dqjudge.py
+if git -C "$REPO" show 413632a:tools/dqwatch/dqjudge.py > "$OLDJ" 2>/dev/null; then
+   fresh 'dqwatch_provisional_groups = 6'
+   for i in 0 1 2; do grp $i $i F:0:f_tail=$A G:-1:g_rate=300:1000; python3 "$OLDJ" judge --work "$W" --params "$P" --metrics "$M" --run $R --events "$EV" --now $((START + 60 * (i + 1))) > /dev/null 2>&1; done
+   chk "옛 판정기 : dq_alarm 한 통 · 잠정 기준 모으는 중 (prov 값 목록)" "[ \$(nev dq_alarm) -eq 1 ] && python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); l=st[\"prov\"][\"cf1\"][\"G:-:g_rate\"]; sys.exit(0 if all(isinstance(x,float) for x in l) else 1)' $W/state.json"
+   for i in 3 4 5 6; do grp $i $i F:0:f_tail=$A G:-1:g_rate=300:1000; jg $((START + 60 * (i + 1))); done
+   chk "새 판정기 : 알림 중 그대로 (dq_alarm 더 없음)" "[ \$(nev dq_alarm) -eq 1 ] && python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); sys.exit(0 if st[\"keys\"][\"F:c0:f_tail\"][\"active\"]==1 else 1)' $W/state.json"
+   chk "옛 prov 값 + 새 항목으로 잠정 기준 (창 수 열)" "awk -F'\t' '\$3==\"g_rate\" {exit !(\$6==\"provisional\" && \$9!=\"\")}' $W/ref/cfg-cf1.tsv"
+   grp 7 400 F:0:f_tail=$A; jg $((START + 401 * 60))      # 창 시각은 서브런으로 : sub 400 = 시작 + 6 시간 40 분
+   chk "6 시간 재알림은 이어진다" "[ \$(nev dq_alarm) -eq 2 ]"
+   for i in $(seq 8 20); do grp $i $((393 + i)) F:0:f_tail=$OK; jg $((START + 60 * (394 + i))); done
+   chk "OK 10 창 뒤 dq_resolved 한 통" "[ \$(nev dq_resolved) -eq 1 ]"
+else
+   bad "413632a 판 dqjudge.py 를 못 꺼냈다"
+fi
+
 echo
 echo "통과 $PASS / 실패 $FAIL"
 [ "$FAIL" -eq 0 ]
