@@ -50,7 +50,7 @@ OPS_DIR=${DQWATCH_OPS_DIR:-/home/frontend/DAQ/RENE-daq-rcterm}
 
 DQDIR=/Data_ssd/LOG/dqwatch
 LAG=2; MAXGROUPS=60; NMAXF=20000; RATE_GROUP_HZ=200; GROUP_LOW=10; PRD_AGE=180; GAP_SKIP=30
-NOPROG_MAX=6; LOCK_STUCK_MIN=30; VMEM_KB=6000000; FDIST_CUT=0.45; WF_CHUNKS=20
+NOPROG_MAX=6; LOCK_STUCK_MIN=30; VMEM_KB=6000000; FDIST_CUT=0.45; WF_CHUNKS=50
 CONFIG_DIRS="/Data_ssd/CONFIG:/data/CONFIG:/scratch/CONFIG"
 RAW_ROOTS="/Data_ssd/RAW:/data/RAW:/scratch/RAW"
 TCBLOG_DIRS="/Data_ssd/LOG:/scratch/DAQ_LOG/RAW_log"
@@ -92,7 +92,7 @@ load_params "$PARAMS"
 [ -n "${DQWATCH_FDIST_CUT:-}" ] && FDIST_CUT=$DQWATCH_FDIST_CUT
 printf '%s' "$FDIST_CUT" | grep -qE '^0?\.[0-9]+$' || FDIST_CUT=0.45
 [ -n "${DQWATCH_WF_CHUNKS:-}" ] && WF_CHUNKS=$DQWATCH_WF_CHUNKS
-printf "%s" "$WF_CHUNKS" | grep -qE "^[1-9][0-9]*$" || WF_CHUNKS=20
+printf "%s" "$WF_CHUNKS" | grep -qE "^[1-9][0-9]*$" || WF_CHUNKS=50
 
 need() {
    if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#--}" != "$2" ]; then echo "옵션 $1 에 값이 필요하다" >&2; exit 0; fi

@@ -7,7 +7,7 @@
 //   wfdir  ""   이면 평균 파형을 쓰지 않는다.  아니면 wfdir/g<묶음>.root (TH1F wf_c<채널>, 250 표본, 봉우리 = 1)
 //   refwf  ""   이면 f_shape 를 내지 않는다.  아니면 그 파일의 wf_c<채널> 과 견준 최대 차
 //   nmaxF       서브런마다 FADC 파형을 읽는 사건 상한 (나머지 사건은 SADC · 시각만 읽는다)
-//   nchunk      사건이 nmaxF 를 넘는 서브런에서 파형을 읽는 자리를 nchunk 개의 연속 덩어리(각 nmaxF/nchunk 사건)로
+//   nchunk      사건이 nmaxF 를 넘는 서브런에서 파형을 읽는 자리를 nchunk 개(기본 50)의 연속 덩어리(각 nmaxF/nchunk 사건)로
 //               서브런 전체에 같은 간격으로 편다 (결정적, 난수 없음). 사건이 nmaxF 이하면 전부 읽는다 (예전과 같다).
 //               예전 판은 앞 nmaxF 사건만 읽어 서브런 뒤쪽에서 생긴 일그러짐을 못 봤다 (2026-12-27 대조)
 //   fdcut       일그러진 사건의 꼬리 몫 컷 (f_dist = 사건별 꼬리 몫 > fdcut 인 사건의 몫, 기본 0.45)
@@ -150,7 +150,7 @@ void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
 }  // namespace dqx
 
 void DqExtract(int run, int first, int last, const char* prddir, int group, int mthrsm,
-               const char* wfdir = "", const char* refwf = "", long nmaxF = 20000, double fdcut = 0.45, int nchunk = 20) {
+               const char* wfdir = "", const char* refwf = "", long nmaxF = 20000, double fdcut = 0.45, int nchunk = 50) {
   using namespace dqx;
   if (fdcut > 0 && fdcut < 1) gFdCut = fdcut;
   if (group < 1) group = 1;

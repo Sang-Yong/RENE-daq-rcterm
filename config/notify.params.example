@@ -301,6 +301,8 @@ on_dq_runqa             = mail      # 개입(현장 작업 · 설정 변경 · �
 #dqwatch_fdist_cut       = 0.45     # f_dist : 사건 하나의 꼬리 몫이 이것을 넘으면 '일그러진 사건' (run 4230 ch0 99 % 0.399 · 4231 일그러짐 1 % 0.534)
 #dqwatch_sigma_warn      = 3        # 유효 경고폭 = max(고유 경고폭, 이 배 x 기준 창 값의 흔들림 sigma)
 #dqwatch_sigma_alarm     = 5        # 유효 알람폭 = max(고유 알람폭, 이 배 x sigma). sigma = 1.4826 MAD (창 5 개 이상일 때만)
+                                    # 바닥은 승인된 기준(blessed · confirmed)에만 건다. 잠정 기준은 고유 폭 그대로
+#dqwatch_wf_chunks       = 50       # 사건이 dqwatch_nmax_fadc 보다 많은 서브런 : 파형을 이 개수의 연속 덩어리로 서브런 전체에 고르게 읽는다
 #dqwatch_episode_alarms  = 3        # 한 이상 구간(OK 로 돌아올 때까지) 안 ALARM 창 누적이 이만큼이면 연속이 아니어도 선언
 #dqwatch_ped_tol_fadc    = 8        # 런 QA : 런 시작 FADC pedestal 이 승인값과 이만큼 넘게 다르면 불합격 (12-09~27 흩어짐 최대 3, 야외 계절 이동 8)
 #dqwatch_ped_tol_sadc    = 6        # 같은 것 SADC (흩어짐 최대 2, 야외 계절 이동 4)
