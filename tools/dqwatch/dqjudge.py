@@ -1213,7 +1213,7 @@ def daqlog_info(roots, run):
 
 
 def daqlog_roots(a):
-    r = getattr(a, 'daqlog_roots', None) or os.environ.get('DQWATCH_DAQLOG_ROOTS') or '/scratch/DAQ_LOG:/Data_ssd/LOG'
+    r = getattr(a, 'daqlog_roots', None) or os.environ.get('DQWATCH_DAQLOG_ROOTS') or '/scratch/DAQ_LOG:/Data_ssd/LOG:/scratch/LOG'
     return [x for x in r.split(':') if x]
 
 
@@ -1581,7 +1581,7 @@ def main():
     ap.add_argument('--until')
     ap.add_argument('--hb')
     ap.add_argument('--daqlog-roots', dest='daqlog_roots', default=None,
-                    help='DAQ 로그 뿌리 (: 구분, 기본 /scratch/DAQ_LOG:/Data_ssd/LOG)')
+                    help='DAQ 로그 뿌리 (: 구분, 기본 /scratch/DAQ_LOG:/Data_ssd/LOG:/scratch/LOG -- /scratch/LOG 는 로그 회전 전 옛 자리)')
     ap.add_argument('--status', dest='status', default=None, help='bless : 기준 상태 표기 (기본 blessed, 예 confirmed)')
     a = ap.parse_args()
     if a.cmd != 'daqscan' and not a.work:

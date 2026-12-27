@@ -94,7 +94,7 @@ scripts/dqwatch.sh --unack S:P33:s_off50
 scripts/dqwatch.sh --digest                    # 일일 요약 (cron 09:07, 잠금을 최대 10 분 기다린다)
 scripts/dqwatch.sh --seed --run R [--from S --to E] [--group N]   # bless 전에 지난 런 지문만 뽑기
 scripts/dqwatch.sh --replay --run 4478 --out /tmp/dq-4478 [--from S --to E] [--group N]   # 되돌려 보기 (운영 상태 · 알림 무접촉)
-scripts/dqwatch.sh --daqscan --from 4200 --to 4502   # 읽기 전용 : TCB 로그의 DRAM 정렬 · USB 오류 · 런 시작 pedestal 표
+scripts/dqwatch.sh --daqscan --from 4200 --to 4502   # 읽기 전용 : TCB 로그의 DRAM 정렬 · USB 오류 · 런 시작 pedestal 표 (run 4200~4502 : 로그 280 런 · 8/8 231 · 0/8 34 · 정렬 줄 없음 15)
 scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (작업 클론은 거부)
 ```
 
@@ -107,7 +107,7 @@ scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (�
 - **연속** : 알람 창이 연속 3 개(경고폭 2.5 배를 넘으면 2 개, 새 런의 첫 3 묶음은 2 개)여야 `dq_alarm`. 그 사이의 **판정 못 함(NA · 기준 없음) 창은
   연속을 끊지 않는다.** 다만 알람 창 사이 공백이 `dqwatch_window_h`(6 시간)를 넘으면 끊는다 — 몇 시간 떨어진 알람 창을 이어 붙이지 않는다.
 - **이상 구간(episode)** : 비-OK 창(WARN · ALARM)이 이어지는 동안 한 구간이다 — WARN 은 구간을 닫지 않고 OK 창만 닫는다. 구간 안 ALARM 창이 연속 3 개이거나 **누적 3 개**(`dqwatch_episode_alarms`, 사이에 WARN 이 끼어도)면 선언한다. 누적으로 선언하면 메일에 '경고~알림 경계에 걸쳐 이어진다 : ALARM n 창 · WARN m 창 · OK 0' 줄이 붙는다. 선언 없이 OK 로 닫힌 구간만 짧은 이상이고, 24 시간에 2 번이면 `dq_intermittent`.
-- **런 QA (새 런의 첫 3 묶음)** : 판정 창과 함께 DAQ 로그를 본다 — TCB 로그(`RAW_log` → `RAW_log.old*` → 평면 → `/Data_ssd/LOG` 순, postrun 의 find_tcblog 와 같다)의 DRAM `is aligned` 8 · `Fail to align` 0, TCB/FADCDAQ/SADCDAQ 의 USB 오류(LIBUSB|TIMEOUT|OVERFLOW) 0, 런 시작 pedestal 이 `ref/ped.tsv` 와 FADC 8 · SADC 6 안(`dqwatch_ped_tol_*`; 12-09~27 런 사이 흩어짐 FADC 최대 3 · SADC 최대 2, 야외 계절 이동 FADC 8 · SADC 4). 로그가 없으면 '판정 못 함'. `runqa.tsv` 6 · 7 열 = DAQ 로그 판정(OK · BAD:<항목> · NA:<사유>) · 개입 종류.
+- **런 QA (새 런의 첫 3 묶음)** : 판정 창과 함께 DAQ 로그를 본다 — TCB 로그(뿌리 `/scratch/DAQ_LOG` · `/Data_ssd/LOG` · `/scratch/LOG` 마다 `RAW_log` → `RAW_log.old*` → 평면 순, `DQWATCH_DAQLOG_ROOTS` 로 바꾼다)의 DRAM `is aligned` 8 · `Fail to align` 0, TCB/FADCDAQ/SADCDAQ 의 USB 오류(LIBUSB|TIMEOUT|OVERFLOW) 0, 런 시작 pedestal 이 `ref/ped.tsv` 와 FADC 8 · SADC 6 안(`dqwatch_ped_tol_*`; 12-09~27 런 사이 흩어짐 FADC 최대 3 · SADC 최대 2, 야외 계절 이동 FADC 8 · SADC 4). 로그가 없으면 '판정 못 함'. `runqa.tsv` 6 · 7 열 = DAQ 로그 판정(OK · BAD:<항목> · NA:<사유>) · 개입 종류.
 - **개입 뒤 첫 런 (`dq_runqa`)** : 직전 런 QA 이후 현장 작업 기록(`/Data_ssd/LOG/fieldlog/fieldlog.tsv`, `FIELDLOG_FILE` · `fieldlog_file`, 형식 `epoch⇥시각⇥출처⇥종류⇥누가⇥런⇥내용`) · 설정(cfgid) 변경 · 10 분 넘는 공백 · 직전 런 비정상 종료(DB onlbit 0 또는 etime 없음) · 그 사이 재부팅 중 하나라도 있거나 DAQ 로그가 불합격이면 **판정이 OK 여도** 런 QA 보고를 보낸다 : 개입 줄 · 판정 · DAQ 로그 줄 · 기준 대비 가장 많이 움직인 지표(전 런 끝 대 이번 런 첫 묶음) · 판정 못 한 것 · 잠정 기준이면 승인 명령.
 - **재알림 묶음** : 알림 중인(접지 않은) 열쇠 하나라도 6 시간이 되면 알림 중인 열쇠 전부를 한 통에 싣고 재알림 시각을 함께 맞춘다 (하루 최대 4 통).
 - **못 읽은 PRD** : 없음 · 깨짐 · Event 트리 없음은 `g_unread`(묶음 안 몫, 경고 0.2 · 알람 0.5, 파일 5 개 이상)에 잡힌다. 한 회차의 묶음이 전부 못 읽은
