@@ -492,3 +492,104 @@ DAQ 로그 픽스처는 실물(`tests/fixtures/usb-recover/`). 옮겨진 로그 
 scripts/usb-recover.sh --diagnose --runs 4424,4427        # 읽기 전용
 scripts/usb-recover.sh --dry-run --force-power-cycle      # 계획만. PDU·usbreset·rcterm 0 회
 ```
+
+## 7. 바깥에서 보는 법 — `summary.txt` 한 파일 (2026-12-27)
+
+PC 안의 감시(chainwatch · netsync · faultwatch · dqwatch …)가 멎었는지, 수집이 돌고 있는지를 **PC 밖에서
+파일 하나만 읽어** 판단하려고 만들었다. chainwatch 가 실제 회차(5 분)마다
+`/Data_ssd/LOG/watchdog/summary.txt` 를 임시 파일 + rename 으로 갈아쓴다 (읽는 쪽이 반쪽 파일을 보지 않는다).
+`--status` · `--dry-run` 은 쓰지 않는다. 다른 스크립트의 `--status` 를 부르지 않고 chainwatch 가 그 회차에 이미
+잰 값과 상태 파일만 옮긴다. **주소 · 자격증명 · 망 주소는 싣지 않는다.**
+
+```bash
+ssh <이 PC> cat /Data_ssd/LOG/watchdog/summary.txt      # 바깥에서 읽는 것은 이것 하나
+```
+
+### 7.1 바깥 쪽의 판정 순서
+
+| 순서 | 보는 것 | 뜻 | 할 일 |
+|---|---|---|---|
+| 1 | `ssh` 자체가 실패 | PC 가 꺼졌거나 망이 끊겼다 (PC 안 감시는 이것을 알릴 수 없다) | 현장 · 전원 · 망 확인 |
+| 2 | 파일 mtime(또는 `time=`)이 지금보다 **15 분 넘게** 낡음 | PC 는 살아 있으나 chainwatch(= PC 안 감시의 뿌리)가 멎었다. 그 뒤의 값은 전부 믿지 말 것 | `crontab -l` · `/Data_ssd/LOG/chainwatch.log` · 잠금(`fuser -v /Data_ssd/LOG/.chainwatch.lock`) |
+| 3 | `boot=` 이 전에 본 값과 다름 | 재부팅했다 | 아래 `acq_*` · `hold` 로 수집이 다시 섰는지 |
+| 4 | `wd_stale=` 이 비어 있지 않음 | 그 이름의 cron 감시가 허용 나이를 넘겨 멎었다 (`wd_<이름>=` 줄에 나이/허용/판정) | 해당 스크립트 로그 (§11.262) |
+| 5 | `acq_phase=running` 이 아님 · `acq_hb_age_s` 가 120 s 넘음 · `supervisor=0` · `acq_min_rate_hz` 가 평소보다 크게 낮음 | 수집이 서 있다 | `hold=1` 이면 계획된 정지(`hold_reason=`), 아니면 사건 |
+| 6 | `alarm=1` | 실험실 소리 알람이 울리는 중 (`alarm_reason=`) | `scripts/daq-alarm.sh --status` |
+| 7 | `mailq_n>0` 이고 `mailq_oldest_min` 이 크다 · `mail_auth_fail=1` · `mail_failed_recent>0` | 메일이 막혀 PC 안 알림이 사람에게 안 간다 | `scripts/mailq-send.sh --status` (§ 메일 인증 실패) |
+| 8 | `dq_active>0` · `fw_active=1` | 자료 품질 · 트리거 고장 알림이 켜져 있다 | `scripts/dqwatch.sh --status` · `scripts/faultwatch.sh --status` |
+
+`postrun=0` · `dataflow=0` · `scratch_mounted=0` 은 후처리 사슬이 끊긴 것(chain_down), `ssd_free_gb` · `data_free_gb`
+는 디스크 여유 GB, `postrun_lag` 은 수집 중 heartbeat 서브런 − PRD 개수다. 값을 못 잰 칸은 `-`, 읽다 실패한 칸은 `?`.
+
+### 7.2 열쇠
+
+```
+schema time time_str host boot boot_str gate hold hold_reason
+acq_phase acq_run acq_subrun acq_hb_age_s acq_standby acq_min_rate_hz
+supervisor postrun dataflow scratch_mounted ssd_free_gb data_free_gb
+alarm alarm_reason mailq_n mailq_oldest_min mail_failed_recent mail_auth_fail postrun_lag
+dq_active dq_state_age_min fw_active fw_consec_alarm fw_checked_min
+wd_<이름>=<나이 분>/<허용 분>/<판정>   (판정 ok · stale · new · held · nocron · badline, 나이를 모르면 -)
+wd_stale=<이름,…>   wd_held=<이름,…>
+```
+
+### 7.3 허용 나이 (chainwatch 내장 표와 같다, `config/watchdog.list` 로 바꿀 수 있다)
+
+| 이름 | 허용 (분) | 판정을 미루는 조건 |
+|---|---|---|
+| mailq-send | 20 | - |
+| netsync | 20 | - |
+| faultwatch | 40 | - |
+| dqwatch | 40 | - |
+| minerwatch | 40 | - |
+| sheetlog-auto | 150 | 망 · /scratch · 드릴 |
+| backup-sheetlog | 150 | 망 · /scratch |
+| reactor-power-log | 150 | 망 |
+| mpvwatch | 150 (로그 mtime) | - |
+| websummary | 480 | 망 · /scratch |
+| chainwatch 자신 | 15 | netsync 가 판정한다 (바깥에서는 이 파일의 mtime 으로) |
+
+### 7.4 상태 파일의 갱신 주기 (바깥에서 직접 볼 때)
+
+| 파일 | 쓰는 것 · 주기 | 비고 |
+|---|---|---|
+| `/Data_ssd/LOG/watchdog/summary.txt` | chainwatch, 5 분 | 이 절의 정본. 644 |
+| `/Data_ssd/LOG/chainwatch.state` | chainwatch, 5 분 | key=value, 0600 |
+| `/Data_ssd/LOG/netsync.state` | netsync, 5 분 | net= since= fails= checked= … 0600 |
+| `/Data_ssd/LOG/faultwatch/state` | faultwatch, 10 분 | active= consec_alarm= checked= … |
+| `/Data_ssd/LOG/mpvwatch/mpvwatch.state` | mpvwatch, 매시 22 분 | JSON |
+| `/Data_ssd/LOG/dqwatch/state.json` | dqwatch, 5 분 (+ 09:07 요약) | JSON, `keys.*.active` |
+
+## 8. 현장 작업 기록 — `scripts/fieldlog.sh` (2026-12-27)
+
+사람이 현장에서 한 일(HV · 케이블 · 전원 · 재초기화 · 문턱)과 감시가 스스로 한 개입을 **런 번호와 함께 한 줄씩**
+남기는 append-only 기록이다. 몇 달 뒤 자료에 이상이 보였을 때 "그때 누가 무엇을 만졌나" 를 여기서 찾는다
+(PMT A 일그러짐 195 일 · PMT 33 재발은 그 기록이 없어 시각을 자료로 거꾸로 찾아야 했다, §11.262).
+
+```
+파일   /Data_ssd/LOG/fieldlog/fieldlog.tsv   (FIELDLOG_FILE · notify.params 의 fieldlog_file 로 바꾼다)
+줄     epoch  YYYY-MM-DD HH:MM:SS  src(manual|auto)  kind  who  run  what      (탭 7 열, # 은 머리줄)
+kind   field hv cable power usbreset notice threshold config hold_set hold_clear reboot sup_stop sup_start recover other
+```
+
+```bash
+scripts/fieldlog.sh add --kind cable --what "PMT 33 신호 케이블 재체결"          # 손으로 (run 은 heartbeat 에서)
+scripts/fieldlog.sh add --kind hv --what "판 7 HV OFF" --when '2026-12-13 07:18'   # 지난 일
+scripts/fieldlog.sh list --since 2026-12-01 --kind cable                             # 읽기
+scripts/fieldlog.sh --status                                                          # 읽기 전용
+```
+
+**저절로 남는 줄 (src=auto)** — 실제로 한 동작만 (`--dry-run` · `--diagnose` · `--status` 는 안 남긴다) :
+
+| 누가 | 언제 | kind |
+|---|---|---|
+| chainwatch | 멈춤 파일이 생김 / 사라짐 (who = 파일 소유자, what = 파일 첫 줄 — 사유를 첫 줄에 적어 둘 것) | hold_set / hold_clear |
+| chainwatch | 재부팅을 처음 본 회차 | reboot |
+| chainwatch | 감시자가 사람 손으로 섰다고 처음 판정 / 다시 보임 | sup_stop / sup_start |
+| usb-recover | usbreset · PDU 전원 재투입 · NOTICE 재설정 · 최종 성공/실패 | usbreset · power · notice · recover |
+| pdu-power | 손으로 부른 on / off / cycle (도중 실패도) | power |
+| NOTICE_CODE_RUN.sh | 손으로 부른 보드 재설정 (끝에서, 종료코드 그대로) | notice |
+
+usb-recover 가 pdu-power · NOTICE 를 부를 때는 `PDU_POWER_NO_FIELDLOG=1` · `NOTICE_NO_FIELDLOG=1` 을 넘겨 한 줄만 남긴다.
+기록은 어떤 실패에도 부르는 쪽을 실패시키지 않고(5 초 상한, `--quiet` 는 늘 0), 운영 표식이 다른 저장소를 가리키는 사본은
+기록 파일을 따로 주지 않으면 운영 기록에 쓰지 않는다. **지난 줄은 고치지 않는다** — 틀렸으면 정정 줄을 하나 더 쓴다.

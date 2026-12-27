@@ -307,4 +307,13 @@ on_dq_runqa             = mail      # 개입(현장 작업 · 설정 변경 · �
 #dqwatch_ped_tol_fadc    = 8        # 런 QA : 런 시작 FADC pedestal 이 승인값과 이만큼 넘게 다르면 불합격 (12-09~27 흩어짐 최대 3, 야외 계절 이동 8)
 #dqwatch_ped_tol_sadc    = 6        # 같은 것 SADC (흩어짐 최대 2, 야외 계절 이동 4)
 #dqwatch_interv_gap_min  = 10       # 직전 런 끝과 이번 런 시작 사이 공백이 이 분을 넘으면 '개입'
-#fieldlog_file           = /Data_ssd/LOG/fieldlog/fieldlog.tsv   # 현장 작업 기록 (scripts/fieldlog.sh 가 쓴다, 없으면 빈 것)
+#                                    # 현장 작업 기록 파일은 아래 fieldlog_file 하나를 dqwatch 와 fieldlog.sh 가 같이 읽는다
+# ---------------------------------------------------------------------
+#  현장 작업 기록 · 바깥 감시용 요약 (scripts/fieldlog.sh · chainwatch, 2026-12-27, docs/ALARM.md 7 · 8)
+#    fieldlog_file      append-only 현장 작업 기록 (탭 7 열). 기본 /Data_ssd/LOG/fieldlog/fieldlog.tsv
+#    chain_summary_file chainwatch 가 회차마다 쓰는 바깥 감시용 한 파일 요약. 기본 <WATCHDOG_DIR>/summary.txt
+#    alarm_state        daq-alarm.sh 의 상태 파일 (summary 의 alarm= 이 읽는다). 기본 /Data/LOG/daq-alarm.state
+# ---------------------------------------------------------------------
+#fieldlog_file      = /Data_ssd/LOG/fieldlog/fieldlog.tsv
+#chain_summary_file = /Data_ssd/LOG/watchdog/summary.txt
+#alarm_state        = /Data/LOG/daq-alarm.state

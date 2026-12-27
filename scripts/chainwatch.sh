@@ -38,6 +38,15 @@
 #
 #  ★ CLI 옵션이 params 파일보다 우선한다 (친 대로 동작한다).
 #
+#  현장 작업 기록 (scripts/fieldlog.sh, 2026-12-27) : 회차 사이의 변화를 한 줄씩 남긴다 (--status · --dry-run 은 안 남긴다)
+#     hold_set / hold_clear   멈춤 파일이 생김 / 사라짐 (who = 파일 소유자, what = 파일 첫 줄 -- 사람이 사유를 적어 둔다)
+#     reboot                  재부팅을 처음 본 회차
+#     sup_stop / sup_start    감시자가 사람 손으로 섰다고 처음 판정한 회차 / 감시자가 다시 보인 회차
+#
+#  바깥 감시용 한 파일 요약 (2026-12-27) : 실제 회차마다 $WATCHDOG_DIR/summary.txt (key=value, 임시 파일 + rename).
+#     PC 밖에서 이 파일 하나만 읽어 판단한다 (규칙은 docs/ALARM.md '바깥에서 보는 법'). --status · --dry-run 은 안 쓴다.
+#     ★ 주소 · 자격증명 · 망 주소를 싣지 않는다 (파일 경로 · 이름 · 숫자만)
+#
 #  cron 예 (5분마다 점검. 조건이 이어지면 realert-min 간격으로만 알린다) :
 #     */5 * * * * <저장소>/scripts/chainwatch.sh >/dev/null 2>&1
 # ---------------------------------------------------------------------
@@ -83,6 +92,12 @@ SESSION=${CHAINWATCH_SESSION:-daq}
 #  ★ 멈춤 파일. 사람이 손으로 작업하는 동안 이것을 만들어 두면 pane 자동 재기동(D-3 · D-4)을 하지 않는다.
 #    알림은 그대로 나간다.   touch /Data_ssd/LOG/chainwatch.hold   ...   rm /Data_ssd/LOG/chainwatch.hold
 HOLD=${CHAINWATCH_HOLD:-/Data_ssd/LOG/chainwatch.hold}
+FIELDLOG=${CHAINWATCH_FIELDLOG:-$DIR/scripts/fieldlog.sh}   # 현장 작업 기록 (2026-12-27). 없어도 죽지 않는다
+#  바깥 감시용 요약 (2026-12-27). 비면 $WATCHDOG_DIR/summary.txt
+SUMMARY_FILE=${CHAINWATCH_SUMMARY:-}
+ALARM_STATE_FILE=${CHAINWATCH_ALARM_STATE:-/Data/LOG/daq-alarm.state}   # daq-alarm.sh 가 울리는 동안 있는 파일
+DQ_STATE=${CHAINWATCH_DQ_STATE:-/Data_ssd/LOG/dqwatch/state.json}
+FW_STATE=${CHAINWATCH_FW_STATE:-/Data_ssd/LOG/faultwatch/state}
 #  이번 부팅 시각. 감시자가 이보다 먼저 끝났으면 정전·재부팅으로 끝난 것이다 -> 다시 띄우지 않는다 (CLAUDE.md 10, 11.225)
 BOOT_EPOCH=${CHAINWATCH_BTIME:-$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)}
 SUP_HB=${CHAINWATCH_SUP_HB:-}         # 감시자 대기 상태 파일. 비면 <heartbeat>.sup
@@ -170,6 +185,8 @@ load_params() {
          mail_failed_window_h) case "$v" in ''|*[!0-9]*) ;; *) MAIL_FAILED_WINDOW_H=$v ;; esac ;;
          chain_idle_alarm_min) case "$v" in ''|*[!0-9]*) ;; *) IDLE_MIN=$v ;; esac ;;
          mail_queue)         MAIL_QUEUE=$v ;;
+         alarm_state)        ALARM_STATE_FILE=$v ;;
+         chain_summary_file) SUMMARY_FILE=$v ;;
       esac
    done < "$f"
 }
@@ -619,10 +636,10 @@ in_standby() {
 #  ★ chain_sup_restart_manual=1 이면 사람이 세운 것도 SUPKIND=manual 로 돌려 sup_autorestart 가 (멈춤 파일이 없을 때)
 #    SUP_RESTART_AFTER_MIN 뒤 다시 띄운다 -- "수집은 언제나 돌아야 한다" (2026-11-05 사용자 지시). 알림은 내지 않는다 :
 #    다시 뜨면 런 교체 추적이 resumed 를 낸다. 일부러 세워 두려면 touch $HOLD.
-SUPDOWN=""; SUPKIND=""; SUPGONE=""
+SUPDOWN=""; SUPKIND=""; SUPGONE=""; SUPSTOPPED=0
 check_supervisor() {
    local last
-   SUPDOWN=""; SUPKIND=""; SUPGONE=""
+   SUPDOWN=""; SUPKIND=""; SUPGONE=""; SUPSTOPPED=0
    "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null || return 0
    "$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && return 0
    in_standby && return 0
@@ -633,6 +650,7 @@ check_supervisor() {
    [ -n "$last" ] || return 0
    #  사람이 TERM 을 보내면 'stop requested' -> … -> 'rcsupervisor stop' 이다. 그 사이에 죽었어도 사람이 세운 것
    if printf '%s\n' "$recent" | grep -q 'stop requested' || printf '%s\n' "$last" | grep -q 'rcsupervisor stop'; then
+      SUPSTOPPED=1; SUPDOWN=$last          # 현장 작업 기록(sup_stop)용 -- 판정은 아래 그대로
       [ "$SUP_RESTART_MANUAL" = 1 ] || return 0
       #  --max-cycles · --dry-run 으로 스스로 끝난 감시자는 일부러 유한하게 띄운 것(시험 런, 11.213·11.217) -- 되살리지 않는다
       printf '%s\n' "$recent" | grep -qE 'max cycles reached|dry-run: stopping' && return 0
@@ -920,8 +938,10 @@ wd_notify() {            # $1 = msg  $2 = 상세 파일
 
 #  한 회차의 감시의 감시. 낡은 것을 모아 알림 한 통 (daq-notify 의 300 초 도배 방지 때문에 이름마다 보내면 둘째부터 먹힌다)
 WD_ALERT_LINES=""        # rcmon 용 ★ 줄 (alerts.txt)
+WD_SUM=""; WD_SUM_STALE=""; WD_SUM_HELD=""   # 바깥 감시용 요약(summary.txt) 줄 -- 판정은 아래 그대로
 check_watchdog() {
    local line stale="" due="" names="" held="" n det msg last
+   WD_SUM=""; WD_SUM_STALE=""; WD_SUM_HELD=""
    type wd_eval >/dev/null 2>&1 || return 0          # watchdog-lib.sh 가 없다
    WD_ALERT_LINES=""
    wd_hold_env
@@ -938,6 +958,8 @@ check_watchdog() {
    while IFS= read -r line; do
       [ -n "$line" ] || continue
       wd_judge_line "$line" "$( [ "$DRY" -eq 1 ] && echo 0 || echo 1 )"
+      WD_SUM="${WD_SUM}wd_${WD_NAME}=$( case "${WD_AGE:-}" in ''|*[!0-9]*) echo - ;; *) echo $(( WD_AGE / 60 )) ;; esac)/${WD_MAX:--}/${WD_VERDICT}"$'\n'
+      case "$WD_VERDICT" in stale) WD_SUM_STALE="$WD_SUM_STALE${WD_SUM_STALE:+,}$WD_NAME" ;; held) WD_SUM_HELD="$WD_SUM_HELD${WD_SUM_HELD:+,}$WD_NAME" ;; esac
       case "$WD_VERDICT" in
          stale)
             msg="$WD_NAME : 마지막 성공 $( [ -n "$WD_LAST" ] && date -d @"$WD_LAST" '+%F %T' || echo '기록 없음 (배포 뒤 한 번도)') · 나이 $(wd_dur "$WD_AGE") (허용 ${WD_MAX}분) · 로그 $(wd_logfile "$WD_NAME")"
@@ -1105,6 +1127,11 @@ check_host_reboot() {
    esac
    d=$(( BOOT_EPOCH - last )); [ "$d" -lt 0 ] && d=$(( -d ))
    [ "$d" -le 2 ] && return 0
+   #  현장 작업 기록 : 이 부팅을 처음 본 회차에 한 번 (알림이 실패해 다음 회차에 다시 와도 두 번 적지 않는다)
+   if [ "$(st_get fl_boot)" != "$BOOT_EPOCH" ]; then
+      fl_add reboot "PC 부팅 $(date -d @"$BOOT_EPOCH" '+%F %T') (직전에 본 부팅 $(date -d @"$last" '+%F %T')) · 멈춤 파일 $( [ -e "$HOLD" ] && echo 있음 || echo 없음)" system
+      st_set fl_boot "$BOOT_EPOCH"
+   fi
    det=$(mktemp "${TMPDIR:-/tmp}/chainwatch-boot.XXXXXX" 2>/dev/null) || det=/dev/null
    {
       echo "부팅 시각 : $(date -d @"$BOOT_EPOCH" '+%F %T')   (직전에 본 부팅 $(date -d @"$last" '+%F %T'))"
@@ -1228,6 +1255,147 @@ check_daq_idle() {
    return 0
 }
 
+# ---- 현장 작업 기록 (scripts/fieldlog.sh, 2026-12-27) ------------------------------------
+#  ★ 어떤 실패에도 0 · 출력 없음 · 5 초 상한 -- 기록을 못 남겨도 회차를 실패시키거나 늘이지 않는다.
+#    9>&- : 우리 잠금(fd 9)을 물려주지 않는다 (11.251 ②). --dry-run 은 안 남긴다 (--status 는 main 에 오지 않는다)
+fl_add() {               # $1=kind $2=what [$3=who]
+   [ "$DRY" -eq 1 ] && return 0
+   [ -r "$FIELDLOG" ] || return 0
+   local a=(add --kind "$1" --what "$2" --auto --quiet)
+   [ -n "${3:-}" ] && a+=(--who "$3")
+   timeout 5 bash "$FIELDLOG" "${a[@]}" </dev/null >/dev/null 2>&1 9>&-
+   return 0
+}
+#  파일 첫 줄 앞 200 글자 (UTF-8 글자 단위, 탭은 공백)
+fl_first200() { local LC_ALL=C.UTF-8 l; l=$(head -n 1 "$1" 2>/dev/null); l=${l//$'\t'/ }; l=${l//$'\r'/}; printf '%s' "${l:0:200}"; }
+#  멈춤 파일의 생김 / 사라짐을 회차 사이 변화로 본다. 처음 보는 회차(배포 직후)는 상태만 남기고 기록하지 않는다
+check_hold_change() {
+   [ "$DRY" -eq 1 ] && return 0
+   local cur=0 prev who why t
+   [ -e "$HOLD" ] && cur=1
+   prev=$(st_get hold_seen)
+   case "$prev" in
+      0|1) ;;
+      *) st_set hold_seen "$cur"
+         [ "$cur" = 1 ] && { st_set hold_info "$(date +%s) $(stat -c %U "$HOLD" 2>/dev/null || echo -)"; st_set hold_reason "$(fl_first200 "$HOLD" 2>/dev/null)"; }
+         return 0 ;;
+   esac
+   [ "$cur" = "$prev" ] && return 0
+   if [ "$cur" = 1 ]; then
+      who=$(stat -c %U "$HOLD" 2>/dev/null); why=$(fl_first200 "$HOLD" 2>/dev/null)
+      fl_add hold_set "멈춤 파일 생김 ($HOLD) : ${why:-(내용 없음)}" "${who:-}"
+      st_set hold_info "$(date +%s) ${who:--}"; st_set hold_reason "$why"
+      log "현장 작업 기록 : hold_set (소유자 ${who:-?}) ${why:+: $why}"
+   else
+      read -r t who <<< "$(st_get hold_info)"
+      why=$(st_get hold_reason)
+      case "$t" in ''|*[!0-9]*) t="" ;; esac
+      fl_add hold_clear "멈춤 파일 지움 ($HOLD)$( [ -n "$t" ] && echo " -- 있던 기간 $(wd_dur $(( $(date +%s) - t )))")${why:+ (사유였던 것 : $why)}" "$( [ "${who:--}" != - ] && echo "$who")"
+      st_set hold_info ""; st_set hold_reason ""
+      log "현장 작업 기록 : hold_clear"
+   fi
+   st_set hold_seen "$cur"
+   return 0
+}
+#  감시자 정지 / 재기동 (gate on 회차에서 check_supervisor 뒤에).  sup_seen = up | stopped(사람이 세움) | down(FATAL · 사라짐 · 게이트 꺼짐)
+#  ★ sup_stop 은 직전 회차에 감시자가 살아 있던 때만 (배포 직후 이미 서 있던 것을 지금 시각으로 적지 않는다)
+fl_sup_track() {
+   [ "$DRY" -eq 1 ] && return 0
+   local prev pid owner auto="" t
+   prev=$(st_get sup_seen)
+   pid=$("$PGREP_BIN" -x rcsupervisor 2>/dev/null | head -1)
+   if [ -n "$pid" ]; then
+      if [ "$prev" = stopped ] || [ "$prev" = down ]; then
+         owner=$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')
+         t=$(st_get autorestart_supervisor); case "$t" in ''|*[!0-9]*) t=0 ;; esac
+         [ $(( $(date +%s) - t )) -le 1800 ] && auto=" -- chainwatch 가 pane 에서 다시 띄운 것"
+         fl_add sup_start "감시자 rcsupervisor 다시 보임 (pid $pid, 직전 상태 $( [ "$prev" = stopped ] && echo '사람이 세움' || echo '멎음/게이트 꺼짐'))$auto" "${owner:-}"
+         log "현장 작업 기록 : sup_start (pid $pid)"
+      fi
+      [ "$prev" = up ] || st_set sup_seen up
+   elif [ "$SUPSTOPPED" = 1 ]; then
+      if [ "$prev" = up ]; then
+         fl_add sup_stop "감시자 rcsupervisor 가 사람 손으로 섰다 (rcsupervisor.log 마지막 줄 : $(printf '%s' "$SUPDOWN" | cut -c1-180))"
+         log "현장 작업 기록 : sup_stop"
+      fi
+      [ "$prev" = stopped ] || st_set sup_seen stopped
+   elif [ -n "$SUPKIND" ]; then
+      [ "$prev" = up ] && st_set sup_seen down
+   fi
+   return 0
+}
+
+# ---- 바깥 감시용 한 파일 요약 (2026-12-27) ---------------------------------------
+#  이 회차가 이미 잰 값(WD_SUM · MQ_* · 상태 파일)을 key=value 로 한 번에 쓴다. 다른 스크립트의 --status 는 부르지 않는다.
+#  ★ 실패해도 회차를 실패시키지 않는다. 쓰다 만 파일이 보이지 않게 임시 파일 + rename
+sum_kv() { printf '%s=%s\n' "$1" "$(printf '%s' "${2:-}" | tr '\t\r\n' '   ')"; }
+summary_dq_active() {    # dqwatch 알림 중 열쇠 수. 못 읽으면 ? (상태 파일 나이는 따로)
+   [ -r "$DQ_STATE" ] || { echo -; return 0; }
+   timeout 5 python3 -I - "$DQ_STATE" <<'PYEOF' 2>/dev/null || echo '?'
+import json, sys
+d = json.load(open(sys.argv[1]))
+k = d.get("keys", {}) if isinstance(d, dict) else {}
+print(sum(1 for v in k.values() if isinstance(v, dict) and v.get("active")))
+PYEOF
+}
+write_summary() {
+   [ "$DRY" -eq 1 ] && return 0
+   local f d tmp now mins phase run sub age rmin ssd mid fwa fwc fwr dqa dqage authf
+   d=${WATCHDOG_DIR:-/Data_ssd/LOG/watchdog}; f=${SUMMARY_FILE:-$d/summary.txt}
+   mkdir -p "$(dirname "$f")" 2>/dev/null
+   tmp=$(mktemp "$f.tmp.XXXXXX" 2>/dev/null) || return 0
+   now=$(date +%s)
+   phase=$(hb_field phase); run=$(hb_field run); sub=$(hb_field subrun); age=$(hb_age 2>/dev/null)
+   rmin=$(hb_rates | awk 'NR==1||$1<m{m=$1} END{ if (NR) printf "%.1f", m; }')
+   ssd=$(df_avail_gb "$SSD_ROOT"); mid=""
+   [ -d "$MID_ROOT" ] && mid=$(df_avail_gb "$MID_ROOT")
+   fwa=$(sed -n 's/^active=//p' "$FW_STATE" 2>/dev/null | head -1); fwc=$(sed -n 's/^consec_alarm=//p' "$FW_STATE" 2>/dev/null | head -1)
+   fwr=$(sed -n 's/^checked=//p' "$FW_STATE" 2>/dev/null | head -1)
+   dqa=$(summary_dq_active); dqage=$(stat -c %Y "$DQ_STATE" 2>/dev/null); [ -n "$dqage" ] && dqage=$(( (now - dqage) / 60 ))
+   authf=0; [ -f "${MAILAUTH_STATE:-/nonexistent}" ] && authf=1
+   {
+      echo "# RENE DAQ 바깥 감시용 요약 -- chainwatch 가 회차마다 갈아쓴다. 규칙 : docs/ALARM.md '바깥에서 보는 법'"
+      sum_kv schema 1
+      sum_kv time "$now"
+      sum_kv time_str "$(date -d @"$now" '+%F %T %z')"
+      sum_kv host "$(hostname -s 2>/dev/null)"
+      sum_kv boot "${BOOT_EPOCH:-}"
+      sum_kv boot_str "$( [ -n "${BOOT_EPOCH:-}" ] && date -d @"$BOOT_EPOCH" '+%F %T' )"
+      sum_kv gate "$(gate_on && echo on || echo off)"
+      sum_kv hold "$( [ -e "$HOLD" ] && echo 1 || echo 0 )"
+      sum_kv hold_reason "$( [ -e "$HOLD" ] && fl_first200 "$HOLD" 2>/dev/null )"
+      sum_kv acq_phase "${phase:--}"
+      sum_kv acq_run "${run:--}"
+      sum_kv acq_subrun "${sub:--}"
+      sum_kv acq_hb_age_s "${age:--}"
+      sum_kv acq_standby "$(in_standby && echo "${STANDBY_REASON:-yes}" || echo 0)"
+      sum_kv acq_min_rate_hz "${rmin:--}"
+      sum_kv supervisor "$("$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && echo 1 || echo 0)"
+      sum_kv postrun "$(proc_alive 'scripts/postrun\.sh' && echo 1 || echo 0)"
+      sum_kv dataflow "$(proc_alive 'scripts/dataflow\.sh' && echo 1 || echo 0)"
+      sum_kv scratch_mounted "$(is_mounted "$NFS_ROOT" && echo 1 || echo 0)"
+      sum_kv ssd_free_gb "${ssd:--}"
+      sum_kv data_free_gb "${mid:--}"
+      sum_kv alarm "$( [ -f "$ALARM_STATE_FILE" ] && echo 1 || echo 0 )"
+      sum_kv alarm_reason "$( [ -f "$ALARM_STATE_FILE" ] && sed -n 's/^reason=//p' "$ALARM_STATE_FILE" 2>/dev/null | head -1 | cut -c1-200 )"
+      sum_kv mailq_n "${MQ_N:-0}"
+      sum_kv mailq_oldest_min "$( [ -n "${MQ_OLDEST:-}" ] && echo $(( MQ_OLDEST / 60 )) || echo - )"
+      sum_kv mail_failed_recent "${MF_N:-0}"
+      sum_kv mail_auth_fail "$authf"
+      sum_kv postrun_lag "${LAG_NOW:--}"
+      sum_kv dq_active "$dqa"
+      sum_kv dq_state_age_min "${dqage:--}"
+      sum_kv fw_active "${fwa:--}"
+      sum_kv fw_consec_alarm "${fwc:--}"
+      sum_kv fw_checked_min "$( case "${fwr:-}" in ''|*[!0-9]*) echo - ;; *) echo $(( (now - fwr) / 60 )) ;; esac )"
+      printf '%s' "$WD_SUM"
+      sum_kv wd_stale "${WD_SUM_STALE:-}"
+      sum_kv wd_held "${WD_SUM_HELD:-}"
+   } > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null
+   rm -f "$tmp" 2>/dev/null
+   return 0
+}
+
 # ---- 한 조건을 처리한다 ----------------------------------------------
 #  연속 CONSEC 회여야 알리고, 이어지는 동안은 REALERT_MIN 간격으로만 알린다.
 handle() {               # $1=이벤트  $2=이상이면 1  $3=사유  [$4=연속 문턱 (기본 CONSEC)]
@@ -1271,12 +1439,15 @@ main() {
    check_mail_stall
    check_ops_mark
    check_host_reboot
+   check_hold_change
    check_daq_idle
    wd_write_alerts
    if ! gate_on; then
       say "운용 중이 아니다 (tmux 세션 daq 도 없고 감시자도 없다). 점검하지 않는다."
       #  세워 둔 동안 카운터가 남아 있으면 다음 기동 때 곧바로 알림이 나간다.
       st_set fail_chain_down 0; st_set fail_rate_low 0; st_set fail_rate_high 0; st_set fail_supervisor_down 0
+      #  현장 작업 기록 : 감시자가 살아 있다가 게이트가 꺼졌으면 (tmux 도 감시자도 없음) 다시 보일 때 sup_start 를 남기려고
+      [ "$(st_get sup_seen)" = up ] && ! "$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && st_set sup_seen down
       return 0
    fi
    say "운용 중 (gate on).  heartbeat=$HB"
@@ -1295,6 +1466,7 @@ main() {
    handle chain_down "$c" "$cmsg"
 
    check_supervisor; local sd=$?
+   fl_sup_track
    if [ "$sd" -ne 0 ] && [ "$SUPKIND" = manual ]; then
       #  사람이 세운 감시자 : 사건이 아니다. 재기동만 하고(상한·멈춤 파일·30 분 유예는 sup_autorestart 그대로) 로그는 사유가 바뀔 때만
       sup_autorestart
@@ -1418,6 +1590,7 @@ exec 9>"$LOCK" 2>/dev/null || exec 9>/dev/null
 flock -n 9 2>/dev/null || { log "이미 실행 중. 건너뛴다"; exit 0; }
 
 main
+write_summary
 #  ★ 성공 표식은 잠금을 얻어 회차를 끝까지 돈 때만 (잠금에 막힌 회차 · --dry-run 은 남기지 않는다). netsync 가 이 나이를 본다
 [ "$DRY" -eq 1 ] || wd_stamp chainwatch
 exit 0

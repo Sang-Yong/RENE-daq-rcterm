@@ -15,16 +15,28 @@
 #   종료코드 : 0 정상 · 1 사용법/설정/수집 중 거부 · 2 로그인·HTTP·API 실패 · 3 상태 되읽기가 기대와 다름
 #   로그 : /Data_ssd/LOG/pdu-power.log (PDU_LOG).  status 와 --dry-run 은 로그를 쓰지 않는다
 #   시험 : PDU_CURL · PDU_SLEEP · PDU_PGREP 로 curl/sleep/pgrep 를 갈아끼운다 (tests/pdu-power.test.sh)
+#   현장 작업 기록 : 실제 on/off/cycle 은 scripts/fieldlog.sh 에 kind=power 한 줄 (도중 실패도). status · --dry-run · 거부는 안 남긴다.
+#                    usb-recover.sh 가 부를 때는 PDU_POWER_NO_FIELDLOG=1 (그쪽이 한 줄로 남긴다 -- 두 번 적히지 않게)
 set -u
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 PARAMS=$DIR/config/pdu.params
 LOG=${PDU_LOG:-/Data_ssd/LOG/pdu-power.log}
 CURL=${PDU_CURL:-curl}; SLEEP=${PDU_SLEEP:-sleep}; PGREP=${PDU_PGREP:-pgrep}
+FIELDLOG=${PDU_FIELDLOG:-$DIR/scripts/fieldlog.sh}
+CHANGED=0      # 채널 하나라도 실제로 바꿨으면 1 (도중 실패도 기록에 남기려고)
 DRY=0; FORCE=0; ALLOWSUP=0; WAIT=30; OFFWAIT=10; CMD=""; CHS=()
 NAME=([1]=FADC [2]=TCB [3]=SADC)
 
 usage() { sed -n '2,17p' "$0"; }
-die() { local rc=$1; shift; printf '%s\n' "$*" >&2; [ "$DRY" = 0 ] && [ "$CMD" != status ] && log "ERROR rc=$rc $*"; exit "$rc"; }
+#  현장 작업 기록 한 줄. 어떤 실패에도 0 · 출력 없음 · 5 초 상한 (전원 조작을 늦추거나 실패시키지 않는다)
+fl_power() {             # $1 = what
+   [ "$DRY" = 0 ] && [ "${PDU_POWER_NO_FIELDLOG:-0}" != 1 ] && [ -r "$FIELDLOG" ] || return 0
+   timeout 5 bash "$FIELDLOG" add --kind power --auto --quiet --who "${SUDO_USER:-$(id -un 2>/dev/null)}" \
+      --what "pdu-power.sh $1" </dev/null >/dev/null 2>&1
+   return 0
+}
+die() { local rc=$1; shift; printf '%s\n' "$*" >&2; [ "$DRY" = 0 ] && [ "$CMD" != status ] && log "ERROR rc=$rc $*"
+        [ "$CHANGED" = 1 ] && fl_power "$CMD ${CHS[*]-} 도중 실패 (rc=$rc) : $*"; exit "$rc"; }
 log() { mkdir -p "$(dirname "$LOG")" 2>/dev/null; printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; return 0; }
 isint() { case "$1" in ''|*[!0-9]*) return 1;; esac; return 0; }
 
@@ -133,7 +145,7 @@ setch() {   # $1 채널 $2 0|1
    local r why w; w=$([ "$2" = 1 ] && echo on || echo off)
    r=$(api setOutputState "$1" "$2") || die 2 "ch$1(${NAME[$1]}) $w 요청 실패"
    if [ "$DRY" = 0 ]; then why=$(printf '%s' "$r" | apierr) || die 2 "ch$1(${NAME[$1]}) $w 거부 : $why"; fi
-   echo "ch$1 (${NAME[$1]}) $w"; [ "$DRY" = 0 ] && log "ch$1(${NAME[$1]}) $w -> ok"; return 0
+   echo "ch$1 (${NAME[$1]}) $w"; [ "$DRY" = 0 ] && { log "ch$1(${NAME[$1]}) $w -> ok"; CHANGED=1; }; return 0
 }
 
 verify() {  # 인자 : "채널:기대" ...  최대 5 번 되읽는다
@@ -183,6 +195,7 @@ case "$CMD" in
       v=$([ "$CMD" = on ] && echo 1 || echo 0); exp=()
       for c in "${CHS[@]}"; do setch "$c" "$v"; exp+=("$c:$v"); done
       verify "${exp[@]}"
+      fl_power "$CMD $(for c in "${CHS[@]}"; do printf 'ch%s(%s) ' "$c" "${NAME[$c]}"; done)-- 상태 되읽기 확인$( [ "$FORCE" = 1 ] && echo ' (--force)')"
       [ "$CMD" = on ] && remind ;;
    cycle)
       echo "[1/5] 끔 : 1 2 3"; setch 1 0; setch 2 0; setch 3 0; verify 1:0 2:0 3:0
@@ -190,6 +203,8 @@ case "$CMD" in
       echo "[3/5] 켬 : 2 (TCB)"; setch 2 1; verify 2:1
       echo "[4/5]"; pause "$WAIT"
       echo "[5/5] 켬 : 1 (FADC) 3 (SADC)"; setch 1 1; setch 3 1; verify 1:1 2:1 3:1
-      [ "$DRY" = 0 ] && log "cycle done"; remind ;;
+      [ "$DRY" = 0 ] && log "cycle done"
+      fl_power "cycle : ch1(FADC) ch2(TCB) ch3(SADC) 끔 -> ${OFFWAIT} s -> TCB 켬 -> ${WAIT} s -> FADC·SADC 켬 -- 상태 되읽기 확인$( [ "$FORCE" = 1 ] && echo ' (--force)')$( [ "$ALLOWSUP" = 1 ] && echo ' (--allow-supervisor)')"
+      remind ;;
 esac
 exit 0
