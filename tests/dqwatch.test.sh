@@ -11,6 +11,8 @@ FX=$REPO/tests/fixtures/dqwatch
 T=$(mktemp -d "${TMPDIR:-/tmp}/dqwatch-test.XXXXXX")
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT INT TERM
 PASS=0; FAIL=0
+# 런 QA 의 바깥 자료(운영 DB · DAQ 로그 · 현장 기록 · 부팅 시각)는 읽지 않는다
+export DQWATCH_DB=$T/none.db DQWATCH_DAQLOG_ROOTS=none FIELDLOG_FILE=$T/none.fieldlog DQWATCH_BTIME=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 chk()  { if eval "$2"; then ok "$1"; else bad "$1"; fi; }

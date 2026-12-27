@@ -21,6 +21,8 @@
 #     dqwatch.sh --seed --run R [--from S --to E] [--group N]
 #                                     기준 승인(bless) 전에 지난 런의 지문만 운영 작업 폴더에 뽑는다
 #                                     (판정 · 사건 · 상태 무변경, 이미 있는 묶음은 건너뜀, 지금 판정 중인 런은 거부)
+#     dqwatch.sh --daqscan --from R1 --to R2
+#                                     읽기 전용 : 런 범위의 TCB 로그에서 DRAM 정렬 · USB 오류 · 런 시작 pedestal 표
 #     dqwatch.sh --install-cron       운영 디렉터리에서만. '*/5' 회차 + '7 9 * * *' 요약
 #
 #  ★ 죽지 않는다. 종료코드는 언제나 0. 알림을 부를 때는 잠금 fd 9 를 닫는다 (12-24 faultwatch 사고).
@@ -109,6 +111,7 @@ while [ $# -gt 0 ]; do
       --confirmed) A_CONFIRMED=1; shift ;;
       --replay)    MODE=replay; shift ;;
       --seed)      MODE=seed; shift ;;
+      --daqscan)   MODE=daqscan; shift ;;
       --run)       need "$@"; A_RUN=$2; shift 2 ;;
       --from)      need "$@"; A_FROM=$2; shift 2 ;;
       --to)        need "$@"; A_TO=$2; shift 2 ;;
@@ -116,7 +119,7 @@ while [ $# -gt 0 ]; do
       --group)     need "$@"; A_GROUP=$2; shift 2 ;;
       --install-cron) INSTALL=1; shift ;;
       --force-dir) FORCE_DIR=1; shift ;;
-      -h|--help)   sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      -h|--help)   sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *)           echo "모르는 옵션 : $1" >&2; exit 0 ;;
    esac
 done
@@ -345,6 +348,11 @@ if [ "$MODE" = replay ]; then
 fi
 
 # ---- 상태 보기 -----------------------------------------------------------
+if [ "$MODE" = daqscan ]; then
+   is_int "${A_FROM:-x}" && is_int "${A_TO:-x}" || { echo "--daqscan 은 --from R1 --to R2 가 필요하다"; exit 0; }
+   python3 "$JUDGE" daqscan --from "$A_FROM" --to "$A_TO"
+   exit 0
+fi
 if [ "$MODE" = status ]; then
    echo "dqwatch 상태  $(date '+%F %T')   ($DQDIR)"
    if [ ! -r "$WORK/state" ]; then echo "  상태 파일 없음 -- 아직 한 번도 안 돌았다 (crontab -l 로 cron 확인)"; fi

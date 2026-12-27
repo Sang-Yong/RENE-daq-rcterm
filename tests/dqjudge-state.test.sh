@@ -9,6 +9,8 @@ J=${DQJUDGE:-$REPO/tools/dqwatch/dqjudge.py}
 T=$(mktemp -d "${TMPDIR:-/tmp}/dqjudge-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
+# 런 QA 의 바깥 자료는 기본으로 끈다 (운영 DB · DAQ 로그 · 현장 기록 · 부팅 시각을 읽지 않게). [22] 가 따로 켠다
+export DQWATCH_DB=$T/none.db DQWATCH_DAQLOG_ROOTS=none FIELDLOG_FILE=$T/none.fieldlog DQWATCH_BTIME=0
 ok()  { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
@@ -356,5 +358,91 @@ else
 fi
 
 echo
+
+echo "[22] 런 QA 보고 (dq_runqa) : 개입 뒤 첫 런이면 OK 여도 보낸다, DAQ 로그 줄 (D5 · D6)"
+DL=$T/daqlog; mkdir -p "$DL/RAW_log" "$DL/RAW_log.old001" "$DL/flat"
+tcblog() {   # tcblog 경로 aligned fail fadcped(4) sadcbase
+   local f=$1 al=$2 fa=$3 i
+   : > "$f"
+   for ((i=0;i<al;i++)); do echo "DRAM($i) is aligned, delay = 5, bitslip = 0" >> "$f"; done
+   for ((i=0;i<fa;i++)); do echo "Fail to align DRAM($i)!" >> "$f"; done
+   printf '+++++++++++ FADC PEDESTALS ++++++++++++\n  [mid=3]  %s  \n+++++++++++ FADC PEDESTALS ++++++++++++\n' "$4" >> "$f"
+   printf '+++++++++++ SADC PEDESTALS ++++++++++++\n  [mid=65]  \n' >> "$f"
+   for i in $(seq 1 30); do printf 'ch%02d = %4d  ' $i $(( $5 + i )); [ $((i%8)) -eq 0 ] && echo; done >> "$f"
+   printf '\n+++++++++++ SADC PEDESTALS ++++++++++++\n' >> "$f"
+}
+mkdb() {     # mkdb 경로 "runnum|stime|etime|onlbit" ...
+   local db=$1; shift; rm -f "$db"
+   sqlite3 "$db" 'create table runcatalog (runnum integer primary key, stime text, etime text, onlbit integer);'
+   local r a b c d ce; for r in "$@"; do IFS='|' read -r a b c d <<< "$r"; ce=NULL; [ -n "$c" ] && ce="'$c'"
+      sqlite3 "$db" "insert into runcatalog values ($a, '$b', $ce, $d);"; done
+}
+qafresh() {  # qafresh 런 시작 cfgid : QA 3 묶음, 새 W
+   R=$1; fresh 'dqwatch_qa_groups = 3'
+   printf 'run=%s\nstart=%s\ncfgid=%s\nmthrsm=4\npids=11,12\ngroup=1\nconfig=/x/%s.config\n' $R $2 $3 $3 > "$W/runinfo/$R.env"
+}
+rqd() { local d; d=$(grep '^dq_runqa' "$EV" | tail -1 | cut -f4); echo "${d:-/dev/null}"; }
+okrun() { local i; for i in 0 1 2; do grp $i $i F:0:f_tail=$OK F:1:f_tail=$OK; done; jg "$((START+4000))"; }
+FL=$T/fieldlog.tsv
+tcblog "$DL/RAW_log/TCB_009001.log" 8 0 "3919  3942  3936  3911" 440
+export DQWATCH_DAQLOG_ROOTS=$DL:$DL/flat DQWATCH_DB=$T/rc.db FIELDLOG_FILE=$FL
+mkdb $T/rc.db "9000|2027-01-15 08:00:00|$(date -d @$((START-60)) '+%F %T')|1"
+: > "$FL"
+qafresh 9001 $START cfA; okrun
+chk "개입 없음 · DAQ 로그 OK -> dq_runqa 없음" "[ \$(nev dq_runqa) -eq 0 ]"
+chk "runqa.tsv : OK · DAQ 로그 NA:ped (pedestal 기준 없음) · 개입 -" "grep -qP '^9001\t.*\tOK\t-\tNA:ped\t-\$' $W/runqa.tsv"
+# 현장 작업 기록 한 줄 (런 시작 30 분 전) -> OK 여도 보낸다
+printf '%s\t%s\tfieldlog\tcable\tsykim\t9001\tPMT 33 케이블 재체결\n' $((START-1800)) "$(date -d @$((START-1800)) '+%F %T')" > "$FL"
+qafresh 9001 $START cfA; okrun
+chk "현장 작업 뒤 첫 런 -> dq_runqa 한 통 (판정 OK)" "[ \$(nev dq_runqa) -eq 1 ]"
+chk "본문 : 개입 줄 · 판정 OK · DAQ 로그 줄 · 움직인 지표 표" "d=\$(rqd); grep -qF '[field]' \$d && grep -qF 'PMT 33 케이블 재체결' \$d && grep -qF '판정 : OK' \$d && grep -qF 'is aligned 8 / 8' \$d && grep -qF '가장 많이 움직인 지표' \$d"
+chk "runqa.tsv 7 째 칸 = field" "grep -qP '\tfield\$' $W/runqa.tsv"
+chk "사건 줄의 머리 : run 9001 런 QA : OK (개입 뒤 첫 런)" "grep -qF 'run 9001 런 QA : OK (개입 뒤 첫 런)' $EV"
+: > "$FL"
+# DRAM 미정렬 -> 개입 없어도 보낸다, ALARM
+tcblog "$DL/RAW_log.old001/TCB_009002.log" 0 8 "3919  3942  3936  3911" 440
+mkdb $T/rc.db "9001|x|$(date -d @$((START-60)) '+%F %T')|1"
+qafresh 9002 $START cfA; okrun
+chk "DRAM 0/8 (RAW_log.old001 에서 찾음) -> dq_runqa · ALARM · BAD:dram" "[ \$(nev dq_runqa) -eq 1 ] && grep -qP '^9002\t.*\tALARM\t-\tBAD:dram\t' $W/runqa.tsv"
+chk "본문 : ★ 불합격" "grep -qF '★ 불합격' \$(rqd)"
+# 로그 없음 -> 판정 못 함, 알림 없음
+qafresh 9003 $START cfA; mkdb $T/rc.db "9002|x|$(date -d @$((START-60)) '+%F %T')|1"; okrun
+chk "TCB 로그 없음 -> NA:log, 알림 없음" "[ \$(nev dq_runqa) -eq 0 ] && grep -qP '\tNA:log\t-\$' $W/runqa.tsv"
+# 직전 런 비정상 (onlbit 0, etime 없음) · 40 분 공백 · 그 사이 재부팅
+tcblog "$DL/flat/TCB_009004.log" 8 0 "3919  3942  3936  3911" 440
+mkdb $T/rc.db "9003|$(date -d @$((START-7200)) '+%F %T')||0"
+qafresh 9004 $START cfA; okrun
+chk "직전 런 비정상 -> dq_runqa [abnormal]" "[ \$(nev dq_runqa) -eq 1 ] && grep -qF '[abnormal]' \$(rqd)"
+mkdb $T/rc.db "9003|x|$(date -d @$((START-2400)) '+%F %T')|1"
+DQWATCH_BTIME=$((START-1200)) bash -c 'true'
+qafresh 9004 $START cfA; DQWATCH_BTIME=$((START-1200)); export DQWATCH_BTIME; okrun; export DQWATCH_BTIME=0
+chk "40 분 공백 + 재부팅 -> [gap] 과 [reboot]" "d=\$(rqd); grep -qF '[gap]' \$d && grep -qF '공백 40 분' \$d && grep -qF '[reboot]' \$d"
+mkdb $T/rc.db "9003|x|$(date -d @$((START-300)) '+%F %T')|1"
+qafresh 9004 $START cfA; okrun
+chk "5 분 공백 (문턱 10 분 아래) -> 알림 없음" "[ \$(nev dq_runqa) -eq 0 ]"
+# 설정(cfgid)이 바뀐 런 : 같은 W 에서 앞 런 다음
+tcblog "$DL/RAW_log/TCB_009010.log" 8 0 "3919  3942  3936  3911" 440
+tcblog "$DL/RAW_log/TCB_009011.log" 8 0 "3919  3942  3936  3911" 440
+mkdb $T/rc.db "9010|x|$(date -d @$((START-60)) '+%F %T')|1"
+qafresh 9010 $START cfA; okrun
+R=9011; printf 'run=9011\nstart=%s\ncfgid=cfB\nmthrsm=4\npids=11,12\ngroup=1\nconfig=/x/cfB.config\n' $((START+7200)) > "$W/runinfo/9011.env"
+for i in 0 1 2; do grp $i $i F:0:f_tail=0.33 F:1:f_tail=$OK; done
+python3 "$J" judge --work "$W" --params "$P" --metrics "$M" --run 9011 --events "$EV" --now $((START+12000)) > "$W/out.txt" 2>&1
+chk "cfgid 가 바뀐 첫 런 -> dq_runqa [config] cfA -> cfB" "[ \$(nev dq_runqa) -eq 1 ] && grep -qF 'cfgid cfA -> run 9011 cfgid cfB' \$(rqd)"
+chk "표에 '전 런 9010 끝' 값과 이번 런 값이 함께" "d=\$(rqd); grep -qF '전 런 9010 끝' \$d && grep -qE 'F:c0:f_tail +0.3 +0.3 \\(x0\\.0 O\\) +0.33 ' \$d"
+# pedestal 기준 승인 -> 벗어난 런
+tcblog "$DL/RAW_log/TCB_009020.log" 8 0 "3919  3942  3936  3911" 440
+tcblog "$DL/RAW_log/TCB_009021.log" 8 0 "3931  3942  3936  3911" 440
+qafresh 9020 $START cfA
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run 9020 --from 0 --to 0 --part ped --reason t > $T/bp.out 2>&1
+chk "bless --part ped : ref/ped.tsv 34 채널" "[ \$(grep -vc '^#' $W/ref/ped.tsv) -eq 34 ] && grep -qP '^ped_f0\t3919\t' $W/ref/ped.tsv && grep -qP '^ped_s30\t470\t' $W/ref/ped.tsv"
+R=9021; printf 'run=9021\nstart=%s\ncfgid=cfA\nmthrsm=4\npids=11,12\ngroup=1\n' $START > "$W/runinfo/9021.env"
+mkdb $T/rc.db "9020|x|$(date -d @$((START-60)) '+%F %T')|1"
+for i in 0 1 2; do grp $i $i F:0:f_tail=$OK F:1:f_tail=$OK; done; jg "$((START+4000))"
+chk "FADC ch0 pedestal +12 (허용 8) -> BAD:ped, 본문 F0 +12" "grep -qP '^9021\t.*\tBAD:ped\t' $W/runqa.tsv && grep -qF 'F0 +12' \$(rqd)"
+python3 "$J" daqscan --daqlog-roots "$DL:$DL/flat" --from 9000 --to 9030 > $T/scan.tsv
+chk "daqscan : 로그가 있는 런만 표로 (9001 9002 9004 9010 9011 9020 9021), 9002 aligned 0 fail 8" "[ \$(grep -vc '^#' $T/scan.tsv) -eq 7 ] && grep -qP '^9002\t[^\t]*\t0\t8\t' $T/scan.tsv && grep -qP '^9021\t[^\t]*\t8\t0\t0\t-\t-\t3931\t' $T/scan.tsv"
+export DQWATCH_DB=$T/none.db DQWATCH_DAQLOG_ROOTS=none FIELDLOG_FILE=$T/none.fieldlog
+
 echo "통과 $PASS / 실패 $FAIL"
 [ "$FAIL" -eq 0 ]

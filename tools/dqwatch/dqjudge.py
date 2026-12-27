@@ -31,7 +31,7 @@ INF = float('inf')
 
 HINTS = {
     'fbase':  'FADC 기준선이 흔들린다 -- 신호 케이블 접지·차폐·종단, FADC 입력단. 2026-06-14 PMT A 는 기준선 10~90 % 폭이 2 -> 12 ADC 였다 (CLAUDE.md 11.259)',
-    'fshape': 'FADC 파형 모양이 기준과 다르다 -- PMT 신호 경로(커넥터·케이블·종단·베이스). 가르는 법 : FADC 입력에서 A·B 케이블을 맞바꿔 일그러짐이 따라가는지 (11.259 · 11.260). 평균 파형은 증거 폴더의 wf_now.root 대 wf_ref.root',
+    'fshape': 'FADC 파형 모양이 기준과 다르다 -- PMT 신호 경로(커넥터·케이블·종단·베이스·접지). 같은 꼴이 서브런 경계에서 켜졌다 꺼지면 간헐 접촉이다 : 그 시각의 커넥터·케이블·접지·전원 작업을 먼저 확인할 것 (2026-06-14 PMT A 는 14:36 · 16:04 에 켜졌다 꺼진 뒤 19:41 부터 굳었다). 가르는 법 : FADC 입력에서 A·B 케이블을 맞바꿔 일그러짐이 따라가는지 (11.259 · 11.260 · 11.262). 일그러진 사건 몫은 f_dist, 평균 파형은 증거 폴더의 wf_now.root 대 wf_ref.root',
     'fgain':  'FADC 크기가 기준과 다르다 -- HV(GECO 채널 전압·전류), PMT 이득, 케이블. 의도한 변화면 --bless 로 사유를 남긴다',
     'sbase':  'SADC 기준선(비트 꺼진 사건)이 움직였다 -- 그 채널 케이블 접촉, pedestal (TCB 로그 SADC PEDESTALS)',
     'snoise': 'SADC 문턱 아래 신호/잡음이 늘었다 -- 접촉 잡음(12-19 ch13 PMT 33)·빛샘. 채널별 비트 꺼짐 S_ADC>50 비율 (chan_cmp.py, 11.248)',
@@ -143,6 +143,10 @@ class Work:
         self.sig_a = float(self.params.get('dqwatch_sigma_alarm', 5))
         # 한 이상 구간(OK 가 아닌 창이 이어지는 동안) 안의 ALARM 창 누적이 이만큼이면 선언 (연속이 아니어도)
         self.ep_alarms = int(self.params.get('dqwatch_episode_alarms', 3))
+        # 런 QA 의 DAQ 로그 줄 : pedestal 허용 차 (12-09~12-27 런 사이 흩어짐 FADC 최대 3 · SADC 최대 2, 야외 계절 이동 FADC 8 · SADC 4)
+        self.ped_tol_f = float(self.params.get('dqwatch_ped_tol_fadc', 8))
+        self.ped_tol_s = float(self.params.get('dqwatch_ped_tol_sadc', 6))
+        self.gap_interv_min = float(self.params.get('dqwatch_interv_gap_min', 10))
         if create:      # status · refstat 는 아무것도 만들지 않는다
             for d in ('fp', 'ref', 'runinfo', 'evidence'):
                 os.makedirs(os.path.join(self.w, d), exist_ok=True)
@@ -238,6 +242,19 @@ class Work:
             lines.append('%s\t%s\t%s\t%.6g\t%s\t%s\t%s\t%s\t%s' % (k[0], k[1], k[2], v['ref'], v['n'], v['status'], v.get('src', ''),
                                                            '-' if sg is None else '%.6g' % sg, v.get('nwin', '') or '-'))
         atomic_write(self.ref_file(cfgid), '\n'.join(lines) + '\n')
+
+    def load_ped(self):
+        """승인된 런 시작 pedestal (ref/ped.tsv : 채널 ped_f0.. / ped_s1.. \t 값 \t 출처)."""
+        r = {}
+        f = self.p('ref', 'ped.tsv')
+        if os.path.isfile(f):
+            for line in open(f):
+                c = line.rstrip('\n').split('\t')
+                if len(c) >= 2 and not line.startswith('#'):
+                    v = fnum(c[1])
+                    if v is not None:
+                        r[c[0]] = v
+        return r
 
     def acks(self, now):
         a = {}
@@ -483,6 +500,7 @@ def judge(a):
     items = {'dq_alarm': [], 'dq_resolved': [], 'dq_intermittent': []}
     qa_bad = [dict(key=x) for x in rs.get('qa_bad', [])]      # 런 QA 의 나쁜 열쇠는 회차를 넘어 모은다
     new_groups = sorted(g for g in fp if g > rs['last_group'] and 'B' in fp[g])
+    runqa_ev = None
     flags_lines, judged_lines, first_lines, count_lines, alert_lines, ep_lines, qa_lines = [], [], [], [], [], [], []
     ref_changed = False
     tl = None            # 이번 회차에 (조용하지 않게) 판정한 마지막 창 끝 시각 -- 재알림 기준
@@ -552,6 +570,8 @@ def judge(a):
                     k['na_since'] = buf[0][2]
                 cnt['NA'] = cnt.get('NA', 0) + 1      # 기준 없음 : 줄은 남기지 않는다 (status 에 ★)
                 continue
+            # 런마다 열쇠의 마지막 판정 (런 QA 보고의 '전 런 끝 대 이번 런' 표)
+            rs.setdefault('lastv', {})[key] = [v, round(mult or 0, 3), level, refv]
             k['na_since'] = 0
             k['last_judged'] = t1
             if not silent:
@@ -661,10 +681,19 @@ def judge(a):
             rs['ngroups'] += 1
         if rs['ngroups'] >= W.qa_groups and not rs.get('qa_done'):
             rs['qa_done'] = 1
-            worst = 'ALARM' if qa_bad else 'OK'
+            rs['qa_t'] = now
+            rs['qav'] = dict(rs.get('lastv', {}))
             keysbad = sorted(set(x['key'] for x in qa_bad))
-            qa_lines.append('%s\t%s\t%s\t%s\t%s' % (run, time.strftime('%F %T', time.localtime(now)), cfgid,
-                                                     worst, ','.join(keysbad) or '-'))
+            daq = daq_checks(W, a, run)
+            interv = interventions(W, a, st, run, ri, now)
+            daqbad = bool(daq and daq.get('bad'))
+            worst = 'ALARM' if (qa_bad or daqbad) else 'OK'
+            # 6 · 7 째 칸 : DAQ 로그 판정 (OK · BAD:<항목> · NA:<사유>) · 개입 종류 (; 구분, 없으면 -)
+            qa_lines.append('%s\t%s\t%s\t%s\t%s\t%s\t%s' % (run, time.strftime('%F %T', time.localtime(now)), cfgid,
+                                                         worst, ','.join(keysbad) or '-', daq_summary(daq),
+                                                         ';'.join(sorted(set(x[0] for x in interv))) or '-'))
+            if interv or daqbad:
+                runqa_ev = (run, ri, rs, interv, daq, sorted(set(x['key'] for x in qa_bad)), cref)
         rs['qa_bad'] = sorted(set(x['key'] for x in qa_bad)) if not rs.get('qa_done') else []
         if silent or gi <= tbl_upto:
             # 조용히 다시 판정한 묶음 : 상태 기계만 남기고 표 · 알림은 버린다 (이미 낸 것들이다).
@@ -674,6 +703,7 @@ def judge(a):
         if silent:
             for ev in items:
                 items[ev] = []
+            runqa_ev = None
     # 재알림 묶어 보내기 : 알림 중(접지 않은)인 열쇠 하나라도 재알림 시각이 되면, 알림 중인 열쇠 전부를 한 통에
     # 싣고 재알림 시각을 함께 맞춘다 (열쇠마다 따로 보내 하루에 수십 통이 되지 않게, 하루 최대 24/realert_h 통).
     if tl is not None:
@@ -702,7 +732,15 @@ def judge(a):
                 W.log('접어 둠(ack) %s %s' % (ev, x['key']))
         if lst:
             events.append(list(write_event(W, ev, run, lst, ri, now)))
+    if runqa_ev:
+        events.append(list(write_runqa_event(W, st, now, *runqa_ev)))
     st['runs'][run] = rs
+    # 열쇠별 마지막 판정은 이번 런과 바로 앞 런만 남긴다 (상태 파일이 런마다 자라지 않게)
+    keep = sorted([r for r in st['runs'] if str(r).isdigit()], key=int)[-2:]
+    for r in st['runs']:
+        if r not in keep:
+            st['runs'][r].pop('lastv', None)
+            st['runs'][r].pop('qav', None)
     if events:
         st['outbox'] = events
         W.save_state(st)
@@ -740,6 +778,215 @@ def fmtv(x, mode):
     if mode == 'rel':
         return '%.4g' % x
     return '%.4g' % x
+
+
+def db_row(a, sql, args=()):
+    """런 카탈로그 읽기 전용. 못 읽으면 None."""
+    dbp = getattr(a, 'db', None) or os.environ.get('DQWATCH_DB') or '/Data_ssd/runcatalog.db'
+    if not dbp or not os.path.isfile(dbp):
+        return None
+    try:
+        import sqlite3
+        con = sqlite3.connect('file:%s?mode=ro' % dbp, uri=True, timeout=5)
+        try:
+            return con.execute(sql, args).fetchone()
+        finally:
+            con.close()
+    except Exception:       # noqa : DB 가 잠겼거나 형식이 달라도 판정은 계속한다
+        return None
+
+
+def db_epoch(x):
+    if x is None or str(x).strip() == '':
+        return None
+    x = str(x).strip()
+    try:
+        return int(float(x)) if x.replace('.', '', 1).isdigit() else int(time.mktime(time.strptime(x[:19], '%Y-%m-%d %H:%M:%S')))
+    except (ValueError, OverflowError):
+        return None
+
+
+def boot_time():
+    e = os.environ.get('DQWATCH_BTIME')
+    if e is not None:
+        try:
+            return int(e)
+        except ValueError:
+            return 0
+    try:
+        for line in open('/proc/stat'):
+            if line.startswith('btime'):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return 0
+
+
+def interventions(W, a, st, run, ri, now):
+    """런 QA 때 '개입 뒤 첫 런' 인지 -> [(종류, 내용)]. 종류 = field · config · gap · abnormal · reboot."""
+    out = []
+    start = int(float(ri.get('start') or 0))
+    prevs = [r for r in st['runs'] if str(r).isdigit() and int(r) < int(run)]
+    prev = max(prevs, key=int) if prevs else None
+    since = (st['runs'][prev].get('qa_t') if prev else 0) or ((start if start > 0 else now) - 6 * 3600)
+    # 현장 작업 기록 (갈래 B 의 scripts/fieldlog.sh 가 쓴다. 없으면 빈 것)
+    fl = getattr(a, 'fieldlog', None) or os.environ.get('FIELDLOG_FILE') or W.params.get('fieldlog_file') or '/Data_ssd/LOG/fieldlog/fieldlog.tsv'
+    try:
+        for line in open(fl, errors='replace'):
+            if line.startswith('#') or not line.strip():
+                continue
+            c = line.rstrip('\n').split('\t')
+            if len(c) < 7:
+                continue
+            try:
+                ep = int(float(c[0]))
+            except ValueError:
+                continue
+            if (since < ep <= now) or c[5].strip() == str(run):
+                out.append(('field', '%s  %s/%s  %s  run %s : %s' % (c[1], c[2], c[3], c[4], c[5], c[6][:160])))
+    except OSError:
+        pass
+    if len([x for x in out if x[0] == 'field']) > 20:
+        f = [x for x in out if x[0] == 'field']
+        out = f[:10] + [('field', '... (현장 작업 기록 %d 줄 중 앞 10 · 뒤 10)' % len(f))] + f[-10:]
+    if prev:
+        pc = W.runinfo(prev).get('cfgid') or ''
+        cc = ri.get('cfgid') or ''
+        if pc and cc and pc != cc:
+            out.append(('config', '설정이 바뀌었다 : run %s cfgid %s -> run %s cfgid %s (%s)' % (prev, pc, run, cc, ri.get('config', '?'))))
+    row = db_row(a, 'select runnum, stime, etime, onlbit from runcatalog where runnum < ? order by runnum desc limit 1', (int(run),))
+    pend = None
+    if row:
+        pr, pst, pet, pob = row
+        pend = db_epoch(pet) or db_epoch(pst)
+        if pet in (None, '') or pob in (0, '0'):
+            out.append(('abnormal', '직전 런 %s 이 비정상으로 끝났다 (onlbit %s, etime %s)' % (pr, pob, pet if pet else '없음')))
+        e = db_epoch(pet)
+        if e and start > 0 and start - e > W.gap_interv_min * 60:
+            out.append(('gap', '직전 런 %s 끝 %s -> 이번 런 시작 %s : 공백 %.0f 분' % (pr, fmt_t(e), fmt_t(start), (start - e) / 60.0)))
+    bt = boot_time()
+    if bt > 0 and pend and pend < bt <= (start if start > 0 else now):
+        out.append(('reboot', '그 사이 PC 가 재부팅됐다 (부팅 %s)' % time.strftime('%F %T', time.localtime(bt))))
+    return out
+
+
+def daq_checks(W, a, run):
+    """런 QA 의 DAQ 로그 줄 -> {'tcb':경로, 'bad':[...], 'na':[...], 'lines':[...]} (로그 뿌리 'none' 이면 None)."""
+    roots = daqlog_roots(a)
+    if roots == ['none']:
+        return None
+    d = daqlog_info(roots, run)
+    res = {'tcb': d.get('tcb'), 'bad': [], 'na': [], 'lines': []}
+    if not d.get('tcb'):
+        res['na'].append('log')
+        res['lines'].append('DAQ 로그 : TCB_%06d.log 를 못 찾았다 -- DRAM · USB · pedestal 판정 못 함' % int(run))
+        return res
+    res['lines'].append('DAQ 로그 : %s' % d['tcb'])
+    if d.get('aligned') is None:
+        res['na'].append('dram')
+        res['lines'].append('  DRAM 정렬 : 판정 못 함 (FADC DRAM 줄이 없다 -- FADC 없는 설정이거나 부팅 실패)')
+    else:
+        b = d['aligned'] != 8 or (d.get('failalign') or 0) > 0
+        if b:
+            res['bad'].append('dram')
+        res['lines'].append('  DRAM 정렬 : is aligned %d / 8 · Fail to align %d  %s' % (d['aligned'], d.get('failalign') or 0, '★ 불합격' if b else 'OK'))
+    us = [(k, d.get(k)) for k in ('usb_tcb', 'usb_fadc', 'usb_sadc')]
+    tot = sum(v for k, v in us if v is not None)
+    if tot > 0:
+        res['bad'].append('usb')
+    res['lines'].append('  USB 오류 (LIBUSB|TIMEOUT|OVERFLOW) : ' + ' · '.join('%s %s' % (k[4:].upper(), '-' if v is None else v) for k, v in us)
+                        + ('  ★' if tot > 0 else '  OK'))
+    pref = W.load_ped()
+    chs = [k for k in sorted(d) if k.startswith('ped_')]
+    if not chs:
+        res['na'].append('ped')
+        res['lines'].append('  pedestal : 로그에 없다')
+    elif not pref:
+        res['na'].append('ped')
+        res['lines'].append('  pedestal : 기준 없음 (scripts/dqwatch.sh --bless --run <R> --part ped --from 0 --to 0 --reason ...)')
+    else:
+        badch, mx = [], {'f': 0, 's': 0}
+        for c in chs:
+            if c not in pref:
+                continue
+            dd = d[c] - pref[c]
+            t = 'f' if c.startswith('ped_f') else 's'
+            mx[t] = max(mx[t], abs(dd))
+            if abs(dd) > (W.ped_tol_f if t == 'f' else W.ped_tol_s):
+                badch.append('%s %+d' % (c[4:].upper(), dd))
+        if badch:
+            res['bad'].append('ped')
+        res['lines'].append('  pedestal 기준 대비 최대 차 : FADC %d (허용 %g) · SADC %d (허용 %g)%s' % (
+            mx['f'], W.ped_tol_f, mx['s'], W.ped_tol_s, ('  ★ ' + ', '.join(badch[:12])) if badch else '  OK'))
+    return res
+
+
+def daq_summary(daq):
+    if daq is None:
+        return '-'
+    if daq['bad']:
+        return 'BAD:' + ','.join(daq['bad'])
+    if daq['na']:
+        return 'NA:' + ','.join(daq['na'])
+    return 'OK'
+
+
+def write_runqa_event(W, st, now, run, ri, rs, interv, daq, qa_badkeys, cref):
+    ts = time.strftime('%Y%m%d-%H%M%S', time.localtime(now))
+    ed = W.p('evidence', '%s_dq_runqa_run%s' % (ts, run))
+    os.makedirs(ed, exist_ok=True)
+    daqbad = bool(daq and daq['bad'])
+    verdict = 'ALARM' if (qa_badkeys or daqbad) else 'OK'
+    why = []
+    if interv:
+        why.append('개입 뒤 첫 런')
+    if daqbad:
+        why.append('DAQ 로그 ' + ','.join(daq['bad']))
+    head = 'run %s 런 QA : %s (%s)' % (run, verdict, ' · '.join(why))
+    L = [head, '']
+    if interv:
+        L.append('개입 (직전 런 QA 이후) :')
+        for kind, txt in interv:
+            L.append('  [%s] %s' % (kind, txt))
+        L.append('')
+    L.append('판정 : %s -- 첫 %d 묶음의 판정 창%s' % (verdict, W.qa_groups,
+             (' 중 기준과 다른 열쇠 : ' + ' '.join(qa_badkeys)) if qa_badkeys else ' 이 모두 기준 안'))
+    if daq:
+        L.extend(daq['lines'])
+    L.append('')
+    # 기준 대비 가장 많이 움직인 지표 : 전 런 끝 대 이번 런 첫 묶음
+    prevs = [r for r in st['runs'] if str(r).isdigit() and int(r) < int(run)]
+    prev = max(prevs, key=int) if prevs else None
+    pv = (st['runs'][prev].get('lastv') or {}) if prev else {}
+    cur = rs.get('qav') or {}
+    rows = sorted(cur.items(), key=lambda kv: -(kv[1][1] or 0))[:12]
+    L.append('기준 대비 가장 많이 움직인 지표 (배수 = 벗어난 양 / 유효 경고폭) :')
+    L.append('  %-28s %10s %18s %18s' % ('열쇠', '기준', '전 런%s 끝' % (' ' + prev if prev else ''), '이번 런 첫 묶음'))
+    for key, v in rows:
+        p_ = pv.get(key)
+        L.append('  %-28s %10s %18s %18s' % (key, '-' if v[3] is None else '%.4g' % v[3],
+                 '-' if not p_ else '%.4g (x%.1f %s)' % (p_[0], p_[1], p_[2][0]),
+                 '%.4g (x%.1f %s)' % (v[0], v[1], v[2][0])))
+    nojud = {}
+    for key, k in st['keys'].items():
+        if k.get('run') == run and key not in cur:
+            pt, cid, met = key.split(':', 2)
+            nojud.setdefault((pt, met), []).append(cid)
+    if nojud:
+        L.append('')
+        L.append('판정 못 한 것 (표본이 모자라거나 기준 없음) :')
+        for (pt, met), ids in sorted(nojud.items()):
+            L.append('  %s %s : %d 개 (%s%s)' % (pt, met, len(ids), ' '.join(ids[:8]), ' ...' if len(ids) > 8 else ''))
+    cf = ri.get('cfgid') or ''
+    if cf and not any(v.get('status') != 'provisional' for v in cref.values()):
+        L.append('')
+        L.append('★ 새 설정(cfgid %s) : 승인된 기준이 없어 첫 %d 묶음으로 잠정 기준을 잡는다 (잠정 기준으로도 알람은 나간다).' % (cf, W.prov_n))
+        L.append('  사람이 확인하면 :  scripts/dqwatch.sh --bless --run %s --from <S> --to <E> --part cfg --reason "<사유>"' % run)
+    L.append('')
+    L.append('상태 : scripts/dqwatch.sh --status')
+    atomic_write(os.path.join(ed, 'detail.txt'), '\n'.join(L) + '\n')
+    msg = head if len(head) < 180 else head[:177] + '...'
+    return ('dq_runqa', run, msg, os.path.join(ed, 'detail.txt'))
 
 
 def write_event(W, ev, run, lst, ri, now):
@@ -842,6 +1089,112 @@ def write_event(W, ev, run, lst, ri, now):
         pass
     msg = head if len(head) < 180 else head[:177] + '...'
     return (ev, run, msg, os.path.join(ed, 'detail.txt'))
+
+
+# ---------------------------------------------------------------- DAQ 로그 (런 QA)
+
+import re
+
+USB_RE = re.compile(r'LIBUSB|TIMEOUT|OVERFLOW')
+
+
+def find_daqlog(roots, name):
+    """TCB/FADCDAQ/SADCDAQ 로그를 scripts/postrun.sh 의 find_tcblog 와 같은 순서로 찾는다.
+    roots = [로그 뿌리(/scratch/DAQ_LOG), ..., 평면 폴더(/Data_ssd/LOG)] -- 뿌리마다 RAW_log -> RAW_log.old<최신부터> -> 평면."""
+    for r in roots:
+        if not r or not os.path.isdir(r):
+            continue
+        c = os.path.join(r, 'RAW_log', name)
+        if os.path.isfile(c):
+            return c
+        try:
+            olds = sorted([d for d in os.listdir(r) if d.startswith('RAW_log.old')], reverse=True)
+        except OSError:
+            olds = []
+        for d in olds:
+            c = os.path.join(r, d, name)
+            if os.path.isfile(c):
+                return c
+        c = os.path.join(r, name)
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def parse_tcblog(path):
+    """-> dict : aligned(DRAM 정렬 줄 수) · failalign · usb_tcb · ped_f0..(FADC 런 시작 pedestal) · ped_s1..30 (SADC).
+    FADC DRAM 줄이 하나도 없으면 aligned/failalign 은 None (FADC 가 없는 설정)."""
+    d = {'aligned': 0, 'failalign': 0, 'usb_tcb': 0, 'dramlines': 0}
+    sec = ''
+    try:
+        f = open(path, errors='replace')
+    except OSError:
+        return None
+    for line in f:
+        if 'is aligned' in line and 'DRAM' in line:
+            d['aligned'] += 1
+            d['dramlines'] += 1
+        elif 'Fail to align' in line:
+            d['failalign'] += 1
+            d['dramlines'] += 1
+        if USB_RE.search(line):
+            d['usb_tcb'] += 1
+        if 'FADC PEDESTALS' in line:
+            sec = '' if sec == 'F' else 'F'
+            continue
+        if 'SADC PEDESTALS' in line:
+            sec = '' if sec == 'S' else 'S'
+            continue
+        if sec == 'F' and 'ped_f0' not in d:
+            nums = re.sub(r'\[mid=\s*\d+\]', ' ', line).split()
+            vals = [int(x) for x in nums if x.isdigit()]
+            for i, v in enumerate(vals):
+                d['ped_f%d' % i] = v
+        elif sec == 'S':
+            for ch, v in re.findall(r'ch(\d+)\s*=\s*(\d+)', line):
+                d.setdefault('ped_s%d' % int(ch), int(v))
+    f.close()
+    if d['dramlines'] == 0:
+        d['aligned'] = None
+        d['failalign'] = None
+    return d
+
+
+def daqlog_info(roots, run):
+    """런의 TCB(+ FADCDAQ · SADCDAQ) 로그 -> dict, 없으면 {'tcb': None}."""
+    r6 = '%06d' % int(run)
+    tcb = find_daqlog(roots, 'TCB_%s.log' % r6)
+    if not tcb:
+        return {'tcb': None}
+    d = parse_tcblog(tcb) or {}
+    d['tcb'] = tcb
+    for nm in ('FADCDAQ', 'SADCDAQ'):
+        fp_ = find_daqlog(roots, '%s_%s.log' % (nm, r6))
+        n = None
+        if fp_:
+            try:
+                n = sum(1 for line in open(fp_, errors='replace') if USB_RE.search(line))
+            except OSError:
+                n = None
+        d['usb_' + nm.lower()[:4]] = n
+    return d
+
+
+def daqlog_roots(a):
+    r = getattr(a, 'daqlog_roots', None) or os.environ.get('DQWATCH_DAQLOG_ROOTS') or '/scratch/DAQ_LOG:/Data_ssd/LOG'
+    return [x for x in r.split(':') if x]
+
+
+def daqscan(a):
+    """읽기 전용 : 런 범위의 TCB 로그 -> 표 (run tcb aligned failalign usb_tcb usb_fadc usb_sadc ped_f0..3 ped_s1..30)."""
+    roots = daqlog_roots(a)
+    cols = ['aligned', 'failalign', 'usb_tcb', 'usb_fadc', 'usb_sadc'] + ['ped_f%d' % i for i in range(4)] + ['ped_s%d' % i for i in range(1, 31)]
+    print('#run\tlog\t' + '\t'.join(cols))
+    for run in range(int(a.frm), int(a.to) + 1):
+        d = daqlog_info(roots, run)
+        if not d.get('tcb'):
+            continue
+        print('%d\t%s\t%s' % (run, d['tcb'], '\t'.join('-' if d.get(c) is None else str(d.get(c)) for c in cols)))
 
 
 # ---------------------------------------------------------------- 상태 · 요약
@@ -994,7 +1347,8 @@ def status(a):
         last = open(f).read().splitlines()[-3:]
         for ln in last:
             c = ln.split('\t')
-            print('  런 QA : run %s %s %s %s' % (c[0], c[1], c[3], c[4] if len(c) > 4 else ''))
+            print('  런 QA : run %s %s %s %s%s%s' % (c[0], c[1], c[3], c[4] if len(c) > 4 else '',
+                  (' · DAQ 로그 ' + c[5]) if len(c) > 5 else '', (' · 개입 ' + c[6]) if len(c) > 6 and c[6] != '-' else ''))
 
 
 def digest(a):
@@ -1052,10 +1406,14 @@ def bless(a):
     run = str(a.run)
     ri = W.runinfo(run)
     fp, nbad, first_bad = read_fp(W, run)
-    if not any(g.get('B') for g in fp.values()):
+    if a.part != 'ped' and not any(g.get('B') for g in fp.values()):
         print('★ fp/%s.tsv 에 묶음이 없다 -- 먼저 지문을 뽑을 것 : scripts/dqwatch.sh --seed --run %s --from %d --to %d' % (run, run, a.frm, min(a.to, 99999)))
         return
-    want = {'fadc': ('F',), 'sadc': ('S',), 'glob': ('G',), 'all': ('F', 'S', 'G'), 'cfg': ('F', 'S', 'G')}[a.part]
+    want = {'fadc': ('F',), 'sadc': ('S',), 'glob': ('G',), 'all': ('F', 'S', 'G'), 'cfg': ('F', 'S', 'G'), 'ped': ()}[a.part]
+    if a.part in ('glob', 'all', 'ped'):
+        bless_ped(W, a, run, now)
+        if a.part == 'ped':
+            return
     start = int(float(ri.get('start') or 0))
     items = {}
     for gi in sorted(fp):
@@ -1115,6 +1473,24 @@ def bless(a):
     print('BLESS %s %s : 열쇠 %d 개 (%s)' % (a.part, cfgid or 'persistent', changed, src))
 
 
+def bless_ped(W, a, run, now):
+    """그 런의 TCB 로그에서 런 시작 pedestal 을 읽어 ref/ped.tsv 로 (런 QA 의 pedestal 기준)."""
+    d = daqlog_info(daqlog_roots(a), run)
+    chs = [k for k in sorted(d) if k.startswith('ped_')]
+    if not chs:
+        print('기준 pedestal : run %s 의 TCB 로그(%s)에서 pedestal 을 못 읽었다 -- 그대로 둔다' % (run, d.get('tcb') or '없음'))
+        return
+    old = W.load_ped()
+    lines = ['#ch\tvalue\tsource']
+    for c in chs:
+        lines.append('%s\t%d\trun %s %s' % (c, d[c], run, d['tcb']))
+    os.makedirs(W.p('ref'), exist_ok=True)
+    atomic_write(W.p('ref', 'ped.tsv'), '\n'.join(lines) + '\n')
+    append(W.p('ref', 'bless.log'), '%s\t%s\tped\tpersistent\trun %s\tpedestal %d 채널 (전 %d)\t%s' % (
+        time.strftime('%F %T', time.localtime(now)), a.who, run, len(chs), len(old), a.reason))
+    print('기준 pedestal : run %s 의 %d 채널 -> %s' % (run, len(chs), W.p('ref', 'ped.tsv')))
+
+
 def ack(a):
     W = Work(a)
     s = a.until
@@ -1146,8 +1522,8 @@ def refstat(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('cmd', choices=['judge', 'status', 'digest', 'bless', 'ack', 'unack', 'refstat'])
-    ap.add_argument('--work', required=True)
+    ap.add_argument('cmd', choices=['judge', 'status', 'digest', 'bless', 'ack', 'unack', 'refstat', 'daqscan'])
+    ap.add_argument('--work', default=None)
     ap.add_argument('--params')
     ap.add_argument('--metrics')
     ap.add_argument('--run')
@@ -1155,14 +1531,20 @@ def main():
     ap.add_argument('--events')
     ap.add_argument('--from', dest='frm', type=int, default=0)
     ap.add_argument('--to', type=int, default=10 ** 9)
-    ap.add_argument('--part', choices=['fadc', 'sadc', 'glob', 'cfg', 'all'], default='all')
+    ap.add_argument('--part', choices=['fadc', 'sadc', 'glob', 'cfg', 'all', 'ped'], default='all')
+    ap.add_argument('--db', default=None)
+    ap.add_argument('--fieldlog', default=None)
     ap.add_argument('--reason', default='')
     ap.add_argument('--who', default=os.environ.get('USER', '?'))
     ap.add_argument('--key')
     ap.add_argument('--until')
     ap.add_argument('--hb')
+    ap.add_argument('--daqlog-roots', dest='daqlog_roots', default=None,
+                    help='DAQ 로그 뿌리 (: 구분, 기본 /scratch/DAQ_LOG:/Data_ssd/LOG)')
     ap.add_argument('--status', dest='status', default=None, help='bless : 기준 상태 표기 (기본 blessed, 예 confirmed)')
     a = ap.parse_args()
+    if a.cmd != 'daqscan' and not a.work:
+        ap.error('--work 가 필요하다')
     if a.cmd in ('judge', 'bless') and not a.run:
         ap.error('--run 이 필요하다')
     if a.cmd == 'bless' and not a.reason:
