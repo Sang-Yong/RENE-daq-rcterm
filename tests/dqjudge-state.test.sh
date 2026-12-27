@@ -440,6 +440,17 @@ for i in 0 1 2; do grp $i $i F:0:f_tail=0.33 F:1:f_tail=$OK; done
 python3 "$J" judge --work "$W" --params "$P" --metrics "$M" --run 9011 --events "$EV" --now $((START+12000)) > "$W/out.txt" 2>&1
 chk "cfgid 가 바뀐 첫 런 -> dq_runqa [config] cfA -> cfB" "[ \$(nev dq_runqa) -eq 1 ] && grep -qF 'cfgid cfA -> run 9011 cfgid cfB' \$(rqd)"
 chk "표에 '전 런 9010 끝' 값과 이번 런 값이 함께" "d=\$(rqd); grep -qF '전 런 9010 끝' \$d && grep -qE 'F:c0:f_tail +0.3 +0.3 \\(x0\\.0 O\\) +0.33 ' \$d"
+# 짧은 런 (1 묶음에 끝남, DRAM 0/8) : 다음 런을 판정할 때 있는 묶음으로 런 QA 를 마감한다 (4499 가 그랬다)
+tcblog "$DL/RAW_log/TCB_009030.log" 0 8 "3919  3942  3936  3911" 440
+tcblog "$DL/RAW_log/TCB_009031.log" 8 0 "3919  3942  3936  3911" 440
+mkdb $T/rc.db "9029|x|$(date -d @$((START-60)) '+%F %T')|1" "9030|x|$(date -d @$((START+300)) '+%F %T')|1"
+qafresh 9030 $START cfA; grp 0 0 F:0:f_tail=$OK F:1:f_tail=$OK; jg "$((START+300))"
+chk "1 묶음 런 : 아직 런 QA 줄 없음" "! grep -qP '^9030\t' $W/runqa.tsv"
+R=9031; printf 'run=9031\nstart=%s\ncfgid=cfA\nmthrsm=4\npids=11,12\ngroup=1\n' $((START+360)) > "$W/runinfo/9031.env"
+for i in 0 1 2; do grp $i $i F:0:f_tail=$OK F:1:f_tail=$OK; done; jg "$((START+4000))"
+chk "다음 런 판정 때 9030 런 QA 마감 : BAD:dram · short:1" "grep -qP '^9030\t.*\tALARM\t-\tBAD:dram\t.*\tshort:1\$' $W/runqa.tsv"
+chk "dq_runqa (9030) 본문 : 1 묶음만에 끝나" "grep '^dq_runqa' $EV | grep -qF 'run 9030 런 QA : ALARM' && grep -qF '1 묶음만에 끝나' \$(grep '^dq_runqa' $EV | grep -F 'run 9030' | tail -1 | cut -f4)"
+chk "9030 은 한 번만 마감 (9031 다시 판정해도 줄 1 개)" "jg \"\$((START+4100))\"; [ \$(grep -cP '^9030\t' $W/runqa.tsv) -eq 1 ]"
 # pedestal 기준 승인 -> 벗어난 런
 tcblog "$DL/RAW_log/TCB_009020.log" 8 0 "3919  3942  3936  3911" 440
 tcblog "$DL/RAW_log/TCB_009021.log" 8 0 "3931  3942  3936  3911" 440
@@ -450,7 +461,7 @@ R=9021; printf 'run=9021\nstart=%s\ncfgid=cfA\nmthrsm=4\npids=11,12\ngroup=1\n' 
 mkdb $T/rc.db "9020|x|$(date -d @$((START-60)) '+%F %T')|1"
 for i in 0 1 2; do grp $i $i F:0:f_tail=$OK F:1:f_tail=$OK; done; jg "$((START+4000))"
 chk "FADC ch0 pedestal +12 (허용 8) -> BAD:ped, 본문 F0 +12" "grep -qP '^9021\t.*\tBAD:ped\t' $W/runqa.tsv && grep -qF 'F0 +12' \$(rqd)"
-python3 "$J" daqscan --daqlog-roots "$DL:$DL/flat" --from 9000 --to 9030 > $T/scan.tsv
+python3 "$J" daqscan --daqlog-roots "$DL:$DL/flat" --from 9000 --to 9029 > $T/scan.tsv
 chk "daqscan : 로그가 있는 런만 표로 (9001 9002 9004 9010 9011 9020 9021), 9002 aligned 0 fail 8" "[ \$(grep -vc '^#' $T/scan.tsv) -eq 7 ] && grep -qP '^9002\t[^\t]*\t0\t8\t' $T/scan.tsv && grep -qP '^9021\t[^\t]*\t8\t0\t0\t-\t-\t3931\t' $T/scan.tsv"
 export DQWATCH_DB=$T/none.db DQWATCH_DAQLOG_ROOTS=none FIELDLOG_FILE=$T/none.fieldlog
 

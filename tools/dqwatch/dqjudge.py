@@ -531,6 +531,28 @@ def judge(a):
     new_groups = sorted(g for g in fp if g > rs['last_group'] and 'B' in fp[g])
     runqa_ev = None
     flags_lines, judged_lines, first_lines, count_lines, alert_lines, ep_lines, qa_lines = [], [], [], [], [], [], []
+    # 앞 런이 런 QA 묶음 수(3)를 못 채우고 끝났으면 (5 분 런 · 부팅 뒤 곧 닫힌 런 -- 4499 DRAM 0/8 이 그랬다)
+    # 새 런을 판정하기 전에 있는 묶음만으로 런 QA 를 마감한다. 8 째 칸 short:<묶음 수>
+    early_qa, early_lines = [], []
+    for pr in sorted([r for r in st['runs'] if str(r).isdigit() and int(r) < int(run)], key=int):
+        prs = st['runs'][pr]
+        if prs.get('qa_done') or prs.get('ngroups', 0) <= 0:
+            continue
+        prs['qa_done'] = 1
+        prs['qa_t'] = now
+        prs['qav'] = dict(prs.get('lastv', {}))
+        pri = W.runinfo(pr)
+        pcfg = pri.get('cfgid') or ''
+        pkeys = sorted(prs.get('qa_bad', []))
+        pdaq = daq_checks(W, a, pr)
+        pint = interventions(W, a, st, pr, pri, now)
+        pbad = bool(pdaq and pdaq.get('bad'))
+        early_lines.append('%s\t%s\t%s\t%s\t%s\t%s\t%s\tshort:%d' % (
+            pr, time.strftime('%F %T', time.localtime(now)), pcfg, 'ALARM' if (pkeys or pbad) else 'OK', ','.join(pkeys) or '-',
+            daq_summary(pdaq), ';'.join(sorted(set(x[0] for x in pint))) or '-', prs.get('ngroups', 0)))
+        if pint or pbad:
+            early_qa.append((pr, pri, prs, pint, pdaq, pkeys, W.load_ref(pcfg) if pcfg else {}))
+        prs['qa_bad'] = []
     ref_changed = False
     tl = None            # 이번 회차에 (조용하지 않게) 판정한 마지막 창 끝 시각 -- 재알림 기준
     gap_s = W.window_h * 3600
@@ -764,6 +786,8 @@ def judge(a):
                 W.log('접어 둠(ack) %s %s' % (ev, x['key']))
         if lst:
             events.append(list(write_event(W, ev, run, lst, ri, now)))
+    for ev_ in early_qa:
+        events.append(list(write_runqa_event(W, st, now, *ev_)))
     if runqa_ev:
         events.append(list(write_runqa_event(W, st, now, *runqa_ev)))
     st['runs'][run] = rs
@@ -784,7 +808,7 @@ def judge(a):
     W.save_state(st)
     for fn, lines in (('dq_flags.tsv', flags_lines), ('judged.tsv', judged_lines), ('firstjudge.tsv', first_lines),
                       ('counts.tsv', count_lines), ('alerts.tsv', alert_lines), ('episodes.tsv', ep_lines),
-                      ('runqa.tsv', qa_lines)):
+                      ('runqa.tsv', early_lines + qa_lines)):
         for ln in lines:
             append(W.p(fn), ln)
     for e in events:
@@ -981,7 +1005,9 @@ def write_runqa_event(W, st, now, run, ri, rs, interv, daq, qa_badkeys, cref):
         for kind, txt in interv:
             L.append('  [%s] %s' % (kind, txt))
         L.append('')
-    L.append('판정 : %s -- 첫 %d 묶음의 판정 창%s' % (verdict, W.qa_groups,
+    ng = rs.get('ngroups', W.qa_groups)
+    L.append('판정 : %s -- 첫 %d 묶음의 판정 창%s%s' % (verdict, min(ng, W.qa_groups),
+             (' (런이 %d 묶음만에 끝나 있는 것만으로 마감)' % ng) if ng < W.qa_groups else '',
              (' 중 기준과 다른 열쇠 : ' + ' '.join(qa_badkeys)) if qa_badkeys else ' 이 모두 기준 안'))
     if daq:
         L.extend(daq['lines'])
