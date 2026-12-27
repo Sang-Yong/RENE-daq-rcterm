@@ -292,3 +292,13 @@ faultwatch_lock_stuck_min = 30        # 잠금에 막혀 회차가 못 돌고 �
 #    (없으면 첫 회차가 journal 전체로 만들고 알리지 않는다). journal 은 frontend(wheel)가 읽을 수 있어야 한다.
 # ---------------------------------------------------------------------
 #minerwatch_login_users = frontend ojk cheong
+
+# ---------------------------------------------------------------------
+#  현장 작업 기록 · 바깥 감시용 요약 (scripts/fieldlog.sh · chainwatch, 2026-12-27, docs/ALARM.md 7 · 8)
+#    fieldlog_file      append-only 현장 작업 기록 (탭 7 열). 기본 /Data_ssd/LOG/fieldlog/fieldlog.tsv
+#    chain_summary_file chainwatch 가 회차마다 쓰는 바깥 감시용 한 파일 요약. 기본 <WATCHDOG_DIR>/summary.txt
+#    alarm_state        daq-alarm.sh 의 상태 파일 (summary 의 alarm= 이 읽는다). 기본 /Data/LOG/daq-alarm.state
+# ---------------------------------------------------------------------
+#fieldlog_file      = /Data_ssd/LOG/fieldlog/fieldlog.tsv
+#chain_summary_file = /Data_ssd/LOG/watchdog/summary.txt
+#alarm_state        = /Data/LOG/daq-alarm.state
