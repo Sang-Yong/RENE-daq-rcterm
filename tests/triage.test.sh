@@ -386,6 +386,12 @@ reset; run_tr
 check "증거의 ps 는 self/root/other 로만"         'awk "/^== 부하와 메모리/{f=1;next} /^== /{f=0} f" "$(lastout)/evidence.txt" | grep -qE "^(self|root|other) " && ! grep -qw "$(id -un)" "$(lastout)/evidence.txt"'
 check "증거 머리에 호스트 이름 없음"              '! grep -q "호스트 :" "$(lastout)/evidence.txt"'
 
+echo "[19] 예시 설정의 triage_events 가 daq-notify 기본 목록과 같다 (주석을 풀어도 빠지는 사건이 없게)"
+ex_ev=$(sed -n 's/^#triage_events[[:space:]]*=[[:space:]]*//p' "$DIR/config/notify.params.example" | head -1 | tr -s ' ' '\n' | sort | tr '\n' ' ')
+nt_ev=$(sed -n 's/^\[ -n "\$TG_EV" \] || TG_EV="\(.*\)"$/\1/p' "$NT" | head -1 | tr -s ' ' '\n' | sort | tr '\n' ' ')
+check "목록 일치 (${ex_ev:-없음})"                 '[ -n "$ex_ev" ] && [ "$ex_ev" = "$nt_ev" ]'
+check "보고성 사건(dq_runqa · dq_digest · dq_resolved · rotate)은 기본 목록에 없음" 'for e in dq_runqa dq_digest dq_resolved rotate sheetlog; do case " $nt_ev " in *" $e "*) false ;; esac; done'
+
 check "운영 자리 /Data_ssd/LOG/triage 를 건드리지 않음" '[ "$(ops_snap)" = "$OPS_BEFORE" ]'
 
 echo
