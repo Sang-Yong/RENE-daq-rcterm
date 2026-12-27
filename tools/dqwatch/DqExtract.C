@@ -2,11 +2,14 @@
 //   PRD 의 Event 트리만 읽는다 (분석 헤더 · RawObjs 를 include 하지 않는다). 파일을 쓰는 것은 평균 파형 ROOT 뿐.
 //   설계 : docs/superpowers/specs/2026-12-27-dqwatch-design.md  3.1   (시제품 /Data_ssd/LOG/harness/20261227_dq-retro/DqProbe.C)
 //
-// 인자 : run first last prddir group mthrsm wfdir refwf nmaxF [fdcut]
+// 인자 : run first last prddir group mthrsm wfdir refwf nmaxF [fdcut] [nchunk]
 //   묶음 g = sub / group.  first..last 안의 묶음마다 줄을 낸다 (묶음의 앞뒤가 범위 밖이면 범위 안 서브런만 센다)
 //   wfdir  ""   이면 평균 파형을 쓰지 않는다.  아니면 wfdir/g<묶음>.root (TH1F wf_c<채널>, 250 표본, 봉우리 = 1)
 //   refwf  ""   이면 f_shape 를 내지 않는다.  아니면 그 파일의 wf_c<채널> 과 견준 최대 차
 //   nmaxF       서브런마다 FADC 파형을 읽는 사건 상한 (나머지 사건은 SADC · 시각만 읽는다)
+//   nchunk      사건이 nmaxF 를 넘는 서브런에서 파형을 읽는 자리를 nchunk 개의 연속 덩어리(각 nmaxF/nchunk 사건)로
+//               서브런 전체에 같은 간격으로 편다 (결정적, 난수 없음). 사건이 nmaxF 이하면 전부 읽는다 (예전과 같다).
+//               예전 판은 앞 nmaxF 사건만 읽어 서브런 뒤쪽에서 생긴 일그러짐을 못 봤다 (2026-12-27 대조)
 //   fdcut       일그러진 사건의 꼬리 몫 컷 (f_dist = 사건별 꼬리 몫 > fdcut 인 사건의 몫, 기본 0.45)
 //
 // 출력 (탭 구분)
@@ -147,7 +150,7 @@ void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
 }  // namespace dqx
 
 void DqExtract(int run, int first, int last, const char* prddir, int group, int mthrsm,
-               const char* wfdir = "", const char* refwf = "", long nmaxF = 20000, double fdcut = 0.45) {
+               const char* wfdir = "", const char* refwf = "", long nmaxF = 20000, double fdcut = 0.45, int nchunk = 20) {
   using namespace dqx;
   if (fdcut > 0 && fdcut < 1) gFdCut = fdcut;
   if (group < 1) group = 1;
@@ -181,14 +184,30 @@ void DqExtract(int run, int first, int last, const char* prddir, int group, int 
     TBranch* bw[4] = {0, 0, 0, 0};
     for (int c = 0; c < 4; c++) {
       bw[c] = t->GetBranch(Form("F_Waveform_%d", c));
-      if (bw[c]) { t->SetBranchStatus(Form("F_Waveform_%d", c), nmaxF > 0 ? 1 : 0); t->SetBranchAddress(Form("F_Waveform_%d", c), &w[c]); }
+      // 파형 가지는 꺼 두고, 읽을 사건에서만 그 가지의 GetEntry 를 따로 부른다 (가지 상태를 사건마다 켜고 끄면
+      // 트리 캐시가 매번 다시 배워 2 배 넘게 느려졌다 -- 2026-12-27 실측)
+      //   주소는 가지를 켠 채 붙인다 (꺼 둔 채 붙이면 TBranchElement 의 ReadLeaves 가 설정되지 않아 GetEntry 가 죽는다)
+      if (bw[c]) { t->SetBranchStatus(Form("F_Waveform_%d", c), 1); t->SetBranchAddress(Form("F_Waveform_%d", c), &w[c]);
+                   if (t->GetEntries() > 0) bw[c]->GetEntry(0); t->SetBranchStatus(Form("F_Waveform_%d", c), 0); }
     }
     const Long64_t N = t->GetEntries();
     if (N == 0) G->nempty++;
+    // 파형을 읽는 사건 : N <= nmaxF 면 전부, 아니면 덩어리 nchunk 개를 같은 간격으로 (덩어리 j 는 [j*N/K, j*N/K + L))
+    const int K = (nmaxF > 0 && N > nmaxF) ? std::max(1, std::min<int>(nchunk, (int)nmaxF)) : 1;
+    const Long64_t L = (nmaxF > 0 && N > nmaxF) ? nmaxF / K : N;
+    auto inWF = [&](Long64_t i) -> bool {
+      if (nmaxF <= 0) return false;
+      if (N <= nmaxF) return true;
+      const Long64_t j = std::min<Long64_t>(K - 1, i * K / N);
+      const Long64_t s0 = j * N / K;
+      return i >= s0 && i < s0 + L;
+    };
+
     double tprev = -1; UInt_t trgprev = 0;
     for (Long64_t i = 0; i < N; i++) {
-      if (i == nmaxF) for (int c = 0; c < 4; c++) if (bw[c]) t->SetBranchStatus(Form("F_Waveform_%d", c), 0);
+      const bool want = inWF(i);
       t->GetEntry(i);
+      if (want) for (int c = 0; c < 4; c++) if (bw[c]) bw[c]->GetEntry(i, 1);   // getall=1 : 꺼 둔 가지도 읽는다
       G->nev++;
       if (evtype >= 1 && evtype <= 3) G->evt[evtype]++;
       double dt = 1e15;
@@ -229,7 +248,7 @@ void DqExtract(int run, int first, int last, const char* prddir, int group, int 
       }
       // ---- FADC ----
       G->nF = std::max(G->nF, std::min(nF, 4));
-      if (i >= nmaxF) continue;
+      if (!want) continue;
       double area[4] = {0, 0, 0, 0}; bool okp[4] = {false, false, false, false};
       for (int c = 0; c < std::min(nF, 4); c++) {
         if (!bw[c]) continue;

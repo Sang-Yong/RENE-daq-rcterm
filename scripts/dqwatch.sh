@@ -50,7 +50,7 @@ OPS_DIR=${DQWATCH_OPS_DIR:-/home/frontend/DAQ/RENE-daq-rcterm}
 
 DQDIR=/Data_ssd/LOG/dqwatch
 LAG=2; MAXGROUPS=60; NMAXF=20000; RATE_GROUP_HZ=200; GROUP_LOW=10; PRD_AGE=180; GAP_SKIP=30
-NOPROG_MAX=6; LOCK_STUCK_MIN=30; VMEM_KB=6000000; FDIST_CUT=0.45
+NOPROG_MAX=6; LOCK_STUCK_MIN=30; VMEM_KB=6000000; FDIST_CUT=0.45; WF_CHUNKS=20
 CONFIG_DIRS="/Data_ssd/CONFIG:/data/CONFIG:/scratch/CONFIG"
 RAW_ROOTS="/Data_ssd/RAW:/data/RAW:/scratch/RAW"
 TCBLOG_DIRS="/Data_ssd/LOG:/scratch/DAQ_LOG/RAW_log"
@@ -77,6 +77,7 @@ load_params() {
          dqwatch_lock_stuck_min) LOCK_STUCK_MIN=$v ;;
          dqwatch_vmem_kb)        VMEM_KB=$v ;;
          dqwatch_fdist_cut)      FDIST_CUT=$v ;;
+         dqwatch_wf_chunks)      WF_CHUNKS=$v ;;
          dqwatch_config_dirs)    CONFIG_DIRS=$v ;;
          dqwatch_raw_roots)      RAW_ROOTS=$v ;;
          *) : ;;
@@ -90,6 +91,8 @@ load_params "$PARAMS"
 [ -n "${DQWATCH_TCBLOG_DIRS:-}" ] && TCBLOG_DIRS=$DQWATCH_TCBLOG_DIRS
 [ -n "${DQWATCH_FDIST_CUT:-}" ] && FDIST_CUT=$DQWATCH_FDIST_CUT
 printf '%s' "$FDIST_CUT" | grep -qE '^0?\.[0-9]+$' || FDIST_CUT=0.45
+[ -n "${DQWATCH_WF_CHUNKS:-}" ] && WF_CHUNKS=$DQWATCH_WF_CHUNKS
+printf "%s" "$WF_CHUNKS" | grep -qE "^[1-9][0-9]*$" || WF_CHUNKS=20
 
 need() {
    if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#--}" != "$2" ]; then echo "옵션 $1 에 값이 필요하다" >&2; exit 0; fi
@@ -258,12 +261,12 @@ extract() {     # run first last prddir group mthrsm  -> 추출기 줄
    local run=$1 f=$2 t=$3 pd=$4 g=$5 m=$6 wfd="$WORK/wf/$1" ref=""
    [ -r "$WORK/ref/wf.root" ] && ref="$WORK/ref/wf.root"
    mkdir -p "$WORK/build" "$wfd" 2>/dev/null || return 0
-   if [ -n "$EXTRACT" ]; then $EXTRACT "$run" "$f" "$t" "$pd" "$g" "$m" "$wfd" "$ref" "$NMAXF" "$FDIST_CUT" 2> "$WORK/build/extract.log"; return 0; fi
+   if [ -n "$EXTRACT" ]; then $EXTRACT "$run" "$f" "$t" "$pd" "$g" "$m" "$wfd" "$ref" "$NMAXF" "$FDIST_CUT" "$WF_CHUNKS" 2> "$WORK/build/extract.log"; return 0; fi
    cmp -s "$MACRO" "$WORK/build/DqExtract.C" || cp -f "$MACRO" "$WORK/build/DqExtract.C" 2>/dev/null
    ( root_env; cd "$WORK/build" || exit 0
      ulimit -v "$VMEM_KB" 2>/dev/null
      nice -n 15 ionice -c2 -n7 root -l -b -q \
-        "DqExtract.C+($run,$f,$t,\"$pd\",$g,$m,\"$wfd\",\"$ref\",$NMAXF,$FDIST_CUT)" 2> "$WORK/build/extract.log" ) \
+        "DqExtract.C+($run,$f,$t,\"$pd\",$g,$m,\"$wfd\",\"$ref\",$NMAXF,$FDIST_CUT,$WF_CHUNKS)" 2> "$WORK/build/extract.log" ) \
      | grep -E '^(B|F|S|G|E|MISSING|ZOMBIE|NOTREE)[[:space:]]'
    return 0
 }

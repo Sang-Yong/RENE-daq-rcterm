@@ -352,6 +352,18 @@ if command -v root >/dev/null 2>&1 || [ -f /usr/local/bin/thisroot.sh ]; then
        "awk -v a='$fd0' -v b='$fd3' -v c='$fd31' 'BEGIN{exit !(a!=\"\" && a<0.02 && b>0.5 && c<0.05)}'"
    DQWATCH_FDIST_CUT=0.99 bash "$S" --replay --run 8001 --from 3 --to 3 --out "$R/wc" --group 1 > "$R/rc.out" 2>&1
    chk "DQWATCH_FDIST_CUT=0.99 -> 일그러진 ch0 f_dist 0" "awk -F'\t' '\$1==\"F\" && \$4==0 && \$5==\"f_dist\" && \$6==0' $R/wc/fp/8001.tsv | grep -q ."
+   # 서브런 뒤쪽 1/3 만 일그러진 파일 : 파형 상한(600) 보다 사건(2000)이 많으면 파형을 서브런 전체에 고르게 뽑는다.
+   #   옛 판은 앞 600 사건만 읽어 f_dist 0 이었다
+   mkdir -p "$R/raw/008002/PRD"; cp "$FX/007001.config" "$R/cfg/008002.config"
+   ( set +u; . /usr/local/bin/thisroot.sh >/dev/null 2>&1; cd "$R" && root -l -b -q "MakePrd.C+(\"$R/raw/008002/PRD/PRD_008002.00000.root\",0,3)" >/dev/null 2>&1 )
+   printf 'dqwatch_nmax_fadc = 600\n' > "$R/p600.params"
+   DQWATCH_PARAMS=$R/p600.params bash "$S" --replay --run 8002 --from 0 --to 0 --out "$R/wt" --group 1 > "$R/rt.out" 2>&1
+   fdt=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $6}' "$R/wt/fp/8002.tsv")
+   nt=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $7}' "$R/wt/fp/8002.tsv")
+   chk "뒤쪽 1/3 일그러짐 · 파형 상한 600 : f_dist 0.28~0.39 ($fdt), 읽은 사건 600 ($nt)" "awk -v x='$fdt' -v n='$nt' 'BEGIN{exit !(x>0.28 && x<0.39 && n==600)}'"
+   DQWATCH_PARAMS=/dev/null bash "$S" --replay --run 8002 --from 0 --to 0 --out "$R/wu" --group 1 > "$R/ru.out" 2>&1
+   fdu=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $6}' "$R/wu/fp/8002.tsv")
+   chk "사건이 상한 이하면 전부 읽음 : f_dist 0.33 근처 ($fdu)" "awk -v x='$fdu' 'BEGIN{exit !(x>0.32 && x<0.345)}'"
 else
    echo "  skip (ROOT 없음)"
 fi
