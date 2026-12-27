@@ -285,14 +285,19 @@ R6=""; isint "${RUN:-x}" && R6=$(printf '%06d' "$((10#$RUN))")
 daqlog() {   # $1 = TCB|FADCDAQ|SADCDAQ  -> 지금 런의 로그 경로 (없으면 빈 줄)
    local f
    [ -n "$R6" ] || return 0
-   for f in "$DAQLOG/${1}_$R6.log" "$RAWLOG/${1}_$R6.log" $(ls -1d "$RAWLOG".old* 2>/dev/null | sort -r | sed "s|\$|/${1}_$R6.log|"); do
+   #  옛 폴더(RAW_log.old*) 목록은 앞의 두 자리에 없을 때만 연다 -- /scratch 가 매달려도 지금 런은 /Data_ssd 에서 찾게
+   for f in "$DAQLOG/${1}_$R6.log" "$RAWLOG/${1}_$R6.log"; do
+      [ -r "$f" ] && { echo "$f"; return 0; }
+   done
+   for f in $(ls -1d "$RAWLOG".old* 2>/dev/null | sort -r | sed "s|\$|/${1}_$R6.log|"); do
       [ -r "$f" ] && { echo "$f"; return 0; }
    done
    return 0
 }
 cnt() { local n; n=$(grep -cE "$1" "$2" 2>/dev/null); echo "${n:-0}"; }
 USBPAT='LIBUSB_ERROR|TIMEOUT|OVERFLOW'
-facts() {
+facts_early() {
+   #  /scratch 에 닿지 않는 사실 -- 증거 머리와 함께 먼저 쓴다 (저장소가 매달려도 scratch_mounted · storage_ping 이 남게)
    local now hbage fa sa al fl ut uf us tt ysec dm
    now=$(date +%s)
    echo "FACT event=$EVENT"
@@ -310,21 +315,6 @@ facts() {
    else
       echo "FACT hb_age_s=-"; echo "FACT rate_zero=unknown"; echo "FACT run_young=unknown"
    fi
-   if [ -n "$TCBL" ]; then
-      al=$(cnt 'is aligned' "$TCBL"); fl=$(cnt 'Fail to align' "$TCBL"); tt=$(cnt 'USB3TCB(Write|Read).*TIMEOUT' "$TCBL")
-      echo "FACT tcb_aligned=$al"; echo "FACT tcb_fail_align=$fl"
-      if [ "$al" -ge 8 ] && [ "$fl" -eq 0 ]; then echo "FACT dram_ok=yes"; echo "FACT dram_fail=no"
-      elif [ "$al" -gt 0 ] || [ "$fl" -gt 0 ]; then echo "FACT dram_ok=no"; echo "FACT dram_fail=yes"
-      else echo "FACT dram_ok=unknown"; echo "FACT dram_fail=unknown"; fi
-      [ "$tt" -ge 3 ] && echo "FACT tcb_timeout=yes" || echo "FACT tcb_timeout=no"
-   else
-      echo "FACT dram_ok=unknown"; echo "FACT dram_fail=unknown"; echo "FACT tcb_timeout=unknown"
-   fi
-   ut=0; uf=0; us=0
-   [ -n "$TCBL" ] && ut=$(cnt "$USBPAT" "$TCBL"); [ -n "$FADL" ] && uf=$(cnt "$USBPAT" "$FADL"); [ -n "$SADL" ] && us=$(cnt "$USBPAT" "$SADL")
-   echo "FACT usb_err_tcb=$ut"; echo "FACT usb_err_fadc=$uf"; echo "FACT usb_err_sadc=$us"
-   [ $((ut+uf+us)) -gt 0 ] && echo "FACT usb_err_any=yes" || echo "FACT usb_err_any=no"
-   [ "$uf" -gt 0 ] && echo "FACT usb_err_fadc_any=yes" || echo "FACT usb_err_fadc_any=no"
    for b in 0547:1502@fadc 0547:1501@tcb 0547:1503@sadc; do
       if timeout 5 lsusb -d "${b%@*}" >/dev/null 2>&1; then echo "FACT lsusb_${b#*@}=yes"; else echo "FACT lsusb_${b#*@}=no"; fi
    done
@@ -352,21 +342,40 @@ facts() {
       echo "FACT dq_channel=${ch:--}"
    fi
 }
+facts_daq() {
+   #  DAQ 로그에 기대는 사실 (옛 로그는 /scratch 에 있을 수 있다 -- 머리 · 앞 사실 뒤에 쓴다)
+   local ut uf us tt al fl
+   if [ -n "$TCBL" ]; then
+      al=$(cnt 'is aligned' "$TCBL"); fl=$(cnt 'Fail to align' "$TCBL"); tt=$(cnt 'USB3TCB(Write|Read).*TIMEOUT' "$TCBL")
+      echo "FACT tcb_aligned=$al"; echo "FACT tcb_fail_align=$fl"
+      if [ "$al" -ge 8 ] && [ "$fl" -eq 0 ]; then echo "FACT dram_ok=yes"; echo "FACT dram_fail=no"
+      elif [ "$al" -gt 0 ] || [ "$fl" -gt 0 ]; then echo "FACT dram_ok=no"; echo "FACT dram_fail=yes"
+      else echo "FACT dram_ok=unknown"; echo "FACT dram_fail=unknown"; fi
+      [ "$tt" -ge 3 ] && echo "FACT tcb_timeout=yes" || echo "FACT tcb_timeout=no"
+   else
+      echo "FACT dram_ok=unknown"; echo "FACT dram_fail=unknown"; echo "FACT tcb_timeout=unknown"
+   fi
+   ut=0; uf=0; us=0
+   [ -n "$TCBL" ] && ut=$(cnt "$USBPAT" "$TCBL"); [ -n "$FADL" ] && uf=$(cnt "$USBPAT" "$FADL"); [ -n "$SADL" ] && us=$(cnt "$USBPAT" "$SADL")
+   echo "FACT usb_err_tcb=$ut"; echo "FACT usb_err_fadc=$uf"; echo "FACT usb_err_sadc=$us"
+   [ $((ut+uf+us)) -gt 0 ] && echo "FACT usb_err_any=yes" || echo "FACT usb_err_any=no"
+   [ "$uf" -gt 0 ] && echo "FACT usb_err_fadc_any=yes" || echo "FACT usb_err_fadc_any=no"
+}
 
 # ---- 증거 묶음 ------------------------------------------------------
 #  ★ 이 함수 전체가 triage_evidence_timeout(90 s) 아래에서 돈다 (아래 timeout bash -c). /scratch 를 보는 ls · grep · [ -r ]
 #    가 NFS hard 무응답에 매달려도 잠금을 쥔 채 영원히 서 있지 않는다 (검토 B3)
 collect_evidence() {
-TCBL=$(daqlog TCB); FADL=$(daqlog FADCDAQ); SADL=$(daqlog SADCDAQ)
 {
    echo "# 1 차 진단 증거 묶음 (scripts/triage.sh, 읽기 전용으로 모음)"
    echo "사건 : $EVENT   런 : ${RUN:--}   시각 : $(date '+%F %T %Z')"
    [ -n "$MSG" ] && echo "알림 내용 : $MSG" | scrub
    echo
    echo "== 사실 (규칙 판정용) =="
-   facts | scrub
-   echo
+   facts_early | scrub
 } > "$EV"
+TCBL=$(daqlog TCB); FADL=$(daqlog FADCDAQ); SADL=$(daqlog SADCDAQ)
+{ facts_daq | scrub; echo; } >> "$EV"
 if [ -r "$OUT/detail.in" ]; then
    section "알림에 붙은 상세" 12000 "cat $(q "$OUT/detail.in")"
 fi
@@ -409,7 +418,7 @@ isint "$EV_TIMEOUT" || EV_TIMEOUT=90; [ "$EV_TIMEOUT" -ge 5 ] || EV_TIMEOUT=5
 CENV=$OUT/.collect.env
 { declare -p EVENT RUN R6 MSG OUT EV HB SUPLOG RCLOG DAQLOG RAWLOG USBREC_DIR NOTIFY_LOG_SRC THRLOG STATUS_DIR DMESG_CMD \
              DMESG_RECENT_CMD STORAGE_IP SCRATCH FIELDLOG DB USBPAT SCRUB_ARGS
-  declare -f scrub section q isint daqlog cnt facts collect_evidence; } > "$CENV" 2>/dev/null
+  declare -f scrub section q isint daqlog cnt facts_early facts_daq collect_evidence; } > "$CENV" 2>/dev/null
 #  환경 파일은 export 하지 않는다 (상태 스크립트에 이 이름들이 새지 않게). 잠금 fd 8 도 넘기지 않는다
 timeout -k 5 "$EV_TIMEOUT" bash -c '. "$1" && collect_evidence' _ "$CENV" </dev/null >/dev/null 2>&1 8>&-
 EV_RC=$?

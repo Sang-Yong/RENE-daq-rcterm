@@ -335,15 +335,21 @@ SH
 chmod +x "$T/slowbin/ls"
 printf 'mail_to = x@y.z\ntriage_evidence_timeout = 6\n' > "$T/p6"
 reset; rm -f "$T/slow.calls"; t0=$(date +%s)
-PATH="$T/slowbin:$PATH" SLOW_CALLS="$T/slow.calls" TRIAGE_RAWLOG="$T/hang/RAW_log" "$TR" --params "$T/p6" --event chain_down --run 4502 >/dev/null 2>&1
+#  런 4999 : /Data_ssd 쪽(DAQLOG)에 로그가 없는 런이라 옛 폴더(RAW_log.old*) 목록을 연다 = 매달리는 길 (4502 는 DAQLOG 에서 찾아 /scratch 에 안 닿는다)
+PATH="$T/slowbin:$PATH" SLOW_CALLS="$T/slow.calls" TRIAGE_RAWLOG="$T/hang/RAW_log" "$TR" --params "$T/p6" --event chain_down --run 4999 >/dev/null 2>&1
 dt=$(( $(date +%s) - t0 )); O=$(lastout)
 check "느린 ls 가 정말 불렸다"                   '[ -s "$T/slow.calls" ]'
 check "전체 20 s 안에 끝남 (${dt} s)"             '[ "$dt" -lt 20 ]'
 check "meta evidence_timeout=yes"                'grep -q "^evidence_timeout=yes" "$O/meta"'
+check "매달려도 앞 사실이 남음 (scratch_mounted · storage_ping · hb_age_s)" 'grep -q "^FACT scratch_mounted=" "$O/facts.txt" && grep -q "^FACT storage_ping=" "$O/facts.txt" && grep -q "^FACT hb_age_s=" "$O/facts.txt"'
+check "매달려도 증거 머리가 남음"                'grep -q "^# 1 차 진단 증거 묶음" "$O/evidence.txt"'
 check "증거에 '증거 수집 시간 초과'"              'grep -q "증거 수집 시간 초과" "$O/evidence.txt"'
 check "그래도 메일 1"                             '[ "$(nml)" = 1 ]'
 check "잠금이 풀려 있다"                          'flock -n "$T/triage/.lock" true'
 sleep 1; check "매달린 sleep 이 남지 않음"        '! ps -eo args= | grep -qx "sleep 25"'
+reset; rm -f "$T/slow.calls"
+PATH="$T/slowbin:$PATH" SLOW_CALLS="$T/slow.calls" TRIAGE_RAWLOG="$T/hang/RAW_log" "$TR" --params "$T/p6" --event chain_down --run 4502 >/dev/null 2>&1
+check "지금 런(4502)은 /Data_ssd 에서 찾아 옛 폴더 목록을 열지 않음" '! grep -q . "$T/slow.calls" 2>/dev/null'
 
 echo "[16] --status : 잠금을 쥔 프로세스와 시간"
 reset; mkdir -p "$T/triage"; ( exec 7>"$T/triage/.lock"; flock 7; sleep 4 ) & hp=$!; sleep 0.5
