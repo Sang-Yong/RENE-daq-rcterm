@@ -502,14 +502,21 @@ scripts/usb-recover.sh --dry-run --force-power-cycle      # 계획만. PDU·usbr
 ```
 daq-notify.sh <사건>  ->  알람 · 메일(또는 큐)  ->  (triage_enable = 1 이고 사건이 triage_events 에 있으면)
                           setsid scripts/triage.sh 를 뒤에서 띄우고 곧바로 돌아온다 (부른 쪽의 잠금 fd 를 넘기지 않는다)
-triage.sh  1 증거 evidence.txt   읽기 전용 명령만 · 절마다 크기 상한 · 전체 120 kB · 명령마다 timeout
-                                  메일 주소 -> <주소>, 비밀(password · token · secret ...) 줄은 버림.
+triage.sh  0 운영 표식          운영 사본이 아니면(ops-guard) 첫머리에서 끝 -- 잠금 · state.tsv · Claude · 메일 전부 없음
+                                  (daq-notify 도 그 사본에서는 띄우지 않는다). 시험용 우회는 DAQ_ALLOW_NONOPS=1 하나뿐
+           1 증거 evidence.txt   읽기 전용 명령만 · 절마다 크기 상한 · 전체 120 kB · 명령마다 timeout ·
+                                  ★ 수집 전체 triage_evidence_timeout(90 s) -- 넘으면 모은 것까지 + '증거 수집 시간 초과'
+                                  메일 주소 -> <주소>, 비밀(password · token · secret ...) 줄은 버림. 바깥(Claude)으로 나가므로
+                                  홈 경로의 계정 -> ~, 호스트 이름 -> <host>, 사설 주소(10.x · 192.168.x · 172.16~31.x · fe80::) -> <addr>,
+                                  ps 의 계정 열은 self · root · other 로만. 런 번호 · 오류 문자열 · 수치는 그대로
                                   notify.params · pdu.params · HV 계정 파일은 읽지 않는다. HV 크레이트에 접속하지 않는다
            2 규칙 rules.txt      tools/triage/rules.tsv (사건 글롭 · 증거 정규식 · 문장). 처방은 플레이북 · CLAUDE.md 10 에 있는 것만
-           3 서술 claude.txt     Claude Code CLI : -p --safe-mode --tools "" --strict-mcp-config --no-session-persistence
-                                  --output-format json --max-budget-usd 1 --model sonnet --effort low, cwd = 산출 폴더(저장소 밖)
+           3 서술 claude.txt     Claude Code CLI : -p --safe-mode --tools "" --strict-mcp-config --disable-slash-commands
+                                  --no-session-persistence --output-format json --max-budget-usd 0.50 --model sonnet --effort low,
+                                  cwd = 산출 폴더(저장소 밖)
                                   프롬프트 = tools/triage/prompt.md(역할 · 형식) + playbook.md(처방 발췌) + 규칙 + 증거
-           4 메일 mail.txt       책임자에게만. 제목 "1 차 진단 : <사건> run <R> — <한 줄 결론>". SMTP 실패면 로컬 큐
+           4 메일 mail.txt       책임자에게만. 제목 "1 차 진단 : <사건> run <R> — <한 줄 결론>" -- 결론은 60 자 · 제목 110 자에서
+                                  문자 단위로 자르고 제어 문자(CR 포함)를 지운다 (로캘 무관). SMTP 실패면 로컬 큐
 ```
 
 **왜 이 옵션인가 (2026-12-27 실측, CLI 2.1.339, 구독 로그인)**
@@ -531,10 +538,23 @@ triage.sh  1 증거 evidence.txt   읽기 전용 명령만 · 절마다 크기 �
 먼저 손으로 한 번 :
 
 ```bash
-scripts/triage.sh --event dq_alarm --run <R> --dry-run          # 증거 · 규칙만 (Claude · 메일 0 회, 상태 안 남김)
+scripts/triage.sh --event dq_alarm --run <R> --dry-run          # 증거 · 규칙만 (Claude · 메일 0 회. 운영 자리에 폴더 · 잠금 · 상태를 안 만들고, 임시 증거는 끝에 지움)
 scripts/triage.sh --event dq_alarm --run <R> --no-mail          # Claude 까지, 메일은 안 보냄
 scripts/daq-notify.sh dq_alarm --run <R> --msg 시험 --dry-run    # '[DRY] 1 차 진단 : …' 줄이 보이면 연결된 것
-scripts/triage.sh --status
+scripts/triage.sh --status                                       # 잠금을 쥔 프로세스와 쥔 시간도 보인다
+some-command | scripts/triage.sh --scrub                         # 증거와 같은 거르기만 (점검용)
 ```
+
+**예산 기본 0.50 달러의 근거** : `--max-budget-usd` 는 사후 상한이다 -- 넘는 순간 CLI 가 결과를 버리고, 이미 쓴 돈은 그대로다
+(표본 1a : 예산 1.00 에 실제 1.27 달러). 그래서 '이 값까지만 쓴다' 가 아니라 '이 값을 넘으면 결과를 버린다' 로 읽는다.
+sonnet + low 의 실측이 0.13~0.14 달러라 0.50 은 3.5 배 여유이고, 모델 기본(생각 토큰이 많은 판)으로 잘못 바뀌었을 때
+1 달러를 넘기 전에 끊는다. 하루 비용 상한 산술은 '12 회 × 실제 비용(예산 초과면 그 초과분까지)' 으로 볼 것.
+
+**알려진 한계 (2026-12-27 검토)**
+- 진단이 도는 동안 온 두 번째 사건(예 : restart 직후 recovery_failed)은 잠금(flock -n)에 막혀 진단 없이 지나간다(triage.log 에 '건너뜀' 한 줄).
+  본 알림은 그대로 나간다.
+- `triage_mail_to` 를 expert 나 both 로 바꾸면 전문가 목록으로도 간다. 기본은 routine(책임자만)이고 운영 값도 그렇게 둔다.
+- 예산은 사후 상한이다 (위).
+- 증거 수집이 시간 초과로 끊기면 그 뒤 절은 없다 -- 메일 본문의 증거 폴더에서 '증거 수집 시간 초과' 줄을 볼 것.
 
 시험 `tests/triage.test.sh` (가짜 Claude · 가짜 메일기 · 가짜 알람, 운영 로그 · 큐 · 산출 폴더 무접촉).
