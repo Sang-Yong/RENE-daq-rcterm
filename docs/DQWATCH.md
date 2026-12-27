@@ -79,6 +79,8 @@ scripts/dqwatch.sh --bless --run 4501 --from 0 --to 719 --part sadc --reason "�
 scripts/dqwatch.sh --seed --run 4500 --from 0 --to 719      # 지난 런의 지문만 뽑는다 (판정 · 사건 · 상태 무변경, 지금 판정 중인 런은 거부)
 ```
 
+**추출기를 바꾼 뒤 같은 구간을 다시 승인할 때.** `--seed` 는 `fp/<런>.tsv` 에 이미 있는 묶음을 건너뛴다 ('새로 뽑은 묶음 0'). 그대로 승인하면 옛 추출기의 지문으로 기준이 찍히고 새 지표(예 : `f_dist`)의 기준은 생기지 않는다. 먼저 작업 폴더의 `fp/<런>.tsv` 와 `wf/<런>` 을 옆으로 옮기고(같은 파일시스템 안 이름 바꾸기, 예 `fp/4230.tsv.old-extractor`) `--seed` 한 다음, 새 지표 줄이 생겼는지(`grep -c f_dist fp/<런>.tsv` 가 0 보다 큼) 확인하고 `--bless` 한다.
+
 `--confirmed` 를 붙이면 기준 상태가 `confirmed`(확정)로 남는다 (아니면 `blessed`). `--part ped` 는 그 런의 TCB 로그에서 런 시작 pedestal(FADC 4 · SADC 30)을 읽어 `ref/ped.tsv` 로 승인한다 (`--part glob` · `all` 에도 함께 — 런 QA 의 pedestal 기준).
 
 **처음 켤 때** 기준이 없으면 런을 넘는 지표는 판정하지 않고 `--status` 에 ★ 로 보인다. 가동 하루 안에 정상 구간을 골라 `--part sadc` · `--part glob` · `--part cfg` (메인 검출기를 다시 켜면 `--part fadc`) 를 승인할 것.
@@ -110,6 +112,7 @@ scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (�
   ★ **누적 3 에는 시간 상한이 없다.** 구간은 OK 창이나 6 시간 넘는 판정 공백(NA)이 와야만 닫히므로, 그 둘 없이 WARN 으로 이어지면 며칠 떨어진 ALARM 창 3 개로도 선언되고, 메일의 시작 시각은 그 구간의 첫 알람 창이다 (검토 재현 : ALARM · WARN 1400 창 · ALARM · WARN 1400 창 · ALARM -> 47 시간 뒤 한 통, 시작 47 시간 전). 경고와 알람 경계를 오가며 오래 이어지는 이상을 잡으려는 의도다.
 - **런 QA (새 런의 첫 3 묶음)** : 판정 창과 함께 DAQ 로그를 본다 — TCB 로그(뿌리 `/scratch/DAQ_LOG` · `/Data_ssd/LOG` · `/scratch/LOG` 마다 `RAW_log` → `RAW_log.old*` → 평면 순, `DQWATCH_DAQLOG_ROOTS` 로 바꾼다)의 DRAM `is aligned` 8 · `Fail to align` 0, TCB/FADCDAQ/SADCDAQ 의 USB 오류(LIBUSB|TIMEOUT|OVERFLOW) 0, 런 시작 pedestal 이 `ref/ped.tsv` 와 FADC 8 · SADC 6 안(`dqwatch_ped_tol_*`; 12-09~27 런 사이 흩어짐 FADC 최대 3 · SADC 최대 2, 야외 계절 이동 FADC 8 · SADC 4). 로그가 없으면 '판정 못 함'. `runqa.tsv` 6 · 7 열 = DAQ 로그 판정(OK · BAD:<항목> · NA:<사유>) · 개입 종류. 런이 QA 묶음 수(3)를 못 채우고 끝나면(짧은 확인 · 부팅 뒤 곧 닫힌 런, 예 4499 DRAM 0/8) 다음 런을 판정할 때 있는 묶음으로 마감하고 8 열에 `short:<묶음 수>` 를 적는다.
 - **개입 뒤 첫 런 (`dq_runqa`)** : 직전 런 QA 이후 현장 작업 기록(`/Data_ssd/LOG/fieldlog/fieldlog.tsv`, `FIELDLOG_FILE` · `fieldlog_file`, 형식 `epoch⇥시각⇥출처⇥종류⇥누가⇥런⇥내용`) · 설정(cfgid) 변경 · 10 분 넘는 공백 · 직전 런 비정상 종료(DB onlbit 0 또는 etime 없음) · 그 사이 재부팅 중 하나라도 있거나 DAQ 로그가 불합격이면 **판정이 OK 여도** 런 QA 보고를 보낸다 : 개입 줄 · 판정 · DAQ 로그 줄 · 기준 대비 가장 많이 움직인 지표(전 런 끝 대 이번 런 첫 묶음) · 판정 못 한 것 · 잠정 기준이면 승인 명령.
+  개입으로 세는 창은 **직전 런의 런 QA 시각부터 지금까지**다. 그래서 직전 런의 QA 뒤에 찍힌 자동 줄 하나(멈춤 파일 생김/지움, 감시자 정지/시작, 재부팅, usb-recover · PDU · NOTICE 의 실제 동작)도 다음 런을 '개입 뒤 첫 런' 으로 만들어 보고가 한 통 나간다. 평범한 24 시간 로테이션은 감시자를 내리지 않으므로 자동 줄이 없다.
 - **재알림 묶음** : 알림 중인(접지 않은) 열쇠 하나라도 6 시간이 되면 알림 중인 열쇠 전부를 한 통에 싣고 재알림 시각을 함께 맞춘다 (하루 최대 4 통).
 - **못 읽은 PRD** : 없음 · 깨짐 · Event 트리 없음은 `g_unread`(묶음 안 몫, 경고 0.2 · 알람 0.5, 파일 5 개 이상)에 잡힌다. 한 회차의 묶음이 전부 못 읽은
   것이면 진전 없음으로 세어 6 회 연속이면 `dqwatch_stuck`.
@@ -137,6 +140,7 @@ scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (�
 
 - 중앙값 지표를 이은 창은 가중 평균 근사다.
 - 이상 구간 판정은 6 시간 넘는 판정 공백에서 끊는다(옛 연속 규칙과 같다). 판정 못 함(NA) 창은 구간을 닫지도 잇지도 않는다.
+- **약한 전조 하나를 내주었다.** 설정이 바뀌어 자동으로 잡힌 잠정 기준에는 흩어짐 바닥을 걸지 않고, 선언은 연속 알람 창 또는 한 구간 안 알람 누적으로만 한다. 그 결과 run 4474 의 12-05 02:57 에 시작한 약한 흔적(옛 규칙은 03:57 에 `g_nlow` 를 선언, 한 시간 뒤 스스로 사라짐)은 새 규칙에서 선언되지 않고 짧은 이상(`dq_intermittent`) 줄로만 남는다. 실제 고장의 선언(13:37)은 두 규칙이 같다 — 약 10 시간 이른 경보 하나를 내준 것이다 (retro2 소급 비교).
 - 런 QA 의 '직전 런' 은 DB 의 바로 앞 runnum 이다 — 확인 런(--no-db)은 DB 에 없어 보이지 않는다.
 - **짧은 손 작업은 현장 작업 기록이 있어야 개입으로 잡힌다.** 멈춘 지 10 분(`dqwatch_interv_gap_min`) 안에 손으로 다시 시작한 런은 설정 변경 · 직전 런 비정상 종료 · 현장 작업 기록이 없으면 개입 뒤 첫 런으로 보지 않는다 (실DB 확인 : 12-08 22:34~22:42 재초기화 run 4480 · 23:45~23:53 HV off/on run 4481, 각 8 분, 개입 없음). 그런 런도 기준과 다르면 새 런 알림(dq_alarm)은 그대로 나간다. 손으로 만졌으면 `scripts/fieldlog.sh add --kind … --what …` 를 남길 것.
 - **DAQ 로그 뿌리가 두 곳에 따로 있다.** 런 QA 의 DRAM · USB · pedestal 은 판정기의 `DQWATCH_DAQLOG_ROOTS`(기본 `/scratch/DAQ_LOG` · `/Data_ssd/LOG` · `/scratch/LOG`)를, dqwatch.sh 의 MTHRSM 대체 읽기는 `TCBLOG_DIRS`(기본 `/Data_ssd/LOG` · `/scratch/DAQ_LOG/RAW_log`)를 본다. 로그 자리를 옮기면 둘 다 고칠 것 (기능 결함은 아니다).
