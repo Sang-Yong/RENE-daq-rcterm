@@ -32,6 +32,7 @@ scripts/dqwatch.sh   cron */5 진입점 + 09:07 요약.  회차를 정상으로 
 |---|---|---|
 | FADC 채널 | `f_base` `f_base_w` `f_brms` | 처음 20 표본 평균의 중앙값 · 10~90 % 폭 · 처음 100 표본 RMS (앞 사건과 12 µs 넘게 떨어진 사건) |
 | | `f_es` `f_tail` `f_pkd` `f_w50` | pulse(진폭 300~2500) 사건의 끝−처음 기준선 · 꼬리 몫 · 앞 가장자리→봉우리 · 절반 높이 폭 |
+| | `f_dist` | 꼬리 몫이 컷(`dqwatch_fdist_cut` 0.45)을 넘는 pulse 사건의 몫 — 일부 사건만 일그러질 때 중앙값(`f_tail`)보다 먼저 움직인다 |
 | | `f_shape` | 평균 규격화 파형과 기준 파형(`ref/wf.root`)의 최대 차 |
 | | `f_sat` `f_lowbase` `f_pulse_hz` `f_amp_q50` | 포화 몫 · 기준선 낮은 사건 몫 · pulse 율 · 진폭 중앙값 |
 | 전체 | `f_echo` `f_bal` | 메아리(앞 사건 뒤 1.5~3 µs) 몫 · 타겟 전하 몫 A/(A+B) |
@@ -49,6 +50,19 @@ scripts/dqwatch.sh   cron */5 진입점 + 09:07 요약.  회차를 정상으로 
 
 창을 이을 때 몫(fraction)은 표본 가중 평균(정확), 율은 합/시간 합(정확), 중앙값은 표본 가중 평균(근사 — 분포가 안정하면 맞다).
 
+### 허용폭의 근거 (2026-12-27 인수인계 반영)
+
+| 지표 | 경고 / 알람 | 근거 (실측) |
+|---|---|---|
+| `f_tail` | +0.015 −0.04 / 0.08 | 정상 0.304~0.317 (run 4223 · 4224 · 4228 · 4230), 일그러짐 0.581~0.628 (4231 sub 1249~1296 · 4232 sub 10~17 · 4234~), 어중간 +0.01~0.03 (11.262 ②) |
+| `f_dist` | +0.02 / 0.05 | 사건 하나 꼬리 몫 분포 (DqExtract 정의, 진폭 300~2500, 앞 사건과 12 µs 넘게) : run 4230 sub 0~599 ch0 1/50/99 % = 0.204/0.313/0.399, 0.45 초과 0.0039 · 4231 sub 1249~1295 ch0 0.534/0.581/0.625, 0.45 초과 0.996. ch1 은 두 구간 모두 0.0026~0.0027 |
+| `s_off50` | +0.05 / 0.15 | PMT 33 평소 0.02~0.05, 재발 0.15~0.60 (11.262 ③), PMT 7 기준선 드나듦 ×5.7~12.9 |
+| `s_tofs` | ±30 / ±80 ns | 동굴 지연 채널 +201~+222 ns, 정상 −3~+1 ns (11.247) |
+| `g_nlow` | 0.002 / 0.01 | 정상 동굴 0.0029 Hz / 율 ~1.3 Hz, 12-05 고장 n≤5 36 Hz (11.246) |
+| 나머지 | 설계 출발값 | 설계 문서 3.1, 되돌려 보기(R1~R7, retro2)로 조정 |
+
+**정상 흔들림 바닥.** 기준을 승인할 때 기준 구간을 판정과 같은 창(같은 `minn` · 결합 · 6 시간 상한)으로 잘라 창 값의 **중앙값**을 기준으로, 창 값의 흔들림 σ = 1.4826 × MAD(창 5 개 이상일 때)를 기준 파일에 함께 남긴다 (`ref/*.tsv` 의 8 · 9 열 sigma · nwin, 옛 파일도 읽는다). 판정의 유효 경고폭 = max(고유 경고폭, 3σ), 유효 알람폭 = max(고유 알람폭, 5σ) (`dqwatch_sigma_warn` · `dqwatch_sigma_alarm`). 바닥이 고유 폭을 넘은 열쇠는 `judged.tsv` 11 · 12 열(유효 경고폭 · `floor`), 메일 '정상 흔들림 바닥' 줄, `--status` 알림 줄에 보인다. 표본이 적은 Type B `s_tag_med` 처럼 원래 흔들리는 열쇠가 고유 폭으로 거짓 알람을 내지 않게 하려는 것이다. (창 결합을 표본 가중 평균 대신 중앙값으로 바꾸는 것은 시험했으나 운영 지문 4483 · 4501 · 4502 에서 흔들림이 줄지 않아 — Type A 같음, Type B 는 키마다 엇갈림 — 그대로 두었다.)
+
 ## 3. 기준 (reference)
 
 - `ref/persistent.tsv` — 설정과 무관한 지표. 런 · 설정이 바뀌어도 이어진다. SADC 는 PMT ID 로 열쇠를 잡는다(설정의 PID 순서) — 케이블 순서가 바뀌면 PMT 를 따라간다.
@@ -65,6 +79,8 @@ scripts/dqwatch.sh --bless --run 4501 --from 0 --to 719 --part sadc --reason "�
 scripts/dqwatch.sh --seed --run 4500 --from 0 --to 719      # 지난 런의 지문만 뽑는다 (판정 · 사건 · 상태 무변경, 지금 판정 중인 런은 거부)
 ```
 
+`--confirmed` 를 붙이면 기준 상태가 `confirmed`(확정)로 남는다 (아니면 `blessed`). `--part ped` 는 그 런의 TCB 로그에서 런 시작 pedestal(FADC 4 · SADC 30)을 읽어 `ref/ped.tsv` 로 승인한다 (`--part glob` · `all` 에도 함께 — 런 QA 의 pedestal 기준).
+
 **처음 켤 때** 기준이 없으면 런을 넘는 지표는 판정하지 않고 `--status` 에 ★ 로 보인다. 가동 하루 안에 정상 구간을 골라 `--part sadc` · `--part glob` · `--part cfg` (메인 검출기를 다시 켜면 `--part fadc`) 를 승인할 것.
 
 ## 4. 운용 명령
@@ -78,6 +94,7 @@ scripts/dqwatch.sh --unack S:P33:s_off50
 scripts/dqwatch.sh --digest                    # 일일 요약 (cron 09:07, 잠금을 최대 10 분 기다린다)
 scripts/dqwatch.sh --seed --run R [--from S --to E] [--group N]   # bless 전에 지난 런 지문만 뽑기
 scripts/dqwatch.sh --replay --run 4478 --out /tmp/dq-4478 [--from S --to E] [--group N]   # 되돌려 보기 (운영 상태 · 알림 무접촉)
+scripts/dqwatch.sh --daqscan --from 4200 --to 4502   # 읽기 전용 : TCB 로그의 DRAM 정렬 · USB 오류 · 런 시작 pedestal 표
 scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (작업 클론은 거부)
 ```
 
@@ -89,6 +106,9 @@ scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (�
 
 - **연속** : 알람 창이 연속 3 개(경고폭 2.5 배를 넘으면 2 개, 새 런의 첫 3 묶음은 2 개)여야 `dq_alarm`. 그 사이의 **판정 못 함(NA · 기준 없음) 창은
   연속을 끊지 않는다.** 다만 알람 창 사이 공백이 `dqwatch_window_h`(6 시간)를 넘으면 끊는다 — 몇 시간 떨어진 알람 창을 이어 붙이지 않는다.
+- **이상 구간(episode)** : 비-OK 창(WARN · ALARM)이 이어지는 동안 한 구간이다 — WARN 은 구간을 닫지 않고 OK 창만 닫는다. 구간 안 ALARM 창이 연속 3 개이거나 **누적 3 개**(`dqwatch_episode_alarms`, 사이에 WARN 이 끼어도)면 선언한다. 누적으로 선언하면 메일에 '경고~알림 경계에 걸쳐 이어진다 : ALARM n 창 · WARN m 창 · OK 0' 줄이 붙는다. 선언 없이 OK 로 닫힌 구간만 짧은 이상이고, 24 시간에 2 번이면 `dq_intermittent`.
+- **런 QA (새 런의 첫 3 묶음)** : 판정 창과 함께 DAQ 로그를 본다 — TCB 로그(`RAW_log` → `RAW_log.old*` → 평면 → `/Data_ssd/LOG` 순, postrun 의 find_tcblog 와 같다)의 DRAM `is aligned` 8 · `Fail to align` 0, TCB/FADCDAQ/SADCDAQ 의 USB 오류(LIBUSB|TIMEOUT|OVERFLOW) 0, 런 시작 pedestal 이 `ref/ped.tsv` 와 FADC 8 · SADC 6 안(`dqwatch_ped_tol_*`; 12-09~27 런 사이 흩어짐 FADC 최대 3 · SADC 최대 2, 야외 계절 이동 FADC 8 · SADC 4). 로그가 없으면 '판정 못 함'. `runqa.tsv` 6 · 7 열 = DAQ 로그 판정(OK · BAD:<항목> · NA:<사유>) · 개입 종류.
+- **개입 뒤 첫 런 (`dq_runqa`)** : 직전 런 QA 이후 현장 작업 기록(`/Data_ssd/LOG/fieldlog/fieldlog.tsv`, `FIELDLOG_FILE` · `fieldlog_file`, 형식 `epoch⇥시각⇥출처⇥종류⇥누가⇥런⇥내용`) · 설정(cfgid) 변경 · 10 분 넘는 공백 · 직전 런 비정상 종료(DB onlbit 0 또는 etime 없음) · 그 사이 재부팅 중 하나라도 있거나 DAQ 로그가 불합격이면 **판정이 OK 여도** 런 QA 보고를 보낸다 : 개입 줄 · 판정 · DAQ 로그 줄 · 기준 대비 가장 많이 움직인 지표(전 런 끝 대 이번 런 첫 묶음) · 판정 못 한 것 · 잠정 기준이면 승인 명령.
 - **재알림 묶음** : 알림 중인(접지 않은) 열쇠 하나라도 6 시간이 되면 알림 중인 열쇠 전부를 한 통에 싣고 재알림 시각을 함께 맞춘다 (하루 최대 4 통).
 - **못 읽은 PRD** : 없음 · 깨짐 · Event 트리 없음은 `g_unread`(묶음 안 몫, 경고 0.2 · 알람 0.5, 파일 5 개 이상)에 잡힌다. 한 회차의 묶음이 전부 못 읽은
   것이면 진전 없음으로 세어 6 회 연속이면 `dqwatch_stuck`.
@@ -106,6 +126,7 @@ scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (�
 | `dq_intermittent` | 책임자 | 짧은 이상(알람 1~2 창)이 24 시간에 2 번. 굳기 전의 간헐 고장일 수 있다 — 커넥터 · 케이블 접촉부터 |
 | `dq_digest` | 책임자 | 읽기. 첫 두 줄 = 수집 상태(heartbeat · 감시자, 멈춤 파일이 있으면 ★ 줄과 제목 '(수집 서 있음 · hold N 시간)'). 판정 못 함 줄이 길면 기준 승인 또는 허용폭 · minn 점검. **오지 않는 날은 감시가 멎은 것** |
 | `dqwatch_stuck` | 책임자 | `--status` · `build/extract.log` · 잠금 보유 프로세스 |
+| `dq_runqa` | 책임자 (소리 없음) | 개입 뒤 첫 런의 보고. 판정 OK · DAQ 로그 OK 면 할 일 없다. DRAM 0/8 이면 usbreset 2 회 + 확인 런. 새 설정이면 본문의 `--bless --part cfg` |
 
 시운전 뒤 `dq_alarm` · `dq_resolved` 를 전문가 목록에 넣으려면 `config/notify.params` 의 `mail_expert_events` 에 더한다 (사용자 결정).
 
@@ -114,6 +135,8 @@ scripts/dqwatch.sh --install-cron              # 운영 디렉터리에서만 (�
 ## 6. 한계 (1 단계)
 
 - 중앙값 지표를 이은 창은 가중 평균 근사다.
+- 이상 구간 판정은 6 시간 넘는 판정 공백에서 끊는다(옛 연속 규칙과 같다). 판정 못 함(NA) 창은 구간을 닫지도 잇지도 않는다.
+- 런 QA 의 '직전 런' 은 DB 의 바로 앞 runnum 이다 — 확인 런(--no-db)은 DB 에 없어 보이지 않는다.
 - 옛 런이 끝나고 새 런으로 넘어갈 때 아직 안 닫힌 꼬리 묶음(postrun 이 늦게 쓰는 것)은 판정하지 않고 넘어갈 수 있다.
 - `fp/` · `wf/` · `judged.tsv` · `counts.tsv` 는 회전하지 않는다 (백로그). 실측 : 동굴 약 2 MB/일 (R6 8 일 fp 11 MB · wf 4.4 MB),
   메인 검출기 1 kHz(묶음 = 서브런 1 개) 약 25 MB/일 (재현 4231 21 묶음 fp 784 KB · wf 656 KB 에서 산술, 약 9 GB/년).
