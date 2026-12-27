@@ -585,7 +585,7 @@ scripts/fieldlog.sh --status                                                    
 |---|---|---|
 | chainwatch | 멈춤 파일이 생김 / 사라짐 (who = 파일 소유자, what = 파일 첫 줄 — 사유를 첫 줄에 적어 둘 것) | hold_set / hold_clear |
 | chainwatch | 재부팅을 처음 본 회차 | reboot |
-| chainwatch | 감시자가 사람 손으로 섰다고 처음 판정 / 다시 보임 | sup_stop / sup_start |
+| chainwatch | 감시자가 사람 손으로 섰다고(또는 --max-cycles · --dry-run 으로 스스로 끝났다고 — what 에 그렇게 적는다) 처음 판정 / 다시 보임 | sup_stop / sup_start |
 | usb-recover | usbreset · PDU 전원 재투입 · NOTICE 재설정 · 최종 성공/실패 | usbreset · power · notice · recover |
 | pdu-power | 손으로 부른 on / off / cycle (도중 실패도) | power |
 | NOTICE_CODE_RUN.sh | 손으로 부른 보드 재설정 (끝에서, 종료코드 그대로) | notice |
@@ -593,6 +593,10 @@ scripts/fieldlog.sh --status                                                    
 usb-recover 가 pdu-power · NOTICE 를 부를 때는 `PDU_POWER_NO_FIELDLOG=1` · `NOTICE_NO_FIELDLOG=1` 을 넘겨 한 줄만 남긴다.
 기록은 어떤 실패에도 부르는 쪽을 실패시키지 않고(5 초 상한, `--quiet` 는 늘 0), 운영 표식이 다른 저장소를 가리키는 사본은
 기록 파일을 따로 주지 않으면 운영 기록에 쓰지 않는다. **지난 줄은 고치지 않는다** — 틀렸으면 정정 줄을 하나 더 쓴다.
+
+**★ 손 작업의 정본은 hold 첫 줄의 사유 + `fieldlog.sh add` 다.** chainwatch 의 자동 줄은 그물일 뿐이다 — 5 분 회차로 보므로 한 회차 사이에 감시자를 세웠다 다시 띄우거나(문턱 변경의 보통 꼴) hold 를 5 분 안에 만들고 지우면 sup_stop/sup_start · hold_set/hold_clear 가 둘 다 안 남고, 게이트가 꺼진 동안 세운 감시자는 sup_stop 이 아니라 '멎음' 으로만 잡힌다. 기록 파일을 못 쓰면 그 회차의 자동 줄은 다시 시도하지 않는다. 손으로 만졌으면 직접 한 줄을 남길 것 (dqwatch 런 QA 가 그 줄로 '개입 뒤 첫 런' 을 안다, docs/DQWATCH.md).
+
+**★ 사유 · what 에 개인정보(이름 · 연락처 · 주소)를 적지 말 것.** hold 첫 줄과 daq-alarm 사유는 `summary.txt`(644, 바깥에서 읽는 파일)의 `hold_reason` · `alarm_reason` 에 200 자까지 그대로 실리고, fieldlog 의 what 은 1 차 진단 증거로 바깥(Claude)에 나간다. 누가 했는지는 who 칸(계정 이름)으로 충분하다.
 
 ## 9. 1 차 진단 메일 (scripts/triage.sh, 2026-12-27)
 
