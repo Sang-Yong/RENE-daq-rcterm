@@ -554,4 +554,41 @@ case "$ACT" in
       rm -f "$BODY" ;;
 esac
 
+# ---- 1 차 진단 (scripts/triage.sh, 2026-12-27) ----------------------
+#  본 알림을 보내거나 큐에 넣은 '뒤에' 뒤에서 띄우고 곧바로 돌아온다 -- 본 알림을 한 순간도 늦추지 않는다.
+#  triage_enable = 1 이고 사건이 triage_events 에 있을 때만. ★ 기본은 꺼짐 (pull 만으로 Claude 호출이 시작되면 안 된다).
+#  자식은 이 스크립트를 부른 쪽의 fd(특히 flock 잠금)를 물려받지 않는다 -- daq-alarm.sh 의 close_inherited_fds 와 같은 방식
+#  (12-25 faultwatch 가 알람 루프의 잠금 fd 상속으로 9 시간 50 분 멎었다). 상세 파일은 부른 쪽이 곧 지울 수 있어 사본을 넘긴다.
+#  키는 이 자리에서만 읽는다 (load_params 를 건드리지 않게). 도배 방지로 위에서 빠진 사건은 진단도 붙지 않는다.
+TRIAGE=${NOTIFY_TRIAGE:-$DIR/scripts/triage.sh}
+tg_param() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$PARAMS" 2>/dev/null | sed 's/#.*//; s/[[:space:]]*$//' | tail -1; }
+TG_EN=$(tg_param triage_enable)
+TG_EV=$(tg_param triage_events)
+[ -n "$TG_EV" ] || TG_EV="restart stale fatal recovery_failed no_events rate_low rate_high chain_down supervisor_down trigger_fault dq_alarm dq_intermittent watchdog_stale host_rebooted daq_idle disk_low"
+if [ "${TG_EN:-0}" = "1" ] && case " $TG_EV " in *" $EVENT "*) true ;; *) false ;; esac; then
+   if [ "$DRY" -eq 1 ]; then
+      echo "[DRY] 1 차 진단 : $TRIAGE --params $PARAMS --event $EVENT${RUN:+ --run $RUN}${MSG:+ --msg '$MSG'}${DETAIL:+ --detail-file <사본>}"
+   elif [ -x "$TRIAGE" ]; then
+      TG_DET=""
+      if [ -n "$DETAIL" ] && [ -r "$DETAIL" ]; then
+         TG_DET=$(mktemp /tmp/daq-triage-detail-XXXXXX 2>/dev/null) && cp "$DETAIL" "$TG_DET" 2>/dev/null || TG_DET=""
+      fi
+      TG_ARGS=(--params "$PARAMS" --event "$EVENT")
+      [ -n "$RUN" ] && TG_ARGS+=(--run "$RUN")
+      [ -n "$MSG" ] && TG_ARGS+=(--msg "$MSG")
+      [ -n "$TG_DET" ] && TG_ARGS+=(--detail-file "$TG_DET" --detail-owned)
+      (
+         for f in /proc/$BASHPID/fd/*; do
+            n=${f##*/}
+            case "$n" in 0|1|2|255|*[!0-9]*) continue ;; esac
+            eval "exec $n>&-" 2>/dev/null
+         done
+         exec setsid "$TRIAGE" "${TG_ARGS[@]}"
+      ) </dev/null >/dev/null 2>&1 &
+      log "1 차 진단 띄움 (pid $!) event=$EVENT run=${RUN:-?}"
+   else
+      log "WARN 1 차 진단 스크립트가 없다 ($TRIAGE)"
+   fi
+fi
+
 exit 0
