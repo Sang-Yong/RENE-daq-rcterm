@@ -413,6 +413,35 @@ def eff_widths(m, ref, sigma):
 SIGK = [3.0, 5.0]
 
 
+def widened(W, ref):
+    """승인된 기준(blessed · confirmed) 가운데 정상 흔들림 바닥이 폭을 넓힌 열쇠 -> [(열쇠, 고유 경고폭, 유효 경고폭, 배수)].
+    잠정 기준은 바닥을 안 쓰므로 빠진다."""
+    out = []
+    for k, r in sorted(ref.items()):
+        m = W.M.get(k[2])
+        if not m or r.get('status') == 'provisional':
+            continue
+        wu, wd, au, ad, fl = eff_widths(m, r['ref'], r.get('sigma'))
+        if not fl:
+            continue
+        w0 = max(m['warn_up'], m['warn_dn']) if m['warn_dn'] != INF else m['warn_up']
+        w1 = max(wu, wd) if wd != INF else wu
+        out.append(('%s:%s:%s' % k, w0, w1, w1 / w0 if w0 > 0 else float('inf')))
+    return out
+
+
+def recent_cfgids(W, st):
+    rs = sorted(st.get('runs', {}), key=lambda x: int(x))[-2:]
+    return sorted(set(c for c in (W.runinfo(r).get('cfgid') for r in rs) if c))
+
+
+def widened_line(W, cfgids):
+    n = len(widened(W, W.load_ref()))
+    for c in cfgids:
+        n += len(widened(W, W.load_ref(c)))
+    return '정상 흔들림 바닥이 폭을 넓힌 승인 열쇠 %d 개 (목록 : ref/bless.log 의 widen 줄)' % n
+
+
 def evaluate(m, v, ref, sigma=None):
     """-> (level, d, mult, fast, floored, warn_eff). level OK/WARN/ALARM/NA, d = 벗어난 양(모드 단위),
     mult = |d|/유효 경고폭, floored = 정상 흔들림 바닥이 폭을 넓혔다"""
@@ -560,8 +589,11 @@ def judge(a):
             else:
                 r = pers.get((part, cid, metric))
             refv = r['ref'] if r else None
-            sigv = r.get('sigma') if r else None
             provis = bool(r) and r.get('status') == 'provisional'
+            # 정상 흔들림 바닥은 사람이 고른 안정 구간(승인 기준)에서만 쓴다. 잠정 기준은 새 설정의 첫 30 묶음이라
+            # 그 구간이 흔들리던 때일 수 있다 (retro2 : 4473 첫 30 묶음 sigma 가 g_nlow 알람폭을 0.01 -> 0.23 으로 키워
+            # 4474 트리거 고장 선언이 50 분 늦었다). sigma 는 기준 파일에 남기되 판정에는 안 쓴다
+            sigv = (r.get('sigma') if r else None) if not provis else None
             level, d, mult, fast, floored, weff = evaluate(m, v, refv, sigv)
             k['last'] = {'level': level, 'v': v, 'ref': refv, 't': t1, 'mult': mult, 'sub0': buf[0][4], 'sub1': buf[-1][5],
                          'prov': provis, 'floor': floored, 'weff': weff}
@@ -1321,6 +1353,7 @@ def status(a):
         print('  런 %s : 판정한 묶음 %d (마지막 묶음 %d) · cfgid %s 기준 %s' % (
             run, rs.get('ngroups', 0), rs.get('last_group', -1), ri.get('cfgid', '?'),
             '/'.join(sts) if sts else '★ 없음 (잠정 기준을 모으는 중)'))
+    print('  ' + widened_line(W, recent_cfgids(W, st)))
     tot, ok, na = coverage(W, st, now)
     print('  판정 범위(coverage) : %d / %d 열쇠 (%.0f %%) 가 최근 %.0f 시간 안에 판정됐다' % (ok, tot, 100.0 * ok / tot if tot else 0, W.window_h * 1.5))
     act = [(key, k) for key, k in st.get('keys', {}).items() if k.get('active')]
@@ -1381,6 +1414,7 @@ def digest(a):
     L.append('접어 둔 것 : ' + (' '.join('%s(~%s)' % (k, fmt_t(v['until'])) for k, v in acks.items()) if acks else '없음'))
     pers = W.load_ref()
     L.append('기준(persistent) : ' + ('열쇠 %d' % len(pers) if pers else '★ 없음'))
+    L.append(widened_line(W, recent_cfgids(W, st)))
     pl = prov_line(W, st)
     if pl:
         L.append(pl)
@@ -1461,6 +1495,13 @@ def bless(a):
             '-' if sg is None else '%.4g' % sg, nw, status))
         changed += 1
     W.save_ref(ref, cfgid)
+    # 바닥 때문에 넓어진 열쇠 : 이 구간의 흔들림을 '평소' 로 받아들인다는 뜻이라 승인하는 사람이 보고 정한다
+    wl = [x for x in widened(W, ref) if tuple(x[0].split(':', 2)) in items] if status != 'provisional' else []
+    print('정상 흔들림 바닥으로 경고폭이 넓어진 열쇠 %d 개%s' % (len(wl), ' :' if wl else ''))
+    for key, w0, w1, x in wl:
+        print('   %-28s 고유 경고폭 %.4g -> 유효 %.4g (x%.1f)' % (key, w0, w1, x))
+        append(W.p('ref', 'bless.log'), '%s\t%s\t%s\t%s\t%s\t%s\twiden %.4g -> %.4g x%.2f' % (
+            time.strftime('%F %T', time.localtime(now)), a.who, a.part, cfgid or 'persistent', src, key, w0, w1, x))
     # 이어 붙이던 창 · 알림 상태 : 기준이 바뀐 열쇠는 연속 셈을 새로 시작한다 (알림 중이면 다음 창에서 판정)
     st = W.load_state()
     for k in items:

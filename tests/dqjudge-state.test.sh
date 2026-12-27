@@ -288,10 +288,16 @@ chk "창 10 개 · sigma 0" "awk -F'\t' '\$3==\"f_tail\" && \$2==\"c0\" {exit !(
 fresh
 vals=(0.30 0.31 0.29 0.32 0.28 0.30 0.33 0.27 0.30 0.31)
 for i in $(seq 0 9); do grp $i $i F:0:f_tail=${vals[$i]}:60; done
-python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 9 --part fadc --reason t > /dev/null 2>&1
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 9 --part fadc --reason t > $T/bw.out 2>&1
 sg=$(awk -F'\t' '$1=="F" && $2=="c0" && $3=="f_tail" {print $8}' "$W/ref/persistent.tsv")
 # 중앙값 0.30, |편차| 0 0.01 0.01 0.02 0.02 0 0.03 0.03 0 0.01 -> MAD 0.01 -> sigma 0.014826
 chk "sigma = 1.4826 x MAD = 0.014826 -- 지금 $sg" "[ \"$sg\" = 0.014826 ]"
+chk "bless 출력 : 바닥으로 넓어진 열쇠 목록 (f_tail 0.015 -> 0.04448)" "grep -qF '넓어진 열쇠 1 개' $T/bw.out && grep -qF 'F:c0:f_tail' $T/bw.out && grep -qF '0.015 -> 유효 0.04448' $T/bw.out"
+chk "bless.log 에 widen 줄" "grep -P '\tF:c0:f_tail\twiden 0.015 -> 0.04448' $W/ref/bless.log | grep -q ."
+st=$(python3 "$J" status --work "$W" --params "$P" --metrics "$M" --now $((START + 600)) 2>&1)
+chk "status 에 넓어진 승인 열쇠 수" "printf '%s' \"\$st\" | grep -qF '폭을 넓힌 승인 열쇠 1 개'"
+python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 9 --part fadc --reason t --status provisional > $T/bw2.out 2>&1
+chk "잠정으로 찍으면 넓어진 열쇠 0 개" "grep -qF '넓어진 열쇠 0 개' $T/bw2.out"
 fresh
 for i in 0 1 2 3; do grp $i $i F:0:f_tail=0.30:60; done
 python3 "$J" bless --work "$W" --params "$P" --metrics "$M" --run $R --from 0 --to 3 --part fadc --reason t > /dev/null 2>&1
@@ -315,6 +321,10 @@ dqwatch_sigma_alarm = 1'
 printf '#part\tid\tmetric\tref\tngroups\tstatus\tsource\tsigma\tnwin\nF\tc0\tf_tail\t0.30\t10\tblessed\tt\t0.001\t20\n' > "$W/ref/persistent.tsv"
 for i in 0 1 2; do grp $i $i F:0:f_tail=0.36; done; jg $((START + 200))
 chk "sigma 가 작으면 고유 폭 그대로 (폭은 넓어지기만) -> dq_alarm" "[ \$(nev dq_alarm) -eq 1 ]"
+fresh
+printf '#part\tid\tmetric\tref\tngroups\tstatus\tsource\tsigma\tnwin\nF\tc0\tf_tail\t0.30\t10\tprovisional\tt\t0.05\t17\n' > "$W/ref/persistent.tsv"
+for i in 0 1 2; do grp $i $i F:0:f_tail=0.36; done; jg $((START + 200))
+chk "잠정 기준의 sigma 는 바닥으로 안 쓴다 (sigma 0.05 여도 d 0.06 -> dq_alarm, floor 표시 없음)" "[ \$(nev dq_alarm) -eq 1 ] && ! grep -qP '\tfloor\$' $W/judged.tsv"
 
 echo "[20] 지속 이탈 대 간헐 : OK 로 돌아와야 구간이 닫힌다, 구간 안 ALARM 누적 3 이면 선언 (D4)"
 fresh
