@@ -317,3 +317,29 @@ on_dq_runqa             = mail      # 개입(현장 작업 · 설정 변경 · �
 #fieldlog_file      = /Data_ssd/LOG/fieldlog/fieldlog.tsv
 #chain_summary_file = /Data_ssd/LOG/watchdog/summary.txt
 #alarm_state        = /Data/LOG/daq-alarm.state
+# ---------------------------------------------------------------------
+#  1 차 진단 (scripts/triage.sh, 2026-12-27 사용자 결정 "7. 1차 진단으로 붙여줘")
+#    알림을 보낸(또는 큐에 넣은) 뒤 daq-notify 가 triage.sh 를 뒤에서 띄운다 -- 본 알림은 늦어지지 않는다.
+#    triage.sh 는 읽기 전용으로 증거를 모으고(주소 · 비밀 줄은 거름), 규칙표(tools/triage/rules.tsv)로 요약하고,
+#    Claude Code CLI 를 도구 없이(--tools "" --safe-mode) 불러 서술을 받아, 책임자에게 '1 차 진단' 메일을 뒤따라 보낸다.
+#    ★ 진단만 한다. 어떤 복구 · 하드웨어 동작도 하지 않는다. ★ 기본은 꺼짐 (triage_enable 이 없거나 0).
+#    산출 /Data_ssd/LOG/triage/<시각>_<사건>/ (evidence.txt · rules.txt · claude.txt · mail.txt · meta). 상태 scripts/triage.sh --status
+#    2026-12-27 실측 (sonnet · effort low) : 한 번에 15~18 s · 약 0.13~0.14 달러 · 입력 약 3 만 토큰.
+#    CLI 기본 모델(fable-5-2)은 생각 토큰이 많아 3 분 · 1.27 달러로 예산(1 달러)을 넘어 결과가 버려졌다.
+# ---------------------------------------------------------------------
+#triage_enable          = 1
+#triage_events          = restart stale fatal recovery_failed no_events rate_low rate_high chain_down supervisor_down trigger_fault dq_alarm dq_intermittent watchdog_stale host_rebooted daq_idle disk_low
+#triage_dir             = /Data_ssd/LOG/triage
+#triage_claude          = /home/frontend/.local/bin/claude    # ★ 절대 경로 (cron PATH 에 없다)
+#triage_claude_enable   = 1        # 0 이면 Claude 없이 규칙 요약만
+#triage_model           = sonnet   # 비우면 CLI 기본
+#triage_effort          = low
+#triage_timeout         = 300      # Claude 호출 전체 [s]
+#triage_max_budget_usd  = 0.50     # ★ 사후 상한 : 넘으면 CLI 가 결과를 버린다(쓴 돈은 그대로) -> 규칙 요약만으로 메일. sonnet+low 실측 0.13~0.14
+#triage_evidence_timeout = 90      # 증거 수집 전체 [s]. /scratch 가 멎어도 잠금을 쥔 채 매달리지 않게
+#triage_daily_max       = 12       # 하루 진단 상한
+#triage_dedupe_h        = 6        # 같은 (사건, 런/열쇠) 재실행 간격
+#triage_mail_to         = routine  # 책임자만
+#triage_evidence_max_kb = 120
+#triage_db              = /Data_ssd/runcatalog.db
+#                                   # 현장 작업 기록은 위 fieldlog_file 을 같이 읽는다
