@@ -41,7 +41,7 @@
 #  현장 작업 기록 (scripts/fieldlog.sh, 2026-12-27) : 회차 사이의 변화를 한 줄씩 남긴다 (--status · --dry-run 은 안 남긴다)
 #     hold_set / hold_clear   멈춤 파일이 생김 / 사라짐 (who = 파일 소유자, what = 파일 첫 줄 -- 사람이 사유를 적어 둔다)
 #     reboot                  재부팅을 처음 본 회차
-#     sup_stop / sup_start    감시자가 사람 손으로 섰다고 처음 판정한 회차 / 감시자가 다시 보인 회차
+#     sup_stop / sup_start    감시자가 사람 손으로 섰다고(또는 --max-cycles · --dry-run 으로 스스로 끝났다고) 처음 판정한 회차 / 감시자가 다시 보인 회차
 #
 #  바깥 감시용 한 파일 요약 (2026-12-27) : 실제 회차마다 $WATCHDOG_DIR/summary.txt (key=value, 임시 파일 + rename).
 #     PC 밖에서 이 파일 하나만 읽어 판단한다 (규칙은 docs/ALARM.md '바깥에서 보는 법'). --status · --dry-run 은 안 쓴다.
@@ -636,10 +636,10 @@ in_standby() {
 #  ★ chain_sup_restart_manual=1 이면 사람이 세운 것도 SUPKIND=manual 로 돌려 sup_autorestart 가 (멈춤 파일이 없을 때)
 #    SUP_RESTART_AFTER_MIN 뒤 다시 띄운다 -- "수집은 언제나 돌아야 한다" (2026-11-05 사용자 지시). 알림은 내지 않는다 :
 #    다시 뜨면 런 교체 추적이 resumed 를 낸다. 일부러 세워 두려면 touch $HOLD.
-SUPDOWN=""; SUPKIND=""; SUPGONE=""; SUPSTOPPED=0
+SUPDOWN=""; SUPKIND=""; SUPGONE=""; SUPSTOPPED=0; SUPSELFEND=0
 check_supervisor() {
    local last
-   SUPDOWN=""; SUPKIND=""; SUPGONE=""; SUPSTOPPED=0
+   SUPDOWN=""; SUPKIND=""; SUPGONE=""; SUPSTOPPED=0; SUPSELFEND=0
    "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null || return 0
    "$PGREP_BIN" -x rcsupervisor >/dev/null 2>&1 && return 0
    in_standby && return 0
@@ -651,6 +651,8 @@ check_supervisor() {
    #  사람이 TERM 을 보내면 'stop requested' -> … -> 'rcsupervisor stop' 이다. 그 사이에 죽었어도 사람이 세운 것
    if printf '%s\n' "$recent" | grep -q 'stop requested' || printf '%s\n' "$last" | grep -q 'rcsupervisor stop'; then
       SUPSTOPPED=1; SUPDOWN=$last          # 현장 작업 기록(sup_stop)용 -- 판정은 아래 그대로
+      #  --max-cycles · --dry-run 으로 스스로 끝났는가 (현장 작업 기록 문구를 '사람 손' 으로 적지 않게)
+      printf '%s\n' "$recent" | grep -qE 'max cycles reached|dry-run: stopping' && SUPSELFEND=1
       [ "$SUP_RESTART_MANUAL" = 1 ] || return 0
       #  --max-cycles · --dry-run 으로 스스로 끝난 감시자는 일부러 유한하게 띄운 것(시험 런, 11.213·11.217) -- 되살리지 않는다
       printf '%s\n' "$recent" | grep -qE 'max cycles reached|dry-run: stopping' && return 0
@@ -1315,7 +1317,11 @@ fl_sup_track() {
       [ "$prev" = up ] || st_set sup_seen up
    elif [ "$SUPSTOPPED" = 1 ]; then
       if [ "$prev" = up ]; then
-         fl_add sup_stop "감시자 rcsupervisor 가 사람 손으로 섰다 (rcsupervisor.log 마지막 줄 : $(printf '%s' "$SUPDOWN" | cut -c1-180))"
+         if [ "$SUPSELFEND" = 1 ]; then
+            fl_add sup_stop "감시자 rcsupervisor 가 스스로 끝났다 (--max-cycles · --dry-run, 시험 런 -- rcsupervisor.log 마지막 줄 : $(printf '%s' "$SUPDOWN" | cut -c1-160))"
+         else
+            fl_add sup_stop "감시자 rcsupervisor 가 사람 손으로 섰다 (rcsupervisor.log 마지막 줄 : $(printf '%s' "$SUPDOWN" | cut -c1-180))"
+         fi
          log "현장 작업 기록 : sup_stop"
       fi
       [ "$prev" = stopped ] || st_set sup_seen stopped

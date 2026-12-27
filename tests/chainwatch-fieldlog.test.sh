@@ -116,6 +116,12 @@ printf '%s [SUP] FATAL too many consecutive failures\n' "$(date '+%F %T')" > "$T
 check "FATAL 로 멎은 것은 sup_stop 이 아니다 (사람 손이 아님)" '[ "$(nk sup_stop)" = 0 ]'
 touch "$T/sup.alive"; run
 check "  ... 그 뒤 살아나면 sup_start ('멎음' 에서)" '[ "$(nk sup_start)" = 1 ] && fl | grep -P "\tsup_start\t" | grep -q "멎음"'
+reset; touch "$T/sup.alive"; run; rm -f "$T/sup.alive"
+printf '%s [SUP] rcsupervisor start\n%s [SUP] max cycles reached (1)\n%s [SUP] rcsupervisor stop\n' "$(date '+%F %T')" "$(date '+%F %T')" "$(date '+%F %T')" > "$T/sup.log"; run
+check "--max-cycles 로 스스로 끝남 -> sup_stop 1 줄, '스스로 끝났다' (사람 손 아님)" '[ "$(nk sup_stop)" = 1 ] && fl | grep -P "\tsup_stop\t" | grep -qF "스스로 끝났다" && ! fl | grep -P "\tsup_stop\t" | grep -qF "사람 손"'
+reset; touch "$T/sup.alive"; run; rm -f "$T/sup.alive"
+printf '%s [SUP] rcsupervisor start\n%s [SUP] stop requested (signal 15)\n%s [SUP] rcsupervisor stop\n' "$(date '+%F %T')" "$(date '+%F %T')" "$(date '+%F %T')" > "$T/sup.log"; run
+check "  ... TERM 으로 세운 것은 그대로 '사람 손으로 섰다'" 'fl | grep -P "\tsup_stop\t" | grep -qF "사람 손으로 섰다"'
 check "pgrep 는 -x 로만" '[ ! -s "$T/pgrep_bad" ]'
 
 echo "[4] summary.txt : 필수 열쇠 · 값"
