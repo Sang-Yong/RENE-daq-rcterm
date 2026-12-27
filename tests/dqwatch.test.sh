@@ -52,7 +52,7 @@ echo "[1] 문법"
 chk "bash -n dqwatch.sh"            "bash -n $S"
 chk "bash -n daq-notify.sh"         "bash -n $REPO/scripts/daq-notify.sh"
 chk "python 문법"                   "python3 -c 'import ast,sys; ast.parse(open(\"$J\").read())'"
-chk "metrics.tsv 31 지표"           "[ \$(grep -vc '^#' $REPO/tools/dqwatch/metrics.tsv) -eq 31 ]"
+chk "metrics.tsv 32 지표 (f_dist 포함)"  "[ \$(grep -vc '^#' $REPO/tools/dqwatch/metrics.tsv) -eq 32 ] && grep -qP '^f_dist\tF\tabs\tup\t0.02\t0.05\t500\t' $REPO/tools/dqwatch/metrics.tsv"
 
 echo "[2] daq-notify 의 dq 사건 (dry-run, 책임자만 = routine)"
 for ev in dq_alarm dq_resolved dq_intermittent dq_digest dqwatch_stuck; do
@@ -343,6 +343,13 @@ if command -v root >/dev/null 2>&1 || [ -f /usr/local/bin/thisroot.sh ]; then
    chk "일그러짐 -> dq_alarm (f_tail 등)" "grep '^dq_alarm' $RW/events.tsv | grep -q ."
    chk "뒤바뀜 합성 ch10 s_swap = 1" "awk -F'\t' '\$1==\"S\" && \$3==6 && \$4==10 && \$5==\"s_swap\" && \$6==1' $RW/fp/8001.tsv | grep -q ."
    chk "ch1 은 일그러짐 묶음에서도 그대로" "awk -F'\t' '\$1==\"F\" && \$3==3 && \$4==1 && \$5==\"f_tail\" {d=\$6-$tail0; if(d<0)d=-d; exit !(d<0.06)}' $RW/fp/8001.tsv"
+   fd0=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $6}' "$RW/fp/8001.tsv")
+   fd3=$(awk -F'\t' '$1=="F" && $3==3 && $4==0 && $5=="f_dist" {print $6}' "$RW/fp/8001.tsv")
+   fd31=$(awk -F'\t' '$1=="F" && $3==3 && $4==1 && $5=="f_dist" {print $6}' "$RW/fp/8001.tsv")
+   chk "f_dist : 정상 ch0 < 0.02 ($fd0), 일그러진 ch0 > 0.5 ($fd3), 일그러진 묶음의 ch1 < 0.05 ($fd31)" \
+       "awk -v a='$fd0' -v b='$fd3' -v c='$fd31' 'BEGIN{exit !(a!=\"\" && a<0.02 && b>0.5 && c<0.05)}'"
+   DQWATCH_FDIST_CUT=0.99 bash "$S" --replay --run 8001 --from 3 --to 3 --out "$R/wc" --group 1 > "$R/rc.out" 2>&1
+   chk "DQWATCH_FDIST_CUT=0.99 -> 일그러진 ch0 f_dist 0" "awk -F'\t' '\$1==\"F\" && \$4==0 && \$5==\"f_dist\" && \$6==0' $R/wc/fp/8001.tsv | grep -q ."
 else
    echo "  skip (ROOT 없음)"
 fi

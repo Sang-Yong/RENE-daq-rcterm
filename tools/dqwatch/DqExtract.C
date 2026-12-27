@@ -2,11 +2,12 @@
 //   PRD 의 Event 트리만 읽는다 (분석 헤더 · RawObjs 를 include 하지 않는다). 파일을 쓰는 것은 평균 파형 ROOT 뿐.
 //   설계 : docs/superpowers/specs/2026-12-27-dqwatch-design.md  3.1   (시제품 /Data_ssd/LOG/harness/20261227_dq-retro/DqProbe.C)
 //
-// 인자 : run first last prddir group mthrsm wfdir refwf nmaxF
+// 인자 : run first last prddir group mthrsm wfdir refwf nmaxF [fdcut]
 //   묶음 g = sub / group.  first..last 안의 묶음마다 줄을 낸다 (묶음의 앞뒤가 범위 밖이면 범위 안 서브런만 센다)
 //   wfdir  ""   이면 평균 파형을 쓰지 않는다.  아니면 wfdir/g<묶음>.root (TH1F wf_c<채널>, 250 표본, 봉우리 = 1)
 //   refwf  ""   이면 f_shape 를 내지 않는다.  아니면 그 파일의 wf_c<채널> 과 견준 최대 차
 //   nmaxF       서브런마다 FADC 파형을 읽는 사건 상한 (나머지 사건은 SADC · 시각만 읽는다)
+//   fdcut       일그러진 사건의 꼬리 몫 컷 (f_dist = 사건별 꼬리 몫 > fdcut 인 사건의 몫, 기본 0.45)
 //
 // 출력 (탭 구분)
 //   MISSING sub · ZOMBIE sub · NOTREE sub                       그 서브런을 못 읽었다
@@ -43,7 +44,7 @@ double Q(std::vector<float> v, double p) {
 }
 struct FCh {
   std::vector<float> b20, brms, es, amp, tail, pkd, w50, ampall;
-  long nall = 0, nsat = 0, npulseAll = 0;
+  long nall = 0, nsat = 0, npulseAll = 0, ndist = 0;
   std::vector<double> wf; long nwf = 0;
   FCh() : wf(NWF, 0.) {}
 };
@@ -65,6 +66,7 @@ void PV(char x, int run, int g, int ch, const char* m, double v, long n) {
   if (std::isfinite(v)) printf("%c\t%d\t%d\t%d\t%s\t%.6g\t%ld\n", x, run, g, ch, m, v, n);
   else printf("%c\t%d\t%d\t%d\t%s\tNA\t%ld\n", x, run, g, ch, m, n);
 }
+double gFdCut = 0.45;
 void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
   if (G.g < 0) return;
   if (G.nfiles == 0) {
@@ -99,6 +101,8 @@ void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
     PV('F', run, G.g, c, "f_sat", f.nall ? (double)f.nsat / f.nall : NAN, f.nall);
     PV('F', run, G.g, c, "f_es", Q(f.es, 0.5), np);
     PV('F', run, G.g, c, "f_tail", Q(f.tail, 0.5), np);
+    // 일그러진 사건 몫 : 중앙값(f_tail)은 몫이 50 % 아래면 거의 안 움직인다 (06-14 부분 일그러짐 서브런 3~30 %)
+    PV('F', run, G.g, c, "f_dist", np ? (double)f.ndist / np : NAN, np);
     PV('F', run, G.g, c, "f_pkd", Q(f.pkd, 0.5), np);
     PV('F', run, G.g, c, "f_w50", Q(f.w50, 0.5), np);
     PV('F', run, G.g, c, "f_amp_q50", Q(f.ampall, 0.5), (long)f.ampall.size());
@@ -143,8 +147,9 @@ void Flush(Grp& G, int run, const char* wfdir, TFile* ref) {
 }  // namespace dqx
 
 void DqExtract(int run, int first, int last, const char* prddir, int group, int mthrsm,
-               const char* wfdir = "", const char* refwf = "", long nmaxF = 20000) {
+               const char* wfdir = "", const char* refwf = "", long nmaxF = 20000, double fdcut = 0.45) {
   using namespace dqx;
+  if (fdcut > 0 && fdcut < 1) gFdCut = fdcut;
   if (group < 1) group = 1;
   TFile* ref = nullptr;
   if (refwf && refwf[0] && !gSystem->AccessPathName(refwf)) ref = TFile::Open(refwf);
@@ -248,7 +253,7 @@ void DqExtract(int run, int first, int last, const char* prddir, int group, int 
         double tot = 0, tl = 0; int w50 = 0;
         for (int k = a0; k < a1; k++) { double v = W[k] - b; tot += v; if (k >= pkx + 20) tl += v; if (v > 0.5 * amp) w50++; }
         if (tot <= 0) continue;
-        F.es.push_back((float)(e - b)); F.tail.push_back((float)(tl / tot)); F.pkd.push_back((float)(pkx - t50)); F.w50.push_back((float)w50);
+        F.es.push_back((float)(e - b)); F.tail.push_back((float)(tl / tot)); if (tl / tot > gFdCut) F.ndist++; F.pkd.push_back((float)(pkx - t50)); F.w50.push_back((float)w50);
         if (t50 - 10 >= 0 && t50 - 10 + NWF <= m) { for (int k = 0; k < NWF; k++) F.wf[k] += (W[t50 - 10 + k] - b) / amp; F.nwf++; }
         area[c] = tot; okp[c] = true;
       }
