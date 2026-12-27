@@ -8,6 +8,9 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+#  ★ 현장 작업 기록(fieldlog)을 운영 자리(/Data_ssd/LOG/fieldlog)에 남기지 않는다 (2026-12-27)
+export FIELDLOG_FILE=$T/fieldlog.tsv FIELDLOG_HB=$T/fl.hb FIELDLOG_PARAMS=$T/none.params
+printf 'run=4501\n' > "$T/fl.hb"
 
 SECRET='s3cr"et\pw'      # 따옴표·역슬래시가 섞인 비밀번호
 printf 'host = 10.255.255.1\nuser = admin\npass = %s\n' "$SECRET" > "$T/pdu.params"; chmod 600 "$T/pdu.params"
@@ -50,7 +53,7 @@ case " ${FAKE_BUSY:-} " in *" $2 "*) echo 4242; exit 0;; esac; exit 1
 FAKE
 chmod +x "$T/curl" "$T/sleep" "$T/pgrep"
 
-reset() { rm -rf "$T/f"; mkdir -p "$T/f"; echo '{"1":1,"2":1,"3":1,"4":0}' > "$T/f/state"; : > "$T/f/seq"; : > "$T/f/bodies"; : > "$T/log"; }
+reset() { rm -f "$FIELDLOG_FILE"; rm -rf "$T/f"; mkdir -p "$T/f"; echo '{"1":1,"2":1,"3":1,"4":0}' > "$T/f/state"; : > "$T/f/seq"; : > "$T/f/bodies"; : > "$T/log"; }
 run() { env FAKE_DIR="$T/f" FAKE_PW="${FAKE_PW:-$SECRET}" FAKE_FIX="$REPO/tests/fixtures/pdu_status_20261101.json" \
         PDU_CURL="$T/curl" PDU_SLEEP="$T/sleep" PDU_PGREP="$T/pgrep" PDU_LOG="$T/log" \
         bash "$S" --params "$T/pdu.params" "$@" > "$T/out" 2>&1; echo $? > "$T/rc"; }
@@ -167,6 +170,28 @@ reset
 ( cd / && env -i PATH=/usr/bin:/bin HOME="$HOME" FAKE_DIR="$T/f" FAKE_PW="$SECRET" FAKE_FIX="$REPO/tests/fixtures/pdu_status_20261101.json" \
     PDU_CURL="$T/curl" PDU_SLEEP="$T/sleep" PDU_PGREP="$T/pgrep" PDU_LOG="$T/log" bash "$S" --params "$T/pdu.params" status > "$T/out" 2>&1; echo $? > "$T/rc" )
 chk "cd / + env -i 에서 status" '[ "$(rc)" = 0 ] && grep -q TCB "$T/out"'
+
+echo "[11] 현장 작업 기록 (fieldlog) : 실제 on/off/cycle 만 power 한 줄 (2026-12-27)"
+fl() { grep -v '^#' "$FIELDLOG_FILE" 2>/dev/null; }
+reset; run cycle
+chk "cycle -> power 한 줄 (auto · run 4501 · 7 열)" '[ "$(rc)" = 0 ] && [ "$(fl | awk -F"\t" "{ print NF, \$3, \$4, \$6 }")" = "7 auto power 4501" ]'
+chk "what 에 cycle 순서 · who 는 부른 사용자" 'fl | cut -f7 | grep -q "^pdu-power.sh cycle : ch1(FADC) ch2(TCB) ch3(SADC) 끔" && [ "$(fl | cut -f5)" = "$(id -un)" ]'
+reset; run off 1 3
+chk "off 1 3 -> power 한 줄에 채널 둘" '[ "$(fl | wc -l)" = 1 ] && fl | cut -f7 | grep -q "off ch1(FADC) ch3(SADC)"'
+reset; SUDO_USER=kim run on 2
+chk "sudo 로 부르면 who = SUDO_USER" '[ "$(fl | cut -f5)" = kim ]'
+reset; run status; run --dry-run cycle; FAKE_BUSY=rcterm run off 1
+chk "status · --dry-run · 거부 : 0 줄" '[ -z "$(fl)" ]'
+reset; FAKE_STUCK=3 run off 3
+chk "되읽기 실패 (rc 3) 도 '도중 실패' 로 남는다" '[ "$(rc)" = 3 ] && fl | cut -f7 | grep -q "off 3 도중 실패 (rc=3)"'
+reset; FAKE_SETERR="$E1000" run off 1
+chk "첫 요청부터 거부되면 (아무것도 안 바뀜) 0 줄" '[ "$(rc)" = 2 ] && [ -z "$(fl)" ]'
+reset; PDU_POWER_NO_FIELDLOG=1 run cycle
+chk "PDU_POWER_NO_FIELDLOG=1 (usb-recover 가 부를 때) : 0 줄" '[ "$(rc)" = 0 ] && [ -z "$(fl)" ]'
+reset; FIELDLOG_FILE=/proc/nonexistent/f.tsv run cycle
+chk "기록을 못 남겨도 cycle 은 rc 0" '[ "$(rc)" = 0 ] && grep -q "cycle done" "$T/log"'
+reset; PDU_FIELDLOG=$T/nonexistent.sh run off 1
+chk "fieldlog.sh 가 없어도 rc 0" '[ "$(rc)" = 0 ]'
 
 echo "통과 $PASS / 실패 $FAIL"
 [ "$FAIL" = 0 ]
