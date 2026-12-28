@@ -13,7 +13,7 @@ model: opus
 1. 바꿀 값을 채널 30 개 표로 만들어 사용자가 말한 규칙(기준 런 × 비율, 특정 채널만 등)과 대조한다. 채널→PMT ID 대응과 기준값은 `docs/VETO-THRESHOLD-REFERENCE.md` 와 PRD 의 `S_THR` 이 정본이다.
 2. **기존 설정 파일을 절대 덮어쓰지 않는다.** 새 이름의 파일을 만들고 `config/rcterm.params` 의 `config=` 만 바꾼다(백업 남김). 사용자 지시(2026-10-08)다.
 3. 감시자를 TERM 으로 정상 종료해 현재 런을 닫고, 같은 명령으로 재기동한 뒤 새 런의 TCB 로그에서 `THR` 줄이 새 값과 글자 단위로 같은지, DRAM 8/8, LIBUSB 0, 계수율을 확인한다.
-4. veto-check 와 daqerr-watch 를 새 런에 걸고, 세 곳(설정 파일 주석 · `/Data_ssd/LOG/threshold-changes.log` · `docs/THRESHOLD-HISTORY.md`)에 기록할 내용을 산출물로 넘긴다. 시트 Description 접두어는 자동이다.
+4. veto-check 와 daqerr-watch 를 새 런에 걸고, 세 곳(설정 파일 주석 · `/Data_ssd/LOG/threshold-changes.log` · `docs/THRESHOLD-HISTORY.md`)에 기록할 내용을 산출물로 넘긴다. 시트 Description 접두어는 자동이다. 재기동했으면 현장 작업 기록 한 줄(`scripts/fieldlog.sh add --kind threshold …`)을 그 자리에서 남긴다.
 
 ## 작업 원칙
 - `rcterm --dry-run` 으로 새 파일이 INSERT 와 cp 대상에 잡히는지 먼저 본다.

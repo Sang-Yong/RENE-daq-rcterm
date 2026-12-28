@@ -38,6 +38,7 @@ threshold-changes.log 에 한 줄(시각 · 누가 · 적용 런 · 내용 30 �
 
 `daq-incident-playbook` §3 의 1·4·5 단계와 같다 (usbreset 은 필요 없다). **먼저 `touch /Data_ssd/LOG/chainwatch.hold`** → 감시자 TERM → 런 정상 마감 확인(exit 0, phase=ended, 고아 0, 포트 0) → 같은 명령으로 재기동 → **`rm` hold** → 45 초 뒤 검증. (hold 없이 30 분을 넘기면 chainwatch 가 옛 rcterm.params 로 감시자를 띄운다, chain_sup_restart_manual=1, 2026-11-05.)
 다음 로테이션에 적용할 때는 재시작 없이 2 까지만 하고 적용 예정 시각을 적는다 — rcterm 이 런 시작 때 파일을 읽는다.
+어느 쪽이든 현장 작업 기록에 한 줄을 남긴다 : `scripts/fieldlog.sh add --kind threshold --what '<옛 설정 파일> → <새 설정 파일> (run <R>~, 바뀐 채널 요약)'`. 문턱이 바뀌면 설정 지문(cfgid)이 달라져 새 런은 어차피 '개입 뒤 첫 런' 으로 보고되지만(`dq_runqa`), 무엇을 왜 바꿨는지는 이 줄에만 남는다. chainwatch 가 hold 와 감시자 정지/시작을 자동으로 적어도 5 분 회차 사이에 끝난 재시작은 못 본다.
 
 **금지:** 프로세스를 찾을 때 `pgrep -f` / `pgrep -fa` 를 쓰지 않는다 (저장소 경로에 `rcterm` 이 들어 있어 자기 셸·postrun·dataflow 까지 잡힌다). `pgrep -x rcsupervisor|rcterm|daq|tcb|merger` 나 heartbeat 로 본다 (CLAUDE.md §10).
 
@@ -53,7 +54,7 @@ grep -E 'ar=' /Data/LOG/rcterm.hb                        # 직전 런 평균(nfa
 ```
 합격이 아니면 재시작하지 말고 보고한다.
 
-자료 품질 감시(dqwatch)까지 본 뒤에 끝낸다. 설정 사본이 바뀌면 새 cfgid 라 설정에 매달리는 지표(계수율 · 비트율 · n 분포 · 진폭)는 그 런의 첫 30 묶음이 '잠정 기준' 이 되고 그동안은 판정 못 함이다. 채널별 지표(기준선 · 지연 · 짝 · 신호 크기)는 이전 기준과 그대로 견준다 — 문턱에 매달리는 것(`s_off50` · `s_ineff` 처럼 '문턱 아래에 남는 몫')은 문턱을 바꾸면 당연히 어긋난다. `scripts/dqwatch.sh --status` 끝의 '런 QA' 줄(계수율 200 Hz 이상이면 런 시작 15 분쯤, 동굴처럼 낮으면 45 분쯤 뒤)을 보고, 문턱 때문에 어긋난 열쇠는 **사용자 확인 뒤** `scripts/dqwatch.sh --bless --run <R> --from <S> --to <E> --part <cfg|sadc> --reason '문턱 변경 …'` 로 승인한다. 왜 : 승인하지 않으면 6 시간마다 같은 알림이 오고, 반대로 보지 않고 승인하면 문턱을 바꾼 그 순간 같이 틀어진 다른 것(케이블 · 입력 뒤바뀜)이 기준에 들어간다. 문턱과 무관한 열쇠(지연 `s_tofs` · 짝 `s_swap` · FADC 파형)가 어긋났으면 승인하지 말고 사건으로 넘긴다.
+자료 품질 감시(dqwatch)까지 본 뒤에 끝낸다. 설정 사본이 바뀌면 새 cfgid 라 설정에 매달리는 지표(계수율 · 비트율 · n 분포 · 진폭)는 그 런의 첫 30 묶음이 '잠정 기준' 이 되고 그동안은 판정 못 함이다. 채널별 지표(기준선 · 지연 · 짝 · 신호 크기)는 이전 기준과 그대로 견준다 — 문턱에 매달리는 것(`s_off50` · `s_ineff` 처럼 '문턱 아래에 남는 몫')은 문턱을 바꾸면 당연히 어긋난다. `scripts/dqwatch.sh --status` 끝의 '런 QA' 줄(계수율 200 Hz 이상이면 런 시작 15 분쯤, 동굴처럼 낮으면 45 분쯤 뒤)을 보고, 문턱 때문에 어긋난 열쇠는 **사용자 확인 뒤** `scripts/dqwatch.sh --bless --run <R> --from <S> --to <E> --part <cfg|sadc> --reason '문턱 변경 …'` 로 승인한다. 왜 : 승인하지 않으면 6 시간마다 같은 알림이 오고, 반대로 보지 않고 승인하면 문턱을 바꾼 그 순간 같이 틀어진 다른 것(케이블 · 입력 뒤바뀜)이 기준에 들어간다. 문턱과 무관한 열쇠(지연 `s_tofs` · 짝 `s_swap` · FADC 파형)가 어긋났으면 승인하지 말고 사건으로 넘긴다. 설정이 바뀐 새 런은 개입('config')으로 판정돼 첫 런 QA 결과가 `dq_runqa` 메일(책임자, 소리 없음)로 한 통 온다 — 판정 · DAQ 로그 줄(DRAM · USB · pedestal) · 가장 많이 움직인 지표가 실려 있어 위 확인의 답이 된다. 본문의 `--bless --part cfg` 안내도 사용자 확인 뒤에만 따른다.
 
 ## 5. 감시 걸기
 
@@ -67,7 +68,7 @@ sed 로 만든 스크립트는 `grep -c $R` 와 `bash -n` 으로 치환이 다 �
 
 ## 6. 기록 (ops-scribe 에 넘길 것)
 
-세 곳: ① 설정 파일 주석(이미 함) ② `/Data_ssd/LOG/threshold-changes.log` (사본 `docs/threshold-changes.log`, `git add -f`) ③ `docs/THRESHOLD-HISTORY.md` 는 PRD 가 생긴 뒤 `tools/psd/thr-history.sh` 로 재생. 시트 Description 접두어 `비토 문턱값 변경(증가|감소)` 은 `append_runs.py` 가 PRD 로 자동. CLAUDE.md §11.x 와 메모리 `veto-threshold-reference` 갱신. 메일은 정상 교체이므로 책임자만.
+세 곳(+ 현장 작업 기록 한 줄, §3 에서 이미 함): ① 설정 파일 주석(이미 함) ② `/Data_ssd/LOG/threshold-changes.log` (사본 `docs/threshold-changes.log`, `git add -f`) ③ `docs/THRESHOLD-HISTORY.md` 는 PRD 가 생긴 뒤 `tools/psd/thr-history.sh` 로 재생. 시트 Description 접두어 `비토 문턱값 변경(증가|감소)` 은 `append_runs.py` 가 PRD 로 자동. CLAUDE.md §11.x 와 메모리 `veto-threshold-reference` 갱신. 메일은 정상 교체이므로 책임자만.
 
 ## 7. 비교표
 

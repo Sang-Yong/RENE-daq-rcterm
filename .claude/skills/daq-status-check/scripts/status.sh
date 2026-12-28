@@ -11,8 +11,11 @@ sec "프로세스·포트"; printf 'rcterm %s · daq %s · tcb %s · merger %s �
 sec "tmux"; tmux list-panes -t daq:1 -F '#{pane_index} #{pane_current_command}' 2>&1 | tr '\n' ' '; echo
 sec "후처리 사슬 · 감시의 감시 (chainwatch --status)"; timeout 60 "$DIR/scripts/chainwatch.sh" --status 2>&1 | head -45
 sec "자료 품질 (dqwatch --status)"; if [ -x "$DIR/scripts/dqwatch.sh" ]; then timeout 60 "$DIR/scripts/dqwatch.sh" --status 2>&1 | head -30; else echo "dqwatch 없음"; fi
+sec "PC 밖 감시 (extwatch --status)"; if [ -x "$DIR/scripts/extwatch.sh" ]; then timeout 30 "$DIR/scripts/extwatch.sh" --status 2>&1 | head -14; else echo "extwatch 없음"; fi
+sec "1 차 진단 (triage --status)"; if [ -x "$DIR/scripts/triage.sh" ]; then timeout 30 "$DIR/scripts/triage.sh" --status 2>&1 | cut -c1-200 | head -14; else echo "triage 없음"; fi
+sec "현장 작업 기록 (최근 5 줄)"; if [ -x "$DIR/scripts/fieldlog.sh" ]; then timeout 30 "$DIR/scripts/fieldlog.sh" list --last 5 2>&1 | cut -c1-220; else echo "fieldlog 없음"; fi
 sec "cron"; crontab -l 2>/dev/null | grep -vE '^#|^\s*$' | awk '{print $1,$2,$6}' | sed "s|$DIR/||"
-sec "cron 로그 마지막 줄"; for f in chainwatch netsync mailq-send faultwatch/faultwatch dqwatch/dqwatch mpvwatch/mpvwatch sheetlog-auto websummary backup-sheetlog minerwatch reactor-power/reactor-power-log; do printf '%-28s ' "$f"; tail -1 /Data_ssd/LOG/$f.log 2>/dev/null | cut -c1-100 || echo "-"; echo; done
+sec "cron 로그 마지막 줄"; for f in chainwatch netsync mailq-send faultwatch/faultwatch dqwatch/dqwatch extwatch/extwatch mpvwatch/mpvwatch sheetlog-auto websummary backup-sheetlog minerwatch reactor-power/reactor-power-log; do printf '%-28s ' "$f"; tail -1 /Data_ssd/LOG/$f.log 2>/dev/null | cut -c1-100 || echo "-"; echo; done
 sec "웹 서머리"; timeout 60 "$DIR/tools/monitor/websummary.sh" --status 2>&1 | head -6
 sec "메일 큐"; timeout 30 "$DIR/scripts/mailq-send.sh" --status 2>&1 | head -4
 sec "백업 세션 (store)"; timeout 20 ssh -o ConnectTimeout=8 store 'printf "lock holder: %s\n" "$(fuser ~/sykim/backup_log/.backup.lock 2>/dev/null)"; tail -c 300 ~/sykim/backup_log/code9.log 2>/dev/null | tr "\r" "\n" | tail -2; findmnt -no SOURCE,TARGET /backup_hdd /backup_hdd_2 2>/dev/null' 2>&1 | cut -c1-140

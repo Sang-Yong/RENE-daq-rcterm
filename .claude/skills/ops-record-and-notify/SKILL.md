@@ -1,6 +1,6 @@
 ---
 name: ops-record-and-notify
-description: "RENE DAQ 작업의 기록과 통보 형식. CLAUDE.md §11.x 절(번호·위치·구성), §11.142 이어받기 절의 갱신, 메모리 파일(한 사실 한 파일 + MEMORY.md 한 줄), append-only 로그(threshold-changes.log · incident.log · badrun_list), work-web 커밋과 운영 pull, 메일 정책(문제·복구 → 전문가 목록+책임자, 정상 교체 → 책임자만, 보안 → 책임자)과 본문 구성, 기록 페이지(아티팩트) 갱신 조건을 다룬다. 변경이 있는 모든 작업의 마지막에 쓴다. 코드 변경 자체에는 rene-code-change 를 쓴다."
+description: "RENE DAQ 작업의 기록과 통보 형식. CLAUDE.md §11.x 절(번호·위치·구성), §11.142 이어받기 절의 갱신, 메모리 파일(한 사실 한 파일 + MEMORY.md 한 줄), append-only 로그(threshold-changes.log · incident.log · badrun_list · 현장 작업 기록 fieldlog), work-web 커밋과 운영 pull, 메일 정책(문제·복구 → 전문가 목록+책임자, 정상 교체 → 책임자만, 보안 → 책임자)과 본문 구성, 기록 페이지(아티팩트) 갱신 조건을 다룬다. 변경이 있는 모든 작업의 마지막에 쓴다. 코드 변경 자체에는 rene-code-change 를 쓴다."
 ---
 
 # 기록과 통보 — 실측만, 같은 자리에, 정책대로
@@ -29,10 +29,13 @@ description: "RENE DAQ 작업의 기록과 통보 형식. CLAUDE.md §11.x 절(�
 | 보안 사건 | `/Data_ssd/LOG/security-<날짜>/incident.log` | 없음(경로만 §11.x 에) |
 | 문제 런 | `/Data_ssd/LOG/badrun_list.txt` | `docs/BADRUNS.md` (도구가 만든다) |
 | 하드 라벨 | `docs/backup-disks/disks.tsv` (운영에서 도구가 갱신) | work-web 에 복사 후 커밋, 운영은 `git checkout --` |
+| 현장 작업 · 배포 | `/Data_ssd/LOG/fieldlog/fieldlog.tsv` (`scripts/fieldlog.sh add`, 운영 디렉터리의 판으로만 쓴다) | 없음(경로와 남긴 줄만 §11.x 에) |
+
+배포(운영 pull) · 운영 설정 반영도 개입이다. pull 과 확인이 끝나면 `scripts/fieldlog.sh add --kind config --what '<무엇을 배포> (운영 <해시>)'` 한 줄을 남긴다 — 하드웨어를 만진 작업은 그 종류(`hv` · `cable` · `power` · `usbreset` · `notice` · `threshold` · `field`)로. 왜 : 이 줄이 다음 런을 '개입 뒤 첫 런' 으로 만들어 런 QA 결과가 `dq_runqa` 로 보고되고, 나중에 '그 시각에 누가 무엇을 만졌나' 를 여기서 찾는다(2026-06-14 의 PMT A 신호선 작업은 어디에도 적혀 있지 않았다).
 
 ## 4. 커밋과 pull
 
-`docs:` 영문 명령형 + 세션 서명 두 줄. work-web 에서 커밋 → 운영 `git pull --ff-only`. GitHub push 는 자격증명 캐시가 살아 있을 때만 된다 — 안 되면 "사용자가 push 할 것" 을 보고에 적는다.
+`docs:` 영문 명령형(하네스 스킬 · 에이전트 정의는 `harness:`), 끝에 세션이 알려 주는 서명 줄(지금은 `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>` 한 줄). work-web 에서 커밋 → 운영 `git pull --ff-only` — 알람이 없을 때, 5 분 회차 경계(±40 초) · extwatch 가 도는 :x2 · :x7 분 · 로테이션 ±10 분을 피해서. GitHub push 는 자격증명 캐시가 살아 있을 때만 된다 — 안 되면 "사용자가 push 할 것" 을 보고에 적는다.
 
 ## 5. 메일 정책 (2026-09-09 영구 지침)
 
@@ -48,7 +51,7 @@ python3 tools/notify/send_mail.py --params config/notify.params --to both|routin
 python3 tools/notify/send_mail.py --params config/notify.params --to both|routine --subject "<제목>" --body-file <파일>             # 한 번만
 ```
 작업 클론 · worktree · 사본의 `send_mail.py` 는 운영 표식(`/Data/LOG/ops-repo.path`, 2026-12-27) 때문에 **rc 7 로 보내지 않는다** — 시험 사본이 진짜 메일을 내지 못하게 한 것이다. rc 7 이 나오면 고장이 아니라 경로다(`--dry-run` 은 어느 사본에서나 된다).
-제목 접두어 `[RENE DAQ]` 는 스크립트가 붙인다. 본문은 `[상황] [원인] [조치] [현재] [남은 것/부탁]`. 보내기 전에 `/Data/LOG/daq-notify.log` 와 세션 기록으로 같은 사건의 자동 메일이 이미 갔는지 본다 — 갔으면 원인·조치가 든 후속 한 통만.
+제목 접두어 `[RENE DAQ]` 는 스크립트가 붙인다. 본문은 `[상황] [원인] [조치] [현재] [남은 것/부탁]`. 보내기 전에 `/Data/LOG/daq-notify.log` 와 세션 기록으로 같은 사건의 자동 메일이 이미 갔는지 본다 — 갔으면 원인·조치가 든 후속 한 통만. 알림 뒤에 자동 1 차 진단 메일(책임자)이 따라갔을 수 있다 — 그 진단문은 힌트이므로 기록 · 메일에 사실로 옮기지 않는다.
 
 ## 6. 기록 페이지(아티팩트)
 

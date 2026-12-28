@@ -18,8 +18,7 @@ git add <파일>; git commit -m "<type>: <imperative English summary>
 
 <why, one or two lines>
 
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
-Claude-Session: <session url>"
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"       # 서명 줄은 세션이 알려 주는 것을 그대로 쓴다 (이 예와 다르면 그쪽이 맞다)
 cd /home/frontend/DAQ/RENE-daq-rcterm && git pull -q --ff-only /home/frontend/DAQ/work-web main && git log --oneline -1
 ```
 `type` 은 `fix` `feat` `docs` `test` `refactor`. 운영 쪽에 미커밋 변경이 있어 pull 이 막히면 그 파일이 생성물(docs 사본·disks.tsv)인지 보고 work-web 에 복사한 뒤 `git checkout --`.
@@ -33,6 +32,9 @@ cd /home/frontend/DAQ/RENE-daq-rcterm && git pull -q --ff-only /home/frontend/DA
 | 감시자가 부르는 `daq-notify.sh` `usb-recover.sh` | 알람이 울리지 않을 때 pull | 사건 순간과 겹치면 반쪽을 읽는다 |
 | cron 이 부르는 스크립트 | pull 뒤 `cd / && env -i … <스크립트> --status` 로 한 번 | 환경변수·상대 경로 함정 |
 | 도는 배치 | 다음 실행부터 적용된다. 지금 도는 것에는 반영 안 됨 | — |
+| pull 시각 | 알람이 없고 도는 회차가 끝난 것을 본 뒤, 5 분 회차 경계(±40 초) · extwatch 가 도는 :x2 · :x7 분 · 로테이션 ±10 분을 피해서 | cron 이 그 파일을 읽는 순간과 겹치지 않게. 조건을 스크립트 하나로 묶어 하나라도 어긋나면 멈추게 한다 |
+| 새 코드가 옛 상태를 이어받는 자리 | pull 뒤 첫 cron 회차와 첫 로테이션을 본다 (상태 파일 · 열려 있던 알림 · 기준 파일) | 옛 판이 쓴 상태에 새 판이 기대는 칸이 없을 수 있다 — 2026-12-28 에는 옛 판의 런 QA 에 첫 판정 시각이 없어 `dq_runqa` 보고가 하루 비었다 |
+| 배포 기록 | `scripts/fieldlog.sh add --kind config --what '<무엇을 배포> (운영 <해시>)'` | 배포도 개입이다. 다음 런의 런 QA 보고와 나중의 원인 추적이 이 줄에 기댄다 |
 
 ## 3. 금지 목록 (리뷰어의 반려 기준)
 
@@ -63,13 +65,15 @@ cd /home/frontend/DAQ/RENE-daq-rcterm && git pull -q --ff-only /home/frontend/DA
 - `env -i PATH=… HOME=…` 로 cron 환경 한 번.
 - 깨졌을 때 왜인지 한 줄을 시험 이름에 담는다(`"C 3333 연결 x2"`).
 - 시험이 고치려는 결함을 실제로 지키는지 본다 : 고치기 전 코드(또는 결함을 되살린 변이)에 돌리면 실패해야 한다. 통과 수만 맞는 시험은 상태 기계를 지키지 못한다(12-27 dqwatch 검토에서 변이 셋이 68/68 로 통과했다).
+- git 이력을 읽는 시험(`dqjudge-state` · `autonomy-drill` · `postrun-lowrate` 처럼 옛 커밋의 파일을 꺼내 견주는 것)은 `git archive` 사본에서 돌리면 그 칸만 실패한다 — 이력이 있는 clone(`git clone -q --no-hardlinks <작업 클론> <스크래치>`)에서 돌린다 (2026-12-28 : 사본 121/1 → clone 126/0).
+- `$HOME` 이나 crontab 에 쓰는 명령(`--install-cron` 류)을 부르는 시험은 가짜 `crontab` 만이 아니라 `HOME=$T` 까지 격리한다 (2026-12-28 : extwatch 시험이 실제 홈에 1 바이트 `crontab.bak-*` 37 개를 남겼다).
 
 ## 6. 실행 격리 — 시험 · probe · 재현을 돌리기 전에
 
 왜 : 알림 스크립트는 '실패해도 조용히 rc 0' 이 원칙(금지 4)이라, 가짜를 잘못 넘겨도 아무 오류 없이 진짜가 불린다. 옵션 · 환경변수 이름은 틀릴 수 있으므로 **이름에 기대지 말고 바깥으로 나가는 끝을 파일째 바꾼다.**
 
-1. 구현자가 아닌 실행(검토 · 재현 · 오케스트레이터의 확인)은 격리 사본에서만 한다 : `git archive <커밋> | tar -x -C <스크래치>/<이름>`. worktree · 운영 디렉터리에서는 읽기만. 구현자가 자기 worktree 에서 돌리는 시험 스위트는 스위트가 아래 2~4 를 스스로 지킬 때만 예외다.
+1. 구현자가 아닌 실행(검토 · 재현 · 오케스트레이터의 확인)은 격리 사본에서만 한다 : `git archive <커밋> | tar -x -C <스크래치>/<이름>` (git 이력을 읽는 시험만은 이력이 있는 clone 에서, §5). worktree · 운영 디렉터리에서는 읽기만. 구현자가 자기 worktree 에서 돌리는 시험 스위트는 스위트가 아래 2~4 를 스스로 지킬 때만 예외다.
 2. 사본에서 무엇이든 돌리기 **전에** `scripts/daq-alarm.sh` 와 `tools/notify/send_mail.py` 를 '불린 사실만 파일에 적고 rc 0' 인 기록기로 바꾼다. 시트 · 드라이브 · crontab · ssh 를 부르는 것도 같은 식으로. 기록기는 `--dry-run` · `--status` 호출만은 원본으로 넘긴다 — 보내지 않는 호출이고 시험이 그 출력을 읽으므로, 삼키면 통과하던 시험이 실패한다(2026-12-27 : 기록기가 `send_mail.py --dry-run` 을 삼켜 스위트 하나가 54/2 로 보였다).
-3. 가짜를 옵션 · 환경변수로 넘길 때는 소스에서 그 이름을 grep 으로 확인하고, **첫 실행 직후 가짜가 불렸는지(기록 파일)와 운영 흔적이 그대로인지**를 본다. 운영 흔적 = `/Data/LOG/daq-notify.log` 줄 수 · `scripts/daq-alarm.sh --status` · 메일 큐 대기 수 · `crontab -l | md5sum` · 감시 작업 폴더의 mtime. 끝날 때 한 번 더 재서 보고에 전후를 적는다.
+3. 가짜를 옵션 · 환경변수로 넘길 때는 소스에서 그 이름을 grep 으로 확인하고, **첫 실행 직후 가짜가 불렸는지(기록 파일)와 운영 흔적이 그대로인지**를 본다. 운영 흔적 = `/Data/LOG/daq-notify.log` 줄 수 · `scripts/daq-alarm.sh --status` · 메일 큐 대기 수 · `crontab -l | md5sum` · 감시 작업 폴더의 mtime. 끝날 때 한 번 더 재서 보고에 전후를 적는다. 운영 로그는 크기 · mtime 이 아니라 **관련 사건 줄 수**로 견준다 — 실제 사건 줄(정상 런 교체 등)이 그 사이에 끼어든다(2026-12-28 11:45). 빈 값(`X=`)은 `${X:-기본}` 을 끄지 못한다 — 가짜는 빈 값이 아니라 기록기 경로로 넘긴다(2026-12-28 검토 probe 가 빈 `EXTWATCH_NOTIFY=` 로 사본의 진짜 `daq-notify.sh` 를 불렀고, 운영 표식이 메일 · 알람을 막았다).
 4. 사본 안의 운영 절대 경로(`/Data/LOG` · `/Data_ssd/LOG` · `/scratch`)는 grep 으로 찾아 임시 경로로 넘긴다. 실제 crontab 을 바꾸는 명령(`--install-cron` 류)은 돌리지 않는다.
 5. 마지막 그물 : 운영 표식(`/Data/LOG/ops-repo.path`)이 가리키는 저장소가 아니면 `daq-alarm.sh` 는 소리를 내지 않고(`daq-alarm.nonops.log` 에만 적는다) `send_mail.py` 는 rc 7 로 보내지 않는다. **표식이 없거나 절대 경로가 아니면 잠기지 않으므로(fail-open) 이것만 믿지 않는다** — 1 ~ 4 를 먼저 지킨다. 운영 디렉터리를 옮기면 표식도 고친다(`scripts/chainwatch.sh --status` 의 '운영 표식' 줄이 '이 판은 운영' 이어야 알람 · 메일이 나간다).

@@ -1,6 +1,6 @@
 ---
 name: daq-incident-playbook
-description: "RENE DAQ 사건의 증상→원인→복구 절차 분기표. 런 중단(exit 2 · aborted), 감시자 restart/FATAL, FADC·TCB LIBUSB_ERROR, DRAM 정렬 실패(Fail to align), 계수율 0 또는 비정상(20 k 이상), OOM, /scratch 마운트 빠짐, postrun·dataflow 죽음(chain_down), rate_low, 보드 전원 재투입 뒤 설정 소실(23 kHz), 감시가 멎었다는 알림(watchdog_stale), PC 재부팅(host_rebooted), 멈춤 파일 없이 수집이 서 있음(daq_idle), 메일 없이 울리는 소리 알람(메일 정체), 자료 품질 알림(dq_alarm · dq_intermittent — 채널의 파형 · 기준선 · 시각 · 신호 크기 · 짝이 기준과 다르다)과 그 감시의 정지(dqwatch_stuck)를 다룬다. 런 파일 복구(ZOMBIE·PRD 결손)는 recovering-aborted-daq-runs 와 같이 쓴다. 정상 로테이션·정상 상태 점검에는 쓰지 않는다."
+description: "RENE DAQ 사건의 증상→원인→복구 절차 분기표. 런 중단(exit 2 · aborted), 감시자 restart/FATAL, FADC·TCB LIBUSB_ERROR, DRAM 정렬 실패(Fail to align), 계수율 0 또는 비정상(20 k 이상), OOM, /scratch 마운트 빠짐, postrun·dataflow 죽음(chain_down), rate_low, 보드 전원 재투입 뒤 설정 소실(23 kHz), 감시가 멎었다는 알림(watchdog_stale), PC 재부팅(host_rebooted), 멈춤 파일 없이 수집이 서 있음(daq_idle), 메일 없이 울리는 소리 알람(메일 정체), 자료 품질 알림(dq_alarm · dq_intermittent — 채널의 파형 · 기준선 · 시각 · 신호 크기 · 짝이 기준과 다르다) · 개입 뒤 첫 런의 보고(dq_runqa)와 그 감시의 정지(dqwatch_stuck), PC 밖 감시의 알림(구글이 보낸 '소식이 없습니다' 메일 · extwatch_push_fail · extwatch_gs_stale), 알림 뒤에 따라오는 1 차 진단 메일을 읽는 법을 다룬다. 런 파일 복구(ZOMBIE·PRD 결손)는 recovering-aborted-daq-runs 와 같이 쓴다. 정상 로테이션·정상 상태 점검에는 쓰지 않는다."
 ---
 
 # DAQ 사건 플레이북 — 먼저 볼 것, 그 다음 할 것
@@ -45,6 +45,9 @@ pgrep -x rcsupervisor; pgrep -x rcterm; pgrep -x daq | wc -l; pgrep -x tcb; ss -
 | `dq_alarm` `g_unread` · `g_empty` · `g_fmt` | merge · production 로그 끝, `/scratch` | 후처리 실패 / 깨진 PRD / 런 도중 설정 변화 | `recovering-aborted-daq-runs` |
 | `dq_intermittent` (짧은 이상이 하루 두 번 이상) | 그 시각의 현장 작업 기록, 증거 폴더 | 굳기 전의 접촉 불량 — 2026-06-14 PMT A 는 14:36 · 16:04 에 두 번 나타났다 사라진 뒤 19:41 런부터 굳었다 | 그날 안에 사용자에게 보고, 증거 폴더 보존 |
 | `dqwatch_stuck` (자료 품질 감시가 멎었다) | `scripts/dqwatch.sh --status`, `/Data_ssd/LOG/dqwatch/build/extract.log`, `dqjudge.log` 끝 | ROOT 환경 · 매크로 컴파일 / PRD 폴더를 못 찾음(RAW 뿌리 · `/scratch`) / 잠금 보유자 / 판정기 예외 | 코드 결함이면 코드 갈래. 그동안 채널 이상을 못 본다는 것을 보고에 적는다 |
+| `dq_runqa` (개입 뒤 첫 런의 보고 — 책임자, 소리 없음) | 본문의 개입 줄(현장 작업 기록 · 설정 변화 · 공백 · 직전 런 비정상 종료 · 재부팅) · 판정 · DAQ 로그 줄(DRAM · USB · pedestal) · 가장 많이 움직인 지표 | 현장 작업 · 설정 변경 · 10 분 넘는 공백 · 직전 런의 비정상 종료 · 재부팅 뒤의 첫 런이라는 뜻이지, 그 자체가 이상은 아니다 | 판정 OK · DAQ 로그 OK 면 할 일 없다(작업이 자료를 안 바꿨다는 확인이다). DRAM 0/8 이면 §3. 지표가 어긋났으면 위 dq 행으로. 새 설정이면 본문의 `--bless --part cfg` 안내는 사용자 확인 뒤(§2a). **보고가 안 왔다면** 현장 작업 기록 줄이 없었거나(§2a), 직전 런에 첫 판정 시각이 없어 개입 창이 런 시작 6 시간 전부터였던 것이다(새 판을 배포한 뒤의 첫 로테이션, 2026-12-28) |
+| 구글이 보낸 `[RENE DAQ·구글] DAQ PC 에서 N 분째 소식이 없습니다` | 현장에서 PC 전원 · 사이트 망 · `crontab -l` 의 extwatch 줄 · `scripts/extwatch.sh --status` · 시트 N2(pause 사유) | PC 꺼짐 / 사이트 망 단절 / cron 정지 — 이 메일은 셋을 구별하지 못한다 | PC 가 꺼졌던 것이면 `host_rebooted` 행(정전 뒤 복구 순서). 망만 끊겼던 것이면 수집은 돌고 있다 — 망이 돌아오면 `netsync` 가 밀린 메일 · 시트를 밀어 준다. 일부러 끌 때는 미리 시트 N2 에 사유를 적고, 끝나면 지운다 |
+| `extwatch_push_fail` · `extwatch_gs_stale` (PC 쪽, 책임자 · 소리 없음) | `scripts/extwatch.sh --status`, `tail /Data_ssd/LOG/extwatch/extwatch.log`, 시트 J2:L2 와 Apps Script 의 실행 기록 | PC 가 30 분 넘게 시트에 못 씀(구글 자격증명 · 망) / 구글 쪽 스크립트가 40 분 넘게 안 돎(트리거 실패 · 권한을 일부만 승인 · 하루 메일 상한) | 망 · 자격증명은 `scripts/netsync.sh --status` 와 로그의 사유로 가른다. 트리거 · 권한은 사용자(`docs/EXTWATCH.md` §3 — 승인 항목을 전부 고른다). 끌 때는 구글 `uninstall` 먼저, 그다음 `extwatch_enable = 0` (순서를 바꾸면 구글이 '소식이 없습니다' 를 낸다) |
 
 ## 2. 하드웨어 조치의 권한 (사용자 결정, 2026-10-10)
 
@@ -56,6 +59,7 @@ pgrep -x rcsupervisor; pgrep -x rcterm; pgrep -x daq | wc -l; pgrep -x tcb; ss -
 
 HV · 케이블 · 전원 · 보드 재초기화 · 문턱 변경 뒤의 첫 런은 `scripts/dqwatch.sh --status` 끝의 '런 QA' 줄(새 런의 첫 3 묶음을 마지막으로 승인된 기준과 견준 결과 — 계수율 200 Hz 이상이면 런 시작 15 분쯤, 동굴처럼 낮으면 45 분쯤 뒤)이 `OK` 인 것을 본 뒤에 작업을 끝낸다. 어긋나면 : 의도한 변화(문턱 · HV 조정)라면 사용자 확인 뒤 사유를 적어 기준을 다시 승인하고(`scripts/dqwatch.sh --bless --run <R> --from <S> --to <E> --part <fadc|sadc|glob|cfg> --reason "…"`), 아니면 그 자리에서 사건이다.
 왜 : 2026 년의 PMT A 파형 일그러짐(195 일) · PMT 10·23·21 단자(5 일) · PMT 33 접촉(11 일) · 입력 뒤바뀜(1.5 일)은 전부 사람이 하드웨어를 만진 직후에 생겼고, 첫 런을 기준과 견준 사람이 없었다. 계수율과 DRAM 정렬은 이 가운데 어느 것도 잡지 못한다.
+손으로 만졌으면 그 자리에서 한 줄을 남긴다 : `scripts/fieldlog.sh add --kind <hv|cable|power|usbreset|notice|threshold|config|field> --what '<무엇을 어떻게>'` (운영 디렉터리의 판으로, append-only `/Data_ssd/LOG/fieldlog/fieldlog.tsv`). 이 줄이 있어야 다음 런이 '개입 뒤 첫 런' 으로 판정돼 런 QA 결과가 `dq_runqa` 로 보고된다 — 판정이 OK 여도 온다(작업이 자료를 안 바꿨다는 확인이다). 자동으로 남는 것은 usb-recover · PDU · NOTICE_CODE_RUN 의 실제 동작과, chainwatch 가 5 분 회차 사이의 변화로 본 hold 생김/사라짐 · 재부팅 · 감시자 정지/시작뿐이다. HV · 케이블 · 손으로 돌린 `src/usbreset` · 5 분 안에 끝난 손 재시작은 사람이 적는다. 왜 : 2026-06-14 의 PMT A 신호선 작업은 시트 · DB 어디에도 적혀 있지 않아 반년 뒤에 시각만으로 되짚어야 했다.
 
 ## 3. 표준 복구 절차 (usbreset 경로)
 
@@ -76,7 +80,7 @@ grep '\[STAT\]' /Data_ssd/LOG/FADCDAQ_999999.log | tail -1      # 계수율
 rm -rf /Data_ssd/RAW/999999
 DESC=$(grep -v '^[[:space:]]*#' config/rundesc.txt | grep -m1 '[^[:space:]]')
 tmux send-keys -t daq:1.2 "/home/frontend/DAQ/RENE-daq-rcterm/install/bin/rcsupervisor --params '/home/frontend/DAQ/RENE-daq-rcterm/config/rcsupervisor.params' -- --desc '$DESC'" C-m
-# 5 검증 (45 초 뒤) : 새 런 번호 · aligned 8 · LIBUSB 0 · ar · DB config 열 · notify= 줄이 (off) 가 아닌지 · 그리고 런 QA 줄(§2a)
+# 5 검증 (45 초 뒤) : 새 런 번호 · aligned 8 · LIBUSB 0 · ar · DB config 열 · notify= 줄이 (off) 가 아닌지 · 그리고 런 QA 줄(§2a) · 손으로 한 조치(usbreset 등)는 현장 작업 기록 한 줄(§2a)
 ```
 
 ## 4. 죽은 런의 뒷정리
@@ -94,3 +98,4 @@ tmux send-keys -t daq:1.2 "/home/frontend/DAQ/RENE-daq-rcterm/install/bin/rcsupe
 - `kill -TERM` 뒤 감시자가 바로 안 빠지면 backoff 중이거나 자식이 rsync 류를 기다리는 것이다. 두 번째 TERM 은 즉시 탈출이니 상태를 먼저 본다.
 - 확인 런의 DRAM 실패를 계수가 나온다고 넘긴 날이 있다. 로그를 센다.
 - restart 메일은 감시자가 자동으로 보낸다. 같은 사건을 손으로 또 보내지 않는다 — 원인·조치가 든 후속 메일 한 통이면 된다.
+- 알림 뒤에 따라오는 1 차 진단 메일(제목 `1 차 진단 : <사건> run <런> — <한 줄 결론>`, 책임자만)은 힌트다. 스크립트가 모은 증거 묶음만 읽고 쓴 추정이라, 수치와 결론은 로그로 다시 확인한 뒤에만 쓴다 — 2026-12-28 시험 진단은 'SADC 계수 정체' 를 짚었으나 SADC 계수는 1,024 사건 묶음으로 올라가서(동굴 약 22 Hz 에서 묶음 사이 약 46 초) 정상이었다. 진단 메일이 안 왔으면 `scripts/triage.sh --status` 의 '로그 끝'(같은 열쇠 재실행 간격 · 하루 상한 · 잠금)과, 본 알림 자체가 도배 방지로 생략됐는지를 본다.
