@@ -52,6 +52,7 @@ PC 쪽에서 문턱 판단을 다시 하지 않는다 (감시자 · postrun 토�
 3. 그 스프레드시트에서 **확장 프로그램 → Apps Script** 를 열고 `tools/extwatch/heartbeat_watch.gs` 를 통째로 붙여 넣고 저장한다.
 4. (선택) 프로젝트 설정 → 스크립트 속성 `MAIL_TO` 에 받을 주소(쉼표로 여러 명). 없으면 실행 계정 주소로 간다. **주소를 저장소 · 기록에 적지 않는다.**
 5. 편집기에서 함수 `setup` 을 골라 실행 → 권한 승인. **동의 화면에서 모든 항목을 선택(전체 선택)한다** — 일부만 승인하면 트리거 실행이 'Authorization is required to perform that action.' 으로 실패한다 (`setup()` 은 맨 앞에서 `ScriptApp.requireAllScopes` 로 전부를 요구한다).
+   ★ 편집기 위 '실행' · '디버그' 버튼 옆의 함수 선택 목록은 처음에 파일의 맨 위 함수 `decide` 로 잡혀 있다 — 반드시 `setup` 으로 바꾼 뒤 실행한다. `decide` 를 그대로 실행하면 `TypeError: Cannot read properties of undefined (reading 'fmt')` (`decide @ Code.gs:44`) 가 나온다. 값을 넘겨받아야 하는 판단 함수를 혼자 실행한 것이라 아무것도 설치되거나 바뀌지 않는다 — `setup` 을 골라 다시 실행하면 된다 (2026-12-28 첫 설치에서 겪음).
 6. '설치했습니다' 메일이 오면 끝. 견본을 보려면 `sendTestMails` 를 실행한다.
    `setup()` 은 트리거를 만들기 전에 탭과 받는 사람을 확인한다 — 탭이 없으면 'PC 에서 먼저 `scripts/extwatch.sh --init`', 받는 사람을 못 정하면 '스크립트 속성 `MAIL_TO` 를 넣으라' 는 오류로 멈춘다(트리거는 안 생긴다).
 
