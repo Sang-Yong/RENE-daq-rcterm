@@ -505,6 +505,10 @@ PC 안의 감시(chainwatch · netsync · faultwatch · dqwatch …)가 멎었�
 ssh <이 PC> cat /Data_ssd/LOG/watchdog/summary.txt      # 바깥에서 읽는 것은 이것 하나
 ```
 
+**PC 가 꺼지거나 망이 끊겨 이 파일조차 못 읽을 때는** 구글 쪽이 대신 본다 — `scripts/extwatch.sh` 가 5 분마다 이 요약의
+허용 목록 키를 전용 구글 시트 한 줄에 쓰고, 그 시트의 Apps Script 가 20 분 넘게 안 바뀌면 구글에서 직접 메일을 보낸다
+(PC 전원 · 사이트 망 · cron · 우리 메일 경로와 무관). 설치 · 칸 배치 · 끄는 법은 [`docs/EXTWATCH.md`](EXTWATCH.md).
+
 ### 7.1 바깥 쪽의 판정 순서
 
 | 순서 | 보는 것 | 뜻 | 할 일 |
