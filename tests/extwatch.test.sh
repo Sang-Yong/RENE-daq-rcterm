@@ -20,13 +20,13 @@ ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 OPS_X_BEFORE=$(ls -la --time-style=+%s /Data_ssd/LOG/extwatch 2>/dev/null | md5sum)
-OPS_NL_BEFORE=$(stat -c '%Y %s' /Data/LOG/daq-notify.log 2>/dev/null || echo none)
+OPS_NL_BEFORE=$(grep -c extwatch /Data/LOG/daq-notify.log 2>/dev/null || echo none)   # 수집이 돌아 다른 사건 줄은 생길 수 있다 (런 교체)
 OPS_CRON_BEFORE=$(crontab -l 2>/dev/null | md5sum)
 
 echo "/nonexistent/ops-repo-for-test" > "$T/ops-mark.other"; export DAQ_OPS_MARK="$T/ops-mark.other"
 export NETSYNC_STATE=$T/netsync.state NOTIFY_LOG=$T/daq-notify.log DRILL_FLAG=$T/drill.active
 CALLS=$T/notify.calls
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$CALLS" > "$T/notify.sh"
+printf '#!/usr/bin/env bash\n[ -n "${NOTIFY_SLEEP:-}" ] && sleep "$NOTIFY_SLEEP"\nprintf "%%s\\n" "$*" >> "%s"\nexit "${NOTIFY_RC:-0}"\n' "$CALLS" > "$T/notify.sh"
 mkdir -p "$T/bin" "$T/fakepy/gspread"
 printf '#!/usr/bin/env bash\ncase "$1" in -l) cat "%s/cron.txt" 2>/dev/null ;; -) cat > "%s/cron.txt" ;; esac\nexit 0\n' "$T" "$T" > "$T/bin/crontab"
 printf 'import os\nopen(os.environ.get("FAKE_GSPREAD_MARK","/dev/null"),"a").write("imported\\n")\nraise ImportError("fake gspread for tests")\n' > "$T/fakepy/gspread/__init__.py"
@@ -67,7 +67,7 @@ check "--status : cron 등록 안 됨 표시 · 운영 표식 줄" 'grep -qF "�
 
 echo "[3] 요약 -> 줄 (실물 형식 픽스처)"
 reset; run
-check "rc 0 · 쓰기 1 · 읽기 1" '[ "$(rc)" = 0 ] && python3 -c "import json;c=json.load(open(\"$SHEET\"))[\"calls\"];assert c==[\"write A1:H2\",\"read J2:N2\"],c"'
+check "rc 0 · 쓰기 1 · 읽기 1 (원시 값으로)" '[ "$(rc)" = 0 ] && python3 -c "import json;c=json.load(open(\"$SHEET\"))[\"calls\"];assert c==[\"write A1:H2\",\"read J2:N2 UNFORMATTED_VALUE\"],c"'
 check "머리 행" '[ "$(cell A1)" = pc_epoch ] && [ "$(cell H1)" = schema ]'
 check "A2 = 정수 epoch · B2 KST · H2 = 1" '[[ "$(cell A2)" =~ ^[0-9]{10}$ ]] && cell B2 | grep -q "KST$" && [ "$(cell H2)" = 1 ]'
 check "C2 : run · phase · sub · Hz · hold(사유) · ssd" '[ "$(cell C2)" = "run 4502 · running · sub 30 · 23.0 Hz · hold(사유 : HV 작업) · ssd 3300G" ]'
@@ -86,6 +86,11 @@ check "메일 주소 없음" '! grep -qE "@example.org|kim@lab.kr" "$SHEET"'
 check "IPv4 · IPv6 없음" '! grep -qE "10\.0\.0\.10|192\.168\.0\.39|fe80::" "$SHEET"'
 check "홈 경로 · 호스트 이름 없음" '! grep -qE "/home/frontend|rocky9" "$SHEET"'
 check "대신 표식이 남는다" 'cell D2 | grep -qF "<mail>" && cell D2 | grep -qF "<ip>" && cell D2 | grep -qF "/home/<user>"'
+reset; sed -i 's|^alarm_reason=.*|alarm_reason=at 11:31:41 frontend@store rocky9.khu.ac.kr|; s|^hold_reason=.*|hold_reason=rcterm.hb foo.sh 5.14.0 run 4502 sub 1043|' "$T/summary.txt"; run
+check "시각 hh:mm:ss 는 그대로 (IP 로 가리지 않는다)" 'cell D2 | grep -qF "at 11:31:41" && ! cell D2 | grep -qF "<ip>"'
+check "계정@호스트(점 없음) 가림 · 도메인 꼬리 안 남음" '! grep -qE "frontend@store|khu\.ac\.kr" "$SHEET" && cell D2 | grep -qF "<mail>" && cell D2 | grep -qF "<host>"'
+check "파일 이름 · 판 번호 · 런/서브런 번호는 그대로" 'cell C2 | grep -qF "hold(rcterm.hb foo.sh 5.14.0 run 4502 sub 1043)"'
+reset; sed -i 's|^alarm_reason=.*|alarm_reason=mail fail to boss@example.org via 10.0.0.10 user /home/frontend/x on rocky9 fe80::6d1:5790:50e6:201c%enp3s0f1|' "$T/summary.txt"; run
 check "자유 문자열은 잘린다 (60 자)" '[ "$(cell D2 | sed -n "s/^alarm(\(.*\)).*/\1/p" | cut -d")" -f1 | wc -m)" -le 61 ]'
 
 echo "[5] 요약 없음 · 낡음 · 메일 막힘"
@@ -102,11 +107,11 @@ check "게이트 on 에서 감시자 · /scratch 빠짐 -> 토큰" 'cell D2 | gr
 reset; sed -i 's/^supervisor=.*/supervisor=0/; s/^gate=.*/gate=off/' "$T/summary.txt"; run
 check "게이트 off 면 감시자 토큰 없음 · C2 'gate off'" '! cell D2 | grep -q supervisor_down && cell C2 | grep -q "gate off"'
 
-echo "[6] 쓰기 실패 -> rc≠0, 알림은 시간이 지나야 한 번"
+echo "[6] 쓰기 실패 -> cron 회차는 rc 0 (사유는 로그), 알림은 시간이 지나야 한 번"
 reset; setfail "APIError: {'code': 503, 'message': 'backendError long body ...'}"
 NOW0=$(date +%s)
 EXTWATCH_NOW=$NOW0 run
-check "rc 3 · 알림 없음 · 연속 1" '[ "$(rc)" = 3 ] && [ ! -s "$CALLS" ] && grep -q "^fail_count=1$" "$T/x/state"'
+check "rc 0 · 알림 없음 · 연속 1 · 로그에 사유" '[ "$(rc)" = 0 ] && grep -q "FAIL seq 1 : RuntimeError HTTP 503" "$T/x/extwatch.log" && [ ! -s "$CALLS" ] && grep -q "^fail_count=1$" "$T/x/state"'
 check "사유는 예외 종류와 HTTP 상태만" 'grep -q "^fail_reason=RuntimeError HTTP 503$" "$T/x/state" && ! grep -q backendError "$T/x/state"'
 EXTWATCH_NOW=$((NOW0+1200)) run
 check "20 분 : 아직 알림 없음" '[ ! -s "$CALLS" ]'
@@ -118,9 +123,39 @@ setfail ""; EXTWATCH_NOW=$((NOW0+3900)) run
 check "성공 : rc 0 · 상태 정리 · 로그에 해소" '[ "$(rc)" = 0 ] && ! grep -q "^fail_" "$T/x/state" && grep -q "쓰기 실패 해소" "$T/x/extwatch.log"'
 reset; printf 'net=down\n' > "$T/netsync.state"; setfail "ConnectionError"
 EXTWATCH_NOW=$NOW0 run; EXTWATCH_NOW=$((NOW0+2400)) run
-check "망 단절로 알려져 있으면 알리지 않는다" '[ "$(rc)" = 3 ] && [ ! -s "$CALLS" ]'
+check "망 단절로 알려져 있으면 알리지 않는다" '[ "$(rc)" = 0 ] && grep -q "^fail_count=2$" "$T/x/state" && [ ! -s "$CALLS" ]'
 reset; python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["tabs"]={};json.dump(d,open(sys.argv[1],"w"))' "$SHEET"; run
-check "평소 회차는 탭이 없으면 만들지 않고 실패" '[ "$(rc)" = 3 ] && [ "$(python3 -c "import json;print(len(json.load(open(\"$SHEET\"))[\"tabs\"]))")" = 0 ]'
+check "평소 회차는 탭이 없으면 만들지 않고 실패 (rc 0 · 실패로 셈)" '[ "$(rc)" = 0 ] && grep -q "^fail_count=1$" "$T/x/state" && [ "$(python3 -c "import json;print(len(json.load(open(\"$SHEET\"))[\"tabs\"]))")" = 0 ]'
+
+echo "[6b] 알림이 실패하면 표식을 안 남기고 다음 회차에 다시 (N1) · 시간 초과도 실패로 센다 (N2)"
+reset; setfail "ConnectionError"; NOW0=$(date +%s)
+EXTWATCH_NOW=$NOW0 run; NOTIFY_RC=1 EXTWATCH_NOW=$((NOW0+1900)) run
+check "알림 rc 1 : fail_notified 없음 · 카운터는 저장 · 로그에 '다음 회차에 다시'" '[ "$(nev extwatch_push_fail)" = 1 ] && ! grep -q "^fail_notified=" "$T/x/state" && grep -q "^fail_count=2$" "$T/x/state" && grep -qF "다음 회차에 다시" "$T/x/extwatch.log"'
+EXTWATCH_NOW=$((NOW0+2200)) run
+check "다음 회차 (알림 rc 0) : 다시 보내고 그때 표식" '[ "$(nev extwatch_push_fail)" = 2 ] && grep -q "^fail_notified=1$" "$T/x/state"'
+EXTWATCH_NOW=$((NOW0+2500)) run
+check "그 뒤 더 안 보냄" '[ "$(nev extwatch_push_fail)" = 2 ]'
+check ".detail 파일이 안 남는다" '! ls "$T/x"/.detail.* >/dev/null 2>&1'
+reset; setcell J2 5; NOW0=$(date +%s); EXTWATCH_NOW=$NOW0 run
+NOTIFY_RC=7 EXTWATCH_NOW=$((NOW0+2460)) run
+check "gs_stale 알림 실패 : gs_stale_active 안 남김" '[ "$(nev extwatch_gs_stale)" = 1 ] && ! grep -q "^gs_stale_active=1$" "$T/x/state"'
+EXTWATCH_NOW=$((NOW0+2760)) run
+check "다음 회차 다시 · 그때 표식" '[ "$(nev extwatch_gs_stale)" = 2 ] && grep -q "^gs_stale_active=1$" "$T/x/state"'
+check "시간 예산 : 구글 + 알림 < 래퍼 timeout (파이썬 상수 = 래퍼 값)" 'python3 -c "
+import sys,re;sys.path.insert(0,\"$DIR/tools/extwatch\");import extwatch_push as e
+w=int(re.search(r\"EXTWATCH_WRAPPER_TIMEOUT:-(\d+)\",open(\"$EW\").read()).group(1))
+assert e.GOOGLE_BUDGET_S+e.NOTIFY_BUDGET_S+10<=e.WRAPPER_TIMEOUT_S==w,(e.GOOGLE_BUDGET_S,e.NOTIFY_BUDGET_S,e.WRAPPER_TIMEOUT_S,w)"'
+reset; python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["sleep"]=30;json.dump(d,open(sys.argv[1],"w"))' "$SHEET"
+EXTWATCH_WRAPPER_TIMEOUT=3 run
+check "회차 시간 초과 (매달린 구글) : rc 0 · 실패 1 로 셈 · 로그 두 줄" '[ "$(rc)" = 0 ] && grep -q "^fail_count=1$" "$T/x/state" && grep -q "회차 시간 초과" "$T/x/extwatch.log" && grep -q "TimeoutError (래퍼" "$T/x/extwatch.log"'
+python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["sleep"]=0;json.dump(d,open(sys.argv[1],"w"))' "$SHEET"
+NOW0=$(date +%s); for i in 600 1200 1800 2400; do python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["sleep"]=30;json.dump(d,open(sys.argv[1],"w"))' "$SHEET"; EXTWATCH_NOW=$((NOW0+i)) EXTWATCH_WRAPPER_TIMEOUT=3 run; done
+check "시간 초과가 30 분 넘게 이어지면 push_fail" '[ "$(nev extwatch_push_fail)" = 1 ] && grep -q "TimeoutError" "$CALLS"'
+
+echo "[6c] 원시 값으로 읽는다 (B3) : 13 자리 ms 가 '화면 값' 으로는 지수 표기"
+reset; NOW0=$(date +%s); G=1798000000000
+for i in 0 600 1200 1800 2400 3000; do setcell J2 $((G+i*1000)); EXTWATCH_NOW=$((NOW0+i)) run; done
+check "J2 가 10 분마다 바뀌면 50 분 동안 gs_stale 없음" '[ ! -s "$CALLS" ] && grep -q "^gs_seen_value=1798003000000$" "$T/x/state"'
 
 echo "[7] 서로 감시 : 구글 쪽 확인(J2)"
 reset; NOW0=$(date +%s)
@@ -159,10 +194,14 @@ env -i PATH="$T/bin:/usr/bin:/bin" DAQ_OPS_MARK="$DAQ_OPS_MARK" EXTWATCH_DIR="$E
    EXTWATCH_FAKE_SHEET="$SHEET" bash -c "cd / && $EW --status" > "$T/out" 2>&1; echo $? > "$T/rc"
 check "HOME 도 없는 env -i --status : rc 0" '[ "$(rc)" = 0 ] && grep -qF "마지막 성공" "$T/out"'
 reset; "$EW" > "$T/out" 2>&1; echo $? > "$T/rc"          # 가짜 백엔드 없음 + 운영 아님
-check "운영 사본이 아니면 실제 구글 쓰기 거부 (rc 5 · gspread import 없음 · 로그)" '[ "$(rc)" = 5 ] && [ ! -e "$T/gspread.imported" ] && grep -q REFUSE "$T/x/extwatch.log"'
+check "운영 사본이 아니면 실제 구글 쓰기 거부 (cron 회차 rc 0 · gspread import 없음 · 로그)" '[ "$(rc)" = 0 ] && [ ! -e "$T/gspread.imported" ] && grep -q REFUSE "$T/x/extwatch.log"'
 echo "$DIR" > "$T/ops-mark.self"
 DAQ_OPS_MARK=$T/ops-mark.self RENE_SHEETS_SA=/nonexistent HOME=$T "$EW" > "$T/out" 2>&1; echo $? > "$T/rc"
-check "운영 사본이면 진짜 길로 간다 (자격증명 없음 -> rc 4)" '[ "$(rc)" = 4 ] && grep -q "자격증명" "$T/out"'
+check "운영 사본 · 자격증명 없음 (회차) : rc 0 · 실패로 셈 · 로그" '[ "$(rc)" = 0 ] && grep -q "^fail_count=1$" "$T/x/state" && grep -q "CredsMissing" "$T/x/extwatch.log"'
+NOW0=$(date +%s); for i in 600 1200 1900; do DAQ_OPS_MARK=$T/ops-mark.self RENE_SHEETS_SA=/nonexistent HOME=$T EXTWATCH_NOW=$((NOW0+i)) "$EW" > "$T/out" 2>&1; done
+check "자격증명 없음이 30 분 넘게 이어지면 push_fail (사유 CredsMissing)" '[ "$(nev extwatch_push_fail)" = 1 ] && grep -q "CredsMissing" "$CALLS"'
+DAQ_OPS_MARK=$T/ops-mark.self RENE_SHEETS_SA=/nonexistent HOME=$T "$EW" --init > "$T/out" 2>&1; echo $? > "$T/rc"
+check "--init 은 자격증명 없음 rc 4 · 사유를 찍는다" '[ "$(rc)" = 4 ] && grep -q "자격증명" "$T/out"'
 rm -f "$T/cron.txt"; "$EW" --install-cron > "$T/out" 2>&1
 check "--install-cron : 운영 밖에서 거부 · crontab 안 바뀜" 'grep -q "거부" "$T/out" && [ ! -e "$T/cron.txt" ]'
 EXTWATCH_OPS_DIR=$DIR "$EW" --install-cron > "$T/out" 2>&1
@@ -174,6 +213,11 @@ run --init
 check "--init : 탭을 만들고 머리 · 제목 · 탭 목록" '[ "$(rc)" = 0 ] && [ "$(cell A1)" = pc_epoch ] && [ "$(cell N1)" = pause ] && grep -q "heartbeat-test" "$T/out" && grep -q "DAQ_heartbeat, Other\|Other, DAQ_heartbeat" "$T/out" && grep -q "새로 만들고" "$T/out"'
 run --init
 check "--init 두 번째 : 이미 있어" 'grep -q "이미 있어" "$T/out"'
+reset; python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["title"]="RENE Offline Data GoodRuns";d["tabs"]={"Y2026B":{}};json.dump(d,open(sys.argv[1],"w"))' "$SHEET"
+run --init
+check "--init : 제목에 heartbeat 없으면 멈춘다 (rc 6 · 탭 안 만듦)" '[ "$(rc)" = 6 ] && grep -q REFUSE "$T/out" && [ "$(python3 -c "import json;print(\",\".join(sorted(json.load(open(\"$SHEET\"))[\"tabs\"])))")" = Y2026B ]'
+run --init --force-title
+check "--init --force-title : 만든다" '[ "$(rc)" = 0 ] && grep -q "새로 만들고" "$T/out"'
 
 echo "[9] Apps Script decide() (google-chrome --headless)"
 CHROME=$(command -v google-chrome || command -v chromium || true)
@@ -216,6 +260,21 @@ R.clock_ahead_stuck = seq([[t0, row(String(e1))], [t0+25*M, row(String(e1))]]);
 var r1 = decide(t0, row('100'), {}, cfg); var r2 = decide(t0+25*M, row('100'), r1.props, cfg);
 R.stale_text = r2.mails[0].subject + ' ## ' + (r2.mails[0].body.indexOf('구글에서 직접') >= 0 ? 'direct' : 'no');
 R.cells = JSON.stringify(r2.cells);
+// 하루 메일 상한 : 대신 전하기가 10 분마다 켜졌다 꺼짐 (매 확인 1 통) -- 하루(KST)에 20 통에서 멎고 다음 날 되살아난다
+(function () {
+  var p = {}, day1 = 0, note = '', after = 0, day2 = 0, st = [];
+  var d0 = Date.UTC(2026, 11, 28, 0, 0, 0) - 9 * H;     // 2026-12-28 00:00 KST
+  for (var i = 0; i < 40; i++) {                           // 00:00 ~ 06:30 KST
+    var r = decide(d0 + i * 10 * M, row(String(100 + i), i % 2 ? 'ok' : 'blocked:auth'), p, cfg); p = r.props;
+    day1 += r.mails.length; if (day1 === 20 && r.mails.length && !note) note = r.mails[0].body;
+    if (i >= 25) after += r.mails.length; st.push(r.cells[2]);
+  }
+  for (var j = 0; j < 4; j++) {                            // 다음 날 00:00 KST 부터
+    var r2 = decide(d0 + 24 * H + j * 10 * M, row(String(500 + j), j % 2 ? 'ok' : 'blocked:auth'), p, cfg); p = r2.props;
+    day2 += r2.mails.length;
+  }
+  R.cap = day1 + '|' + (note.indexOf('오늘은 더 보내지 않습니다') >= 0 && note.indexOf('L2') >= 0 ? 'note' : 'nonote') + '|' + after + '|' + day2 + '|' + st[39];
+})();
 // setup() 이 트리거를 만들기 전에 requireAllScopes(FULL) 를 부르는가 (구글 서비스 흉내)
 var LOGC = [];
 var ScriptApp = { AuthMode: { FULL: 'FULL' },
@@ -235,6 +294,18 @@ var SpreadsheetApp = { getActiveSpreadsheet: function () { return { getSheetByNa
   getRange: function (r) { return { getValues: function () { return [SHEETROW]; }, setValues: function (v) { LOGC.push('set:' + r); } }; } }; } }; } };
 try { setup(); } catch (e) { LOGC.push('ERR:' + e); }
 R.setup_calls = LOGC.join(' ');
+// 탭이 없을 때 : 트리거를 만들기 전에 뜻이 분명한 오류
+var NOTAB = true, _gs = SpreadsheetApp.getActiveSpreadsheet;
+SpreadsheetApp.getActiveSpreadsheet = function () { return { getSheetByName: function () { return null; } }; };
+LOGC = []; try { setup(); } catch (e) { LOGC.push('ERR:' + (String(e).indexOf('extwatch.sh --init') >= 0 ? 'init' : e)); }
+R.setup_notab = LOGC.join(' ');
+SpreadsheetApp.getActiveSpreadsheet = _gs;
+// 받는 사람이 없을 때 (MAIL_TO 없고 실행 계정 주소 빈 값)
+STORE = {}; Session = { getEffectiveUser: function () { return { getEmail: function () { return ''; } }; } };
+LOGC = []; try { setup(); } catch (e) { LOGC.push('ERR:' + (String(e).indexOf('MAIL_TO') >= 0 ? 'mailto' : e)); }
+R.setup_noto = LOGC.join(' ');
+STORE = { A_SEEN: 'x' }; LOGC = []; try { checkHeartbeat(); } catch (e) { LOGC.push('ERR:' + (String(e).indexOf('MAIL_TO') >= 0 ? 'mailto' : e)); }
+R.check_noto = LOGC.join(' ') + ' #' + JSON.stringify(STORE);
 document.getElementById('out').textContent = 'RESULT' + encodeURIComponent(JSON.stringify(R)) + 'END';
 </script></body></html>
 H
@@ -265,13 +336,17 @@ PYEOF
    check "PC 시계 1 시간 앞섬 + 멎음 : 25 분 뒤 알린다" '[ "$(g clock_ahead_stuck)" = "|stale #ok|stale" ]'
    check "무소식 제목 접두어 · '구글에서 직접'" 'g stale_text | grep -qF "[RENE DAQ·구글] DAQ PC 에서 25 분째 소식이 없습니다 ## direct"'
    check "setup() : requireAllScopes(FULL) 가 맨 먼저 · 그 뒤 트리거 10 분 · 확인 메일 · 첫 확인" '[ "$(g setup_calls)" = "requireAllScopes:FULL getProjectTriggers newTrigger:checkHeartbeat every:10 create set:J1:N1 mail:owner set:J2:L2" ]'
+   check "setup() : 탭 없음 -> 트리거 만들기 전 오류 ('--init 먼저')" '[ "$(g setup_notab)" = "requireAllScopes:FULL ERR:init" ]'
+   check "setup() : 받는 사람 없음 -> 트리거 만들기 전 오류 (MAIL_TO)" '[ "$(g setup_noto)" = "requireAllScopes:FULL ERR:mailto" ]'
+   check "checkHeartbeat : 받는 사람 없음 -> 오류 · 상태 안 바뀜 · 시트 안 씀" '[ "$(g check_noto)" = "ERR:mailto #{\"A_SEEN\":\"x\"}" ]'
+   check "하루 메일 상한 20 : 20 통째에 안내 · 그 뒤 0 · 상태 전이는 계속 · 다음 날 되살아남" '[ "$(g cap)" = "20|note|0|4|ok" ]'
    check "checkHeartbeat 에는 requireAllScopes 가 없다" '[ "$(sed -n "/^function checkHeartbeat/,/^}/p" "$GS" | grep -c requireAllScopes)" = 0 ]'
    check "J2:L2 = [ms, 시각, 상태]" '[ "$(g cells)" = "[1798001500000,\"T1798001500000\",\"stale\"]" ]'
 fi
 
 echo "[10] 운영 자리 무접촉"
 check "/Data_ssd/LOG/extwatch 그대로" '[ "$(ls -la --time-style=+%s /Data_ssd/LOG/extwatch 2>/dev/null | md5sum)" = "$OPS_X_BEFORE" ]'
-check "/Data/LOG/daq-notify.log 그대로" '[ "$(stat -c "%Y %s" /Data/LOG/daq-notify.log 2>/dev/null || echo none)" = "$OPS_NL_BEFORE" ]'
+check "/Data/LOG/daq-notify.log 에 extwatch 줄이 안 생겼다" '[ "$(grep -c extwatch /Data/LOG/daq-notify.log 2>/dev/null || echo none)" = "$OPS_NL_BEFORE" ]'
 check "진짜 crontab 그대로" '[ "$(command crontab -l 2>/dev/null | md5sum)" != x ] && [ "$(PATH=/usr/bin:/bin crontab -l 2>/dev/null | md5sum)" = "$OPS_CRON_BEFORE" ]'
 echo "PASS $PASS  FAIL $FAIL  SKIP $SKIP"
 [ "$FAIL" -eq 0 ]
