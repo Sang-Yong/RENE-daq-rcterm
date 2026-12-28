@@ -56,6 +56,10 @@
 #     dqwatch_stuck    dqwatch 가 잠금 · 추출기 문제로 멎었다. 책임자만
 #     dq_runqa         개입(현장 작업 · 설정 변경 · 긴 공백 · 비정상 종료 · 재부팅) 뒤 첫 런의 런 QA 보고 -- OK 여도 보낸다.
 #                      DAQ 로그(DRAM 정렬 · USB 오류 · pedestal)가 기준과 달라도 보낸다. 책임자만, 소리 없음
+#     extwatch_gs_stale  PC 밖에서 보는 장치(scripts/extwatch.sh, 2026-12-28) : 구글 쪽 Apps Script 의 확인 시각(J2)이
+#                      오래 안 바뀐다 -- 구글 쪽 감시가 멎었다. 책임자만, 소리 없음 (mail_expert_events 에 넣지 말 것)
+#     extwatch_gs_ok   위가 다시 바뀌기 시작했다. 책임자만
+#     extwatch_push_fail  PC 가 heartbeat 를 구글 시트에 못 쓴 지 오래다 (망은 살아 있다). 책임자만, 소리 없음
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -113,7 +117,8 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
                 [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both \
                 [host_rebooted]=both [host_rebooted_hold]=mail [daq_idle]=both \
-                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail [dq_runqa]=mail )
+                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail [dq_runqa]=mail \
+                [extwatch_gs_stale]=mail [extwatch_gs_ok]=mail [extwatch_push_fail]=mail )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -167,6 +172,9 @@ load_params() {
          on_dq_digest)       ON[dq_digest]=$v ;;
          on_dqwatch_stuck)   ON[dqwatch_stuck]=$v ;;
          on_dq_runqa)        ON[dq_runqa]=$v ;;
+         on_extwatch_gs_stale)  ON[extwatch_gs_stale]=$v ;;
+         on_extwatch_gs_ok)     ON[extwatch_gs_ok]=$v ;;
+         on_extwatch_push_fail) ON[extwatch_push_fail]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -303,6 +311,7 @@ build_body() {
             watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
             host_rebooted|host_rebooted_hold|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
             dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck|dq_runqa) echo "== 자료 품질 (dqwatch) ==" ;;
+            extwatch_gs_stale|extwatch_gs_ok|extwatch_push_fail) echo "== PC 밖에서 보는 장치 (extwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -453,6 +462,18 @@ build_body() {
             echo "  2) DAQ 로그 줄 : DRAM 정렬이 8 이 아니면 usbreset 2 회 + 확인 런 (CLAUDE.md 10 · 11.171), USB 오류 · pedestal 차이는 그 보드부터"
             echo "  3) 새 설정(cfgid)이 잠정 기준으로 시작했으면 본문의 승인 명령으로 기준을 승인한다 (사유를 남긴다)"
             echo "  상태 :  scripts/dqwatch.sh --status   (하드웨어를 만진 뒤에는 첫 런의 런 QA 를 보고 끝낸다, 11.262)" ;;
+         extwatch_gs_stale)
+            echo "  구글 쪽 감시(Apps Script)가 시트의 확인 시각(J2)을 오래 안 바꿨다 -- PC 가 꺼져도 알려 줄 장치가 멎었다."
+            echo "  수집과는 별개다. 구글 쪽에서 볼 것 : script.google.com 의 그 프로젝트 -> 실행 기록(오류) · 트리거(checkHeartbeat 10 분)가 남아 있는지,"
+            echo "  구글 계정 보안 -> 제3자 앱 접근에서 그 스크립트의 권한이 철회되지 않았는지. 고치려면 그 시트에서 setup() 을 다시 실행한다."
+            echo "  PC 쪽 :  scripts/extwatch.sh --status   (문서 docs/EXTWATCH.md)" ;;
+         extwatch_gs_ok)
+            echo "  구글 쪽 감시가 다시 돈다. 할 일은 없다. 상태 :  scripts/extwatch.sh --status" ;;
+         extwatch_push_fail)
+            echo "  PC 가 heartbeat 한 줄을 구글 시트에 못 쓴 지 오래다 -- 곧 구글 쪽에서 '무소식' 메일이 갈 수 있다(오보가 아니라 이 실패 때문)."
+            echo "  1) scripts/extwatch.sh --status  ·  /Data_ssd/LOG/extwatch/extwatch.log 의 FAIL 줄(예외 종류 · HTTP 상태)"
+            echo "  2) HTTP 403 이면 서비스 계정의 그 스프레드시트 편집 권한, 404 면 extwatch_sheet_id · 탭 이름(--init), 인증 오류면 자격증명 파일"
+            echo "  3) 구글 쪽에서 무소식 메일을 멈추려면 그 시트 N2(pause) 칸에 사유를 적는다" ;;
          dqwatch_stuck)
             echo "  자료 품질 감시(scripts/dqwatch.sh)가 멎었다. 수집과는 별개지만 그동안 이상을 못 본다."
             echo "  1) scripts/dqwatch.sh --status   2) /Data_ssd/LOG/dqwatch/build/extract.log (ROOT·매크로)   3) 잠금 보유 프로세스는 위 본문" ;;
