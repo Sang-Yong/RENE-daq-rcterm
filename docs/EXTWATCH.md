@@ -45,15 +45,25 @@ PC 쪽에서 문턱 판단을 다시 하지 않는다 (감시자 · postrun 토�
 
 ## 3. 사용자가 한 번 할 일
 
-1. 전용 구글 스프레드시트를 하나 만든다 (기존 GoodRuns 문서에 섞지 않는다). 서비스 계정(런 로그 시트를 쓰는 그 계정)에 **편집** 권한을 준다.
+1. 전용 스프레드시트는 2026-12-28 에 만들어 서비스 계정에 편집 권한을 주었다(제목 `RENE DAQ heartbeat`, id 는 운영 `config/notify.params` 의 `extwatch_sheet_id`). 새로 만들 때는 GoodRuns 문서에 섞지 말고 따로 만든다.
 2. PC 의 운영 `config/notify.params` 에 `extwatch_enable = 1` · `extwatch_sheet_id = <id>` (오케스트레이터가 배포 때) →
    `scripts/extwatch.sh --init` 으로 탭 `DAQ_heartbeat` 와 머리 행을 만든다 → `scripts/extwatch.sh --install-cron` (운영 디렉터리에서만).
+   `--init` 은 스프레드시트 제목에 `heartbeat`(대소문자 무시)가 없으면 탭을 만들지 않고 멈춘다(rc 6) — 잘못된 id 로 남의 문서에 탭을 만들지 않게. 맞는 문서인데 제목이 다르면 `--init --force-title`.
 3. 그 스프레드시트에서 **확장 프로그램 → Apps Script** 를 열고 `tools/extwatch/heartbeat_watch.gs` 를 통째로 붙여 넣고 저장한다.
 4. (선택) 프로젝트 설정 → 스크립트 속성 `MAIL_TO` 에 받을 주소(쉼표로 여러 명). 없으면 실행 계정 주소로 간다. **주소를 저장소 · 기록에 적지 않는다.**
 5. 편집기에서 함수 `setup` 을 골라 실행 → 권한 승인. **동의 화면에서 모든 항목을 선택(전체 선택)한다** — 일부만 승인하면 트리거 실행이 'Authorization is required to perform that action.' 으로 실패한다 (`setup()` 은 맨 앞에서 `ScriptApp.requireAllScopes` 로 전부를 요구한다).
 6. '설치했습니다' 메일이 오면 끝. 견본을 보려면 `sendTestMails` 를 실행한다.
+   `setup()` 은 트리거를 만들기 전에 탭과 받는 사람을 확인한다 — 탭이 없으면 'PC 에서 먼저 `scripts/extwatch.sh --init`', 받는 사람을 못 정하면 '스크립트 속성 `MAIL_TO` 를 넣으라' 는 오류로 멈춘다(트리거는 안 생긴다).
 
-TODO(오케스트레이터 확인) : 승인 화면 · 실행 한도(메일 수신자 수 · 트리거 실행 시간) · 트리거 간격 허용값 · 트리거 실패 알림의 구글 쪽 사실.
+### 구글 쪽 사실 (2026-12-28, Apps Script 공식 문서의 Quotas · Installable Triggers · Authorization · Authorization Scopes · ClockTriggerBuilder · Session · MailApp 로 확인)
+
+- 승인 화면 : 개인 구글 계정이 만든 스크립트를 처음 실행하면 '확인되지 않은 앱' 화면이 한 번 뜬다 → 고급 → 프로젝트로 이동 → 동의 화면. 동의 화면은 항목별로 고를 수 있어 전부 선택해야 한다(위 5).
+- 요구 권한은 구글이 코드를 훑어 정한다. 메서드별 문서 기준 : 메일 보내기(`script.send_mail`) · 실행 계정 주소 보기(`userinfo.email`) · 트리거 만들기(`script.scriptapp`) · 스프레드시트(첫 줄 `@OnlyCurrentDoc` 때문에 이 스크립트가 붙은 문서 하나로 한정). 화면의 실제 문구는 설치할 때 본 것이 정본.
+- 한 번 승인하면 트리거 실행은 다시 로그인 · 승인을 묻지 않는다. 코드를 고쳐 새 서비스를 쓰면 다시 묻는다. 권한을 거두려면 구글 계정 → 보안 → 서드 파티 연결.
+- 트리거는 만든 사람의 계정으로 돈다(그 계정이 보낸 사람). 실행 시각은 구글이 조금 흩뜨릴 수 있다. `everyMinutes` 는 1 · 5 · 10 · 15 · 30 만 된다.
+- 실행 한도(개인 계정) : 메일 수신자 하루 100 명 · 트리거 총 실행 시간 하루 90 분 · 한 번 실행 6 분 · 스크립트당 트리거 20 개 · 속성 읽기/쓰기 하루 50,000 회 · 속성 값 9 KB. 이 스크립트는 하루 144 번 실행 · 속성 읽기/쓰기 하루 약 1,500 회 이하(산술). 스크립트 안에서도 메일을 하루(KST) `MAX_MAILS_PER_DAY`(20) 통으로 막는다 — 닿는 한 통에 '오늘은 더 보내지 않습니다, 상태는 시트 L2' 가 붙고 그날은 억제(상태 전이는 계속), 다음 날 다시 보낸다.
+- 트리거 실행이 실패하면 구글이 그 계정으로 'Summary of failures for Apps Script' 메일을 보낸다. 트리거 목록 · 삭제 · 실패 알림 주기는 script.google.com 의 '내 트리거'.
+- `setup()` 이 '받는 사람을 정하지 못했습니다' 오류로 멈추면 실행 계정 주소를 못 읽은 것이다 → 스크립트 속성 `MAIL_TO` 를 넣고 `setup` 을 다시 실행. 설치 뒤 받는 사람이 비면 `checkHeartbeat` 도 오류를 던진다(위 실패 요약 메일 · J2 가 멎어 PC 의 `extwatch_gs_stale` 로도 드러난다).
 
 ## 4. 오는 메일
 
@@ -88,12 +98,15 @@ tail /Data_ssd/LOG/extwatch/extwatch.log
 
 - PC 쪽 : `config/notify.params` 에서 `extwatch_enable = 0` (cron 줄이 남아도 아무 일 없이 끝난다). 완전히 빼려면 crontab 에서 그 줄을 지운다.
 - 구글 쪽 : 편집기에서 `uninstall` 실행 (트리거 삭제). ★ PC 쪽만 끄면 구글이 '소식이 없습니다' 를 보내므로 **구글 쪽을 먼저** 끈다.
+- ★ 순서 : 구글 쪽 `uninstall` → **곧바로(40 분 안에)** PC 쪽 `extwatch_enable = 0`. 구글만 끄고 PC 를 두면 J2 가 멎어 40 분 뒤부터 PC 가 24 시간마다 `extwatch_gs_stale` 을 보낸다.
 
 ## 8. 한계
 
 - 구글 계정 · 구글 서비스가 멎으면 이것도 멎는다. 그때는 PC 쪽이 `extwatch_gs_stale` 로 알린다 (서로 다른 고장에 기대는 두 길).
 - PC 꺼짐 · 사이트 망 단절 · cron 정지를 서로 구별하지 못한다 — 결과가 같다. 현장에서 가른다.
-- 지연 : 마지막 쓰기 뒤 20 분 + 트리거 간격(10 분) — 메일은 멎은 지 20~30 분 뒤.
+- 지연 : 구글이 바뀐 것을 보는 시각이 PC 쓰기보다 최대 10 분 늦고, 그 뒤 20 분 + 트리거 간격(10 분) — 무소식 메일은 마지막 쓰기 뒤 20~40 분에 온다.
+- `extwatch_push_fail` 은 실패가 이어지는 동안 한 번뿐이다(재알림 없음). 해소는 로그 한 줄뿐(메일 없음). 그동안 구글의 무소식 메일이 6 시간마다 간다.
+- cron 회차는 어떤 실패에도 rc 0 으로 끝나고 사유는 `extwatch.log` 한 줄이다 (자격증명 없음 · 쓰기 실패 · 시간 초과 100 초도 실패로 센다).
 - C2 · D2 는 chainwatch 요약에 기댄다. 요약이 낡으면 F2 가 커지고 구글이 대신 전한다.
 - `config/watchdog.list` 에 넣지 않았다 — 올리는 쪽이 멎은 것은 구글이 알린다. 넣으면 구글 · 망 장애 때 실험실 소리 알람이 울린다.
 
@@ -110,5 +123,7 @@ tail /Data_ssd/LOG/extwatch/extwatch.log
 - 무소식 판정은 구글 시계로 '마지막으로 바뀐 것을 본 시각' 을 스크립트 속성에 둔다 — PC 시계가 틀려도 오보 · 누락이 없다 (시험 [9]).
 - PC 의 서로 감시도 J2 **값 비교** + PC 시계로 '바뀐 것을 본 시각' (두 시계의 차이에 기대지 않는다).
 - 꺼져 있거나 `sheet_id` 가 없으면 cron 회차는 rc 0 으로 아무것도 안 한다 (`git pull` 만으로 바깥에 쓰기 시작하지 않는다).
-- 운영 표식(`/Data/LOG/ops-repo.path`)이 가리키는 저장소가 아니면 실제 구글 쓰기를 거부한다 (rc 5). 시험은 가짜 백엔드 `EXTWATCH_FAKE_SHEET`.
-- 회차 시간 상한 : 파이썬 안 55 초 alarm + 래퍼 `timeout 70`. 잠금 fd 는 파이썬 · 알림 자식에게 넘기지 않는다.
+- 운영 표식(`/Data/LOG/ops-repo.path`)이 가리키는 저장소가 아니면 실제 구글 쓰기를 거부한다 (로그 `[REFUSE]`; 손 명령은 rc 5, cron 회차는 rc 0). 시험은 가짜 백엔드 `EXTWATCH_FAKE_SHEET`.
+- 시간 예산 : 구글 구간 45 초 alarm + 알림 전체 35 초 + 여유 < 래퍼 `timeout 100` (`extwatch_push.py` 의 `GOOGLE_BUDGET_S` · `NOTIFY_BUDGET_S` · `WRAPPER_TIMEOUT_S`, 시험이 대조). 래퍼가 시간 초과(124 · 137)를 보면 망에 닿지 않는 짧은 호출로 실패 한 번을 센다. 잠금 fd 는 파이썬 · 알림 자식에게 넘기지 않는다.
+- 알림 표식(`fail_notified` · `gs_stale_active` 등)은 알림이 rc 0 으로 돌아온 뒤에만 남긴다 — 카운터는 알림 전에 저장, 알림이 실패하면 다음 회차가 다시 보낸다.
+- J2 는 원시 값(`UNFORMATTED_VALUE`)으로 읽는다 — 화면 값은 사람이 서식을 바꾸면 13 자리 ms 를 지수 표기로 줄 수 있어 2.8 시간마다만 바뀐다.
