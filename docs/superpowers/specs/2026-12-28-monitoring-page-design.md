@@ -1,6 +1,6 @@
 # 수집 현황 모니터링 페이지 — 설계 (2026-12-28)
 
-상태 : **사용자 승인 전.** 승인 전에는 운영에 아무것도 설치하지 않는다. 예시 그림(시제품)은 `/Data_ssd/LOG/harness/20261228_daqboard-proto{,2}/` 에 있고 버리는 것이다(모아 본 비공개 페이지 둘 — 수집 시간 · 파형 · 열지도 `https://claude.ai/artifact/UsTab6p3V35KKvA37TJedP`, 이벤트율 · 검출기 모양 `https://claude.ai/artifact/STL2b6bF3rCdY5PDwc8Ey7`).
+상태 : **사용자 승인 (2026-12-28 밤, "모니터링 페이지 승인할께, 진행해줘").** §13 의 질문 다섯에는 답이 없어 이 문서에 적힌 기본값으로 간다(내 판단 — 답이 오면 표만 고친다). 구현 계획은 `docs/superpowers/plans/2026-12-28-monitoring-page.md`. 운영 설치는 §11 의 순서대로, 검토를 통과한 뒤에만 한다. 예시 그림(시제품)은 `/Data_ssd/LOG/harness/20261228_daqboard-proto{,2}/` 에 있고 버리는 것이다(모아 본 비공개 페이지 둘 — 수집 시간 · 파형 · 열지도 `https://claude.ai/artifact/UsTab6p3V35KKvA37TJedP`, 이벤트율 · 검출기 모양 `https://claude.ai/artifact/STL2b6bF3rCdY5PDwc8Ey7`).
 2026-12-28 저녁에 독립 검토(계획을 세울 사람의 눈으로 읽기)와 시제품에서 나온 것을 반영했다 : §3 의 새 사실, §5 의 타겟 율 정의와 이력 그림의 출처, §6.4 의 소급 순서와 밀도, §13 의 질문.
 '(내 판단)' 이라고 적은 것은 사용자가 정한 것이 아니라 설계자가 고른 것이다 — 읽다가 다르면 고쳐 달라고 하면 된다.
 
