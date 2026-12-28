@@ -18,6 +18,7 @@
 //              이어지면 REALERT_H 시간마다, 풀리면 1 통. 그 밖의 알림은 PC 의 메일이 보낸다 -- 여기서 다시 보내지 않는다.
 //
 //  받는 사람 : 스크립트 속성 MAIL_TO (쉼표로 여러 명). 없으면 setup() 때 저장한 실행 계정 주소. ★ 주소를 이 파일에 적지 않는다.
+//  하루 메일 상한 MAX_MAILS_PER_DAY(20) : 닿는 한 통에 안내를 붙이고 그날(KST)은 억제한다 (상태 전이는 계속).
 //  함수 : setup() 설치 · uninstall() 트리거 삭제 · sendTestMails() 견본 메일 · checkHeartbeat() 트리거가 부르는 것
 //  ★ 판단은 순수 함수 decide() 에 모았다 (저장소 tests/extwatch.test.sh 가 PC 에서 시험한다). 구글 서비스는 바깥 얇은 함수만 부른다.
 // ---------------------------------------------------------------------
@@ -28,7 +29,9 @@ var EXTWATCH_CFG = {
   REALERT_H: 6,
   SUMMARY_STALE_MIN: 30,    // F2 : PC 의 감시 요약(chainwatch)이 이만큼 낡았으면 대신 전한다
   PREFIX: '[RENE DAQ·구글] ',
-  TZ: 'Asia/Seoul'
+  TZ: 'Asia/Seoul',
+  MAX_MAILS_PER_DAY: 20,    // 하루(KST) 메일 상한. 닿는 한 통에 안내를 붙이고 그날은 억제 (상태 전이는 계속)
+  KST_OFFSET_MS: 9 * 3600000
 };
 
 // ---- 순수 판단 ---------------------------------------------------------
@@ -56,7 +59,7 @@ function decide(nowMs, row, props, cfg) {
   };
 
   if (!a && !p.A_SEEN) {
-    return { props: p, mails: mails, cells: [nowMs, fmt(nowMs), 'empty'] };
+    return extwatchCap_(nowMs, p, mails, [nowMs, fmt(nowMs), 'empty'], cfg);
   }
   if (a && a !== p.A_SEEN) {
     p.A_SEEN = a;
@@ -85,7 +88,7 @@ function decide(nowMs, row, props, cfg) {
         p.STALE_LAST_MS = String(nowMs);
       }
     }
-    return { props: p, mails: mails, cells: [nowMs, fmt(nowMs), state] };
+    return extwatchCap_(nowMs, p, mails, [nowMs, fmt(nowMs), state], cfg);
   }
 
   // ---- 소식은 온다 : 대신 전하기 ----
@@ -115,7 +118,26 @@ function decide(nowMs, row, props, cfg) {
       body: lines('앞서 알린 문제(' + (p.RELAY_KIND === 'mail' ? '메일 막힘' : '감시 요약 낡음') + ')가 풀렸습니다. 할 일은 없습니다.') });
     p.RELAY_STATE = 'ok';
   }
-  return { props: p, mails: mails, cells: [nowMs, fmt(nowMs), state] };
+  return extwatchCap_(nowMs, p, mails, [nowMs, fmt(nowMs), state], cfg);
+}
+
+//  하루 메일 상한 (순수 함수, decide 가 부른다). 날짜는 nowMs + KST 오프셋으로 센다
+function extwatchCap_(nowMs, p, mails, cells, cfg) {
+  var cap = cfg.MAX_MAILS_PER_DAY || 20;
+  var day = String(Math.floor((nowMs + (cfg.KST_OFFSET_MS || 0)) / 86400000));
+  if (p.MAIL_DAY !== day) { p.MAIL_DAY = day; p.MAIL_COUNT = '0'; }
+  var n = Number(p.MAIL_COUNT || 0);
+  var out = [];
+  for (var i = 0; i < mails.length; i++) {
+    if (n >= cap) { continue; }                         // 그날은 억제
+    n += 1;
+    if (n === cap) {
+      mails[i].body += '\n\n※ 오늘(KST) 이 장치의 메일이 하루 상한(' + cap + ' 통)에 닿았습니다. 오늘은 더 보내지 않습니다 -- 상태는 시트 L2 칸에서 보십시오.';
+    }
+    out.push(mails[i]);
+  }
+  p.MAIL_COUNT = String(n);
+  return { props: p, mails: out, cells: cells };
 }
 
 // ---- 구글 서비스를 부르는 얇은 함수들 --------------------------------------
@@ -134,14 +156,17 @@ function checkHeartbeat() {
   cfg.fmt = extwatchFmt_;
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(cfg.TAB);
   if (!sh) { throw new Error('탭 ' + cfg.TAB + ' 이 없습니다 (PC 에서 scripts/extwatch.sh --init)'); }
-  var row = sh.getRange('A2:N2').getValues()[0];
   var sp = PropertiesService.getScriptProperties();
-  var res = decide(Date.now(), row, sp.getProperties(), cfg);
+  //  ★ 받는 사람이 없으면 조용히 지나가지 않는다 -- 던지면 구글이 실패 요약 메일을 보내고 J2 가 멎어 PC 의 gs_stale 로도 드러난다.
+  //    decide() 앞에서 던져 상태가 앞서 나가지 않게 한다
   var to = extwatchRecipients_(sp);
+  if (!to) { throw new Error('받는 사람이 없습니다 -- 스크립트 속성 MAIL_TO 를 넣으십시오 (setup() 이 실행 계정 주소를 못 읽었습니다)'); }
+  var row = sh.getRange('A2:N2').getValues()[0];
+  var res = decide(Date.now(), row, sp.getProperties(), cfg);
   for (var i = 0; i < res.mails.length; i++) {
-    if (to) { MailApp.sendEmail(to, res.mails[i].subject, res.mails[i].body); }
+    MailApp.sendEmail(to, res.mails[i].subject, res.mails[i].body);
   }
-  var keep = ['A_SEEN', 'A_CHANGE_MS', 'STATE', 'STALE_LAST_MS', 'RELAY_STATE', 'RELAY_LAST_MS', 'RELAY_KIND'];
+  var keep = ['A_SEEN', 'A_CHANGE_MS', 'STATE', 'STALE_LAST_MS', 'RELAY_STATE', 'RELAY_LAST_MS', 'RELAY_KIND', 'MAIL_DAY', 'MAIL_COUNT'];
   for (var j = 0; j < keep.length; j++) {
     if (res.props[keep[j]] !== undefined) { sp.setProperty(keep[j], res.props[keep[j]]); }
   }
@@ -153,15 +178,19 @@ function setup() {
   //    'Authorization is required to perform that action.' 으로 실패한다. 트리거를 만드는 이 함수에서 모든 권한을 요구한다.
   //    (checkHeartbeat 에는 넣지 않는다 -- 트리거 실행에서는 동의 창을 띄울 수 없다)
   ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  //  트리거를 만들기 전에 탭 · 받는 사람부터 확인한다 (없으면 뜻이 분명한 오류로 멈춘다)
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(EXTWATCH_CFG.TAB);
+  if (!sh) { throw new Error('탭 ' + EXTWATCH_CFG.TAB + ' 이 없습니다 -- PC 에서 먼저 scripts/extwatch.sh --init 을 실행하십시오'); }
+  var sp = PropertiesService.getScriptProperties();
+  var me = '';
+  try { me = Session.getEffectiveUser().getEmail() || ''; } catch (e) { me = ''; }
+  if (me) { sp.setProperty('OWNER_MAIL', me); }
+  var to = extwatchRecipients_(sp);
+  if (!to) { throw new Error('받는 사람을 정하지 못했습니다 -- 실행 계정 주소를 읽지 못했으니 스크립트 속성 MAIL_TO 를 넣고 setup 을 다시 실행하십시오'); }
   uninstall();
   ScriptApp.newTrigger('checkHeartbeat').timeBased().everyMinutes(10).create();
-  var sp = PropertiesService.getScriptProperties();
-  var me = Session.getEffectiveUser().getEmail();
-  if (me) { sp.setProperty('OWNER_MAIL', me); }
-  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(EXTWATCH_CFG.TAB);
-  if (sh) { sh.getRange('J1:N1').setValues([['gs_check_ms', 'gs_check_time', 'gs_state', '', 'pause']]); }
-  var to = extwatchRecipients_(sp);
-  if (to) {
+  sh.getRange('J1:N1').setValues([['gs_check_ms', 'gs_check_time', 'gs_state', '', 'pause']]);
+  {
     MailApp.sendEmail(to, EXTWATCH_CFG.PREFIX + 'PC 밖에서 보는 장치를 설치했습니다',
       '이 스프레드시트의 탭 ' + EXTWATCH_CFG.TAB + ' 을 구글이 10 분마다 확인합니다.\n\n' +
       '오는 메일\n' +
