@@ -24,7 +24,12 @@
 #  ★ 실제 구글 쓰기는 --allow-real 이 있을 때만 (래퍼가 운영 표식을 보고 붙인다). 시험은 가짜 백엔드
 #    (환경변수 EXTWATCH_FAKE_SHEET = JSON 파일)를 쓴다.
 #
-#  종료코드 : 0 정상(또는 꺼짐) · 2 인자/설정 · 3 쓰기·읽기 실패 · 4 자격증명 없음 · 5 실제 쓰기 거부(운영 아님)
+#  종료코드 : 0 정상(또는 꺼짐) · 2 인자/설정 · 3 쓰기·읽기 실패 · 4 자격증명 없음(--init) · 5 실제 쓰기 거부(운영 아님)
+#            · 6 제목 확인 거부(--init). ★ cron 회차의 종료코드는 래퍼가 0 으로 바꾼다 (감시가 스스로 넘어지지 않는다).
+#            회차(run)에서 자격증명이 없으면 보통의 쓰기 실패로 센다 (상태 · 로그 · 30 분 뒤 push_fail).
+#
+#  시간 예산 (래퍼 timeout 안에 알림까지 들어가게, 시험 [11] 이 고정)
+#     GOOGLE_BUDGET_S(45) 구글 구간 alarm + NOTIFY_BUDGET_S(35) 알림 전체 + 여유 < WRAPPER_TIMEOUT_S(100, scripts/extwatch.sh)
 # ---------------------------------------------------------------------
 import argparse
 import glob
@@ -43,6 +48,9 @@ HEADER_PC = ["pc_epoch", "pc_time", "acq", "alerts", "mail", "summary_age_min", 
 HEADER_GS = ["gs_check_ms", "gs_check_time", "gs_state", "", "pause"]   # J1:N1 (--init 에서만 쓴다)
 KST = dt.timezone(dt.timedelta(hours=9))
 FREE_MAX = 60          # 자유 문자열 한 조각의 최대 길이
+GOOGLE_BUDGET_S = 45   # 쓰기 · 읽기 구간 상한 (SIGALRM)
+NOTIFY_BUDGET_S = 35   # 한 회차의 알림 호출 전체 상한
+WRAPPER_TIMEOUT_S = 100  # scripts/extwatch.sh 의 timeout 과 같아야 한다 (시험이 대조)
 CELL_MAX = 300         # 한 칸의 최대 길이
 
 
@@ -63,10 +71,13 @@ def read_summary(path):
     return d
 
 
-_RE_MAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_RE_MAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)*")      # 점 없는 계정@호스트(ssh 별칭)도
 _RE_IP4 = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
 _RE_HOME = re.compile(r"/home/[^/\s]+")
-_RE_IP6 = re.compile(r"\b[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{0,4}){2,7}(%\S+)?")
+#  IPv6 : 여덟 묶음 꼴 또는 '::' 가 든 꼴만 (hh:mm:ss 같은 시각을 가리지 않는다)
+_RE_IP6 = re.compile(r"(?<![\w:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}"
+                     r"|(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?)"
+                     r"(?:%[\w.-]+)?(?![\w:])")
 
 
 def mask(s, host="", limit=FREE_MAX):
@@ -78,8 +89,8 @@ def mask(s, host="", limit=FREE_MAX):
     s = _RE_HOME.sub("/home/<user>", s)
     s = _RE_IP4.sub("<ip>", s)
     s = _RE_IP6.sub("<ip>", s)
-    if host and len(host) >= 3:
-        s = s.replace(host, "<host>")
+    if host and len(host) >= 3:          # 호스트 이름 + 도메인 꼬리 (rocky9.khu.ac.kr -> <host>)
+        s = re.sub(r"(?<![\w-])" + re.escape(host) + r"(?:\.[\w-]+)*", "<host>", s)
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) > limit:
         s = s[: limit - 1] + "~"
@@ -219,6 +230,9 @@ class FakeBackend:
 
     def _call(self, d, what):
         d.setdefault("calls", []).append(what)
+        if d.get("sleep"):              # 시험 : 매달린 구글 흉내
+            self._save(d)
+            time.sleep(float(d["sleep"]))
         if d.get("fail"):
             self._save(d)
             raise RuntimeError(d["fail"])
@@ -241,25 +255,51 @@ class FakeBackend:
                 t[c] = v
         self._save(d)
 
-    def read(self, rng):
+    @staticmethod
+    def _formatted(v):
+        """'화면에 보이는 값' 흉내 : 큰 수는 지수 표기 (13 자리 ms 가 1.79842E+12 로 보인다)."""
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return v
+        if abs(f) >= 1e11:
+            return ("%.5E" % f).replace("E+0", "E+").replace("E+", "E+")
+        return v
+
+    def read(self, rng, render=None):
         d = self._load()
-        self._call(d, "read " + rng)
+        self._call(d, "read " + rng + (" " + render if render else ""))
         t = d.get("tabs", {}).get(self.tab)
         if t is None:
             self._save(d)
             raise RuntimeError("WorksheetNotFound %s" % self.tab)
         self._save(d)
-        return [[t.get(c, "") for c in rr] for rr in self._cells(rng)]
+        rows = [[t.get(c, "") for c in rr] for rr in self._cells(rng)]
+        if render != "UNFORMATTED_VALUE":
+            rows = [[self._formatted(v) for v in r] for r in rows]
+        return rows
 
-    def init(self):
+    def init(self, check_title=True):
         d = self._load()
         self._call(d, "init")
+        title = d.get("title", "(fake)")
+        if check_title and "heartbeat" not in title.lower():
+            self._save(d)
+            raise TitleRefused(title)
         made = False
         if self.tab not in d.setdefault("tabs", {}):
             d["tabs"][self.tab] = {}
             made = True
         self._save(d)
-        return d.get("title", "(fake)"), sorted(d["tabs"]), made
+        return title, sorted(d["tabs"]), made
+
+
+class TitleRefused(Exception):
+    pass
+
+
+class CredsMissing(Exception):
+    pass
 
 
 class GspreadBackend:
@@ -287,11 +327,14 @@ class GspreadBackend:
     def write(self, rng, values):
         self.ws().update(range_name=rng, values=values, value_input_option="RAW")
 
-    def read(self, rng):
-        return self.ws().get(rng)
+    def read(self, rng, render=None):
+        #  ★ 원시 값으로 읽는다 -- 기본(FORMATTED_VALUE)은 사람이 열 서식을 바꾸면 13 자리 ms 를 지수 표기로 줄 수 있다
+        return self.ws().get(rng, value_render_option=render or "UNFORMATTED_VALUE")
 
-    def init(self):
+    def init(self, check_title=True):
         import gspread
+        if check_title and "heartbeat" not in (self.sh.title or "").lower():
+            raise TitleRefused(self.sh.title)
         made = False
         try:
             self.sh.worksheet(self.tab)
@@ -314,6 +357,8 @@ def find_creds():
 
 def err_reason(e):
     """예외 종류와 HTTP 상태만 (응답 본문 전체를 싣지 않는다)."""
+    if isinstance(e, CredsMissing):
+        return "CredsMissing (서비스 계정 자격증명 파일 없음)"
     name = type(e).__name__
     code = None
     resp = getattr(e, "response", None)
@@ -334,29 +379,42 @@ def make_backend(a):
         sys.exit(5)
     creds = find_creds()
     if not creds:
+        if a.mode == "run":          # 회차 : 보통의 쓰기 실패로 센다 (B1)
+            raise CredsMissing("자격증명 없음")
         print("[FAIL] 서비스 계정 자격증명을 찾지 못했다 (RENE_SHEETS_SA · <저장소>/.config/rene · ~/.config/rene)", file=sys.stderr)
         sys.exit(4)
     return GspreadBackend(a.sheet_id, a.tab, creds)
 
 
 # ---- 알림 --------------------------------------------------------------
-def notify(a, event, msg, detail_lines):
+def notify(a, event, msg, detail_lines, deadline):
+    """알림 한 통. 성공(rc 0)이면 True -- 표식은 그 뒤에만 남긴다 (실패하면 다음 회차가 다시 보낸다).
+    --no-notify 는 '보낸 것으로 친다' (사람이 일부러 끈 회차에서 같은 알림이 쌓이지 않게)."""
     if a.no_notify or not a.notify:
         log(a.log, "알림 생략(--no-notify) %s : %s" % (event, msg))
-        return
+        return True
     if not os.access(a.notify, os.X_OK):
         log(a.log, "WARN 알림 실행 불가 (%s) %s : %s" % (a.notify, event, msg))
-        return
+        return False
+    left = deadline - time.monotonic()
+    if left < 3:
+        log(a.log, "WARN 알림 시간 예산을 다 써서 다음 회차로 미룬다 %s : %s" % (event, msg))
+        return False
     det = os.path.join(a.state_dir, ".detail.%d" % os.getpid())
     try:
         with open(det, "w", encoding="utf-8") as f:
             f.write("\n".join(detail_lines) + "\n")
         # close_fds 기본 True -- 래퍼의 잠금 fd 를 자식이 물려받지 않는다 (12-24 faultwatch 사고)
-        subprocess.run([a.notify, event, "--msg", msg, "--detail-file", det],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        r = subprocess.run([a.notify, event, "--msg", msg, "--detail-file", det],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=left)
+        if r.returncode != 0:
+            log(a.log, "WARN 알림 rc=%d %s : %s (다음 회차에 다시)" % (r.returncode, event, msg))
+            return False
         log(a.log, "알림 %s : %s" % (event, msg))
+        return True
     except Exception as e:      # 알림이 감시를 끌고 내려가지 않는다
-        log(a.log, "WARN 알림 실패 %s : %s" % (event, err_reason(e)))
+        log(a.log, "WARN 알림 실패 %s : %s (다음 회차에 다시)" % (event, err_reason(e)))
+        return False
     finally:
         try:
             os.remove(det)
@@ -366,17 +424,13 @@ def notify(a, event, msg, detail_lines):
 
 # ---- 판단 : 서로 감시 · 쓰기 실패 --------------------------------------
 def judge_gs(st, gs_val, now, stale_min, realert_h):
-    """J2(구글 확인 시각)가 바뀌는지. 값 비교 -- 두 시계의 차이에 기대지 않는다. -> (사건, 메시지) 목록."""
+    """J2(구글 확인 시각)가 바뀌는지. 값 비교 -- 두 시계의 차이에 기대지 않는다.
+    -> [(사건, 메시지, 알림이 성공하면 상태에 넣을 것)]. 표식은 알림 성공 뒤에만 (N1)."""
     ev = []
     gs_val = "" if gs_val is None else str(gs_val).strip()
-    seen = st.get("gs_seen_value", "")
-    if gs_val and gs_val != seen:
+    if gs_val and gs_val != st.get("gs_seen_value", ""):
         st["gs_seen_value"] = gs_val
         st["gs_seen_change"] = str(now)
-        if st.get("gs_stale_active") == "1":
-            ev.append(("extwatch_gs_ok", "구글 쪽 감시(Apps Script) 확인이 다시 바뀌기 시작했다"))
-            st["gs_stale_active"] = "0"
-        return ev
     ch = _int(st.get("gs_seen_change"))
     if ch is None:                  # 한 번도 본 적이 없다 (Apps Script 를 아직 안 깔았다) -> 알리지 않는다
         return ev
@@ -384,12 +438,13 @@ def judge_gs(st, gs_val, now, stale_min, realert_h):
     if age >= stale_min:
         last = _int(st.get("gs_stale_last_alert")) or 0
         if st.get("gs_stale_active") != "1":
-            st["gs_stale_active"] = "1"
-            st["gs_stale_last_alert"] = str(now)
-            ev.append(("extwatch_gs_stale", "구글 쪽 감시(Apps Script) 확인이 %d 분째 안 바뀐다" % age))
+            ev.append(("extwatch_gs_stale", "구글 쪽 감시(Apps Script) 확인이 %d 분째 안 바뀐다" % age,
+                       {"gs_stale_active": "1", "gs_stale_last_alert": str(now)}))
         elif now - last >= realert_h * 3600:
-            st["gs_stale_last_alert"] = str(now)
-            ev.append(("extwatch_gs_stale", "구글 쪽 감시(Apps Script) 확인이 %d 분째 안 바뀐다 (재알림)" % age))
+            ev.append(("extwatch_gs_stale", "구글 쪽 감시(Apps Script) 확인이 %d 분째 안 바뀐다 (재알림)" % age,
+                       {"gs_stale_last_alert": str(now)}))
+    elif st.get("gs_stale_active") == "1":
+        ev.append(("extwatch_gs_ok", "구글 쪽 감시(Apps Script) 확인이 다시 바뀌기 시작했다", {"gs_stale_active": "0"}))
     return ev
 
 
@@ -407,15 +462,35 @@ def judge_fail(st, ok, now, reason, fail_min, net_down):
     since = _int(st.get("fail_since")) or now
     mins = (now - since) // 60
     if mins >= fail_min and st.get("fail_notified") != "1" and not net_down:
-        st["fail_notified"] = "1"
-        ev.append(("extwatch_push_fail", "heartbeat 쓰기가 %d 분째 실패 (%s)" % (mins, reason)))
+        ev.append(("extwatch_push_fail", "heartbeat 쓰기가 %d 분째 실패 (%s)" % (mins, reason), {"fail_notified": "1"}))
     return ev
+
+
+def save_state(a, sfile, st):
+    try:
+        st_save(sfile, st)
+    except OSError as e:
+        log(a.log, "WARN 상태를 못 썼다 : %s" % err_reason(e))
+
+
+def send_events(a, sfile, st, events, row):
+    """카운터는 이미 저장된 뒤. 알림이 rc 0 으로 돌아온 것만 표식을 상태에 넣고 다시 저장한다."""
+    if not events:
+        return
+    deadline = time.monotonic() + NOTIFY_BUDGET_S
+    for ev, msg, upd in events:
+        det = ["sheet_id 앞 6 자 : %s" % (a.sheet_id[:6] or "-"), "탭 : %s" % a.tab,
+               "이번 회차 줄 : %s | %s | %s" % (row[2], row[3], row[4]) if row else "이번 회차 줄 : (없음)",
+               "상태 : scripts/extwatch.sh --status   (문서 docs/EXTWATCH.md)"]
+        if notify(a, ev, msg, det, deadline):
+            st.update(upd)
+            save_state(a, sfile, st)
 
 
 # ---- 메인 --------------------------------------------------------------
 def main():
     p = argparse.ArgumentParser(description="PC 밖에서 보는 장치 -- heartbeat 한 줄을 구글 시트에")
-    p.add_argument("--mode", choices=["run", "dry-run", "status", "init"], default="run")
+    p.add_argument("--mode", choices=["run", "dry-run", "status", "init", "count-timeout"], default="run")
     p.add_argument("--state-dir", required=True)
     p.add_argument("--summary", required=True)
     p.add_argument("--sheet-id", default="")
@@ -428,10 +503,11 @@ def main():
     p.add_argument("--no-notify", action="store_true")
     p.add_argument("--net-down", action="store_true")
     p.add_argument("--allow-real", action="store_true")
+    p.add_argument("--force-title", action="store_true", help="--init : 제목에 heartbeat 가 없어도 탭을 만든다")
     p.add_argument("--now", type=int, default=None)
     a = p.parse_args()
     now = a.now if a.now is not None else int(time.time())
-    a.log = os.path.join(a.state_dir, "extwatch.log") if a.mode in ("run", "init") else ""
+    a.log = os.path.join(a.state_dir, "extwatch.log") if a.mode in ("run", "init", "count-timeout") else ""
     sfile = os.path.join(a.state_dir, "state")
 
     if a.mode == "status":
@@ -449,6 +525,17 @@ def main():
         else:
             print("구글 쪽 확인 : 한 번도 못 봤다 (Apps Script 를 아직 안 깔았거나 J2 가 비어 있다)")
         print("pause(N2)   : %s" % (st.get("last_pause") or "-"))
+        return 0
+
+    if a.mode == "count-timeout":
+        #  래퍼가 파이썬 회차의 시간 초과(124 · 137)를 봤다 -- 망에 닿지 않고 실패 한 번으로 센다 (N2)
+        st = st_load(sfile)
+        st["seq"] = str((_int(st.get("seq")) or 0) + 1)
+        reason = "TimeoutError (래퍼 %d s)" % WRAPPER_TIMEOUT_S
+        events = judge_fail(st, False, now, reason, a.push_fail_min, a.net_down)
+        log(a.log, "FAIL seq %s : %s (연속 %s)" % (st["seq"], reason, st.get("fail_count")))
+        save_state(a, sfile, st)
+        send_events(a, sfile, st, events, None)
         return 0
 
     summ = read_summary(a.summary)
@@ -469,16 +556,19 @@ def main():
     def on_alarm(sig, frm):
         raise TimeoutError("timeout")
     signal.signal(signal.SIGALRM, on_alarm)
-    signal.alarm(55)
+    signal.alarm(GOOGLE_BUDGET_S)
 
     if a.mode == "init":
         try:
             be = make_backend(a)
-            title, tabs, made = be.init()
+            title, tabs, made = be.init(check_title=not a.force_title)
             be.write("A1:H1", [HEADER_PC])
             be.write("J1:N1", [HEADER_GS])
         except SystemExit:
             raise
+        except TitleRefused as e:
+            print("[REFUSE] 스프레드시트 제목 '%s' 에 heartbeat 가 없다 -- 잘못된 id 로 남의 문서에 탭을 만들지 않는다 (맞으면 --force-title)" % e)
+            return 6
         except Exception as e:
             print("[FAIL] init : %s" % err_reason(e))
             return 3
@@ -494,7 +584,7 @@ def main():
         be = make_backend(a)
         be.write("A1:H2", [HEADER_PC, row])
         try:
-            gsrow = be.read("J2:N2")
+            gsrow = be.read("J2:N2", "UNFORMATTED_VALUE")
         except Exception as e:      # 읽기 실패는 서로 감시만 건너뛴다 (쓰기는 됐다)
             log(a.log, "WARN J2:N2 읽기 실패 : %s" % err_reason(e))
     except SystemExit:
@@ -511,23 +601,15 @@ def main():
         if st.get("resolved_msg"):
             log(a.log, st.pop("resolved_msg"))
         if gsrow is not None:
-            r = (gsrow[0] if gsrow else []) + [""] * 5
+            r = (list(gsrow[0]) if gsrow else []) + [""] * 5
             st["last_pause"] = mask(r[4], "", 40)
             events += judge_gs(st, r[0], now, a.gs_stale_min, a.gs_realert_h)
         log(a.log, "OK seq %d · %s · %s · mail %s" % (seq, row[2][:80], row[3][:60], row[4]))
     else:
         events += judge_fail(st, False, now, reason, a.push_fail_min, a.net_down)
         log(a.log, "FAIL seq %d : %s (연속 %s)" % (seq, reason, st.get("fail_count")))
-    try:
-        st_save(sfile, st)
-    except OSError as e:
-        log(a.log, "WARN 상태를 못 썼다 : %s" % err_reason(e))
-
-    for ev, msg in events:
-        det = ["sheet_id 앞 6 자 : %s" % (a.sheet_id[:6] or "-"), "탭 : %s" % a.tab,
-               "이번 회차 줄 : %s | %s | %s" % (row[2], row[3], row[4]),
-               "상태 : scripts/extwatch.sh --status   (문서 docs/EXTWATCH.md)"]
-        notify(a, ev, msg, det)
+    save_state(a, sfile, st)                 # 카운터 먼저
+    send_events(a, sfile, st, events, row)   # 표식은 알림이 성공한 뒤에만
     if not ok:
         print("[FAIL] %s" % reason, file=sys.stderr)
         return 3

@@ -6,6 +6,8 @@
 #     extwatch.sh --status        켜짐 여부 · 마지막 성공 · 연속 실패 · 구글 쪽 확인 · cron 줄 (읽기 전용, 망에 안 닿음)
 #     extwatch.sh --dry-run       이번에 쓸 줄을 화면에만 (망에 안 닿고 상태도 안 쓴다)
 #     extwatch.sh --init          탭이 없으면 만들고 머리 행을 쓴다. 스프레드시트 제목과 탭 목록을 찍는다
+#                                 ★ 제목에 'heartbeat'(대소문자 무시)가 없으면 멈춘다 (잘못된 id 로 남의 문서에 탭을 만들지 않게).
+#                                   맞는 문서인데 제목이 다르면 --init --force-title
 #     extwatch.sh --install-cron  운영 디렉터리에서만. '2-59/5 * * * *' 한 줄 (기존 crontab 은 ~/crontab.bak-<시각>)
 #     extwatch.sh --no-notify     이번 회차 알림을 보내지 않는다
 #
@@ -13,6 +15,9 @@
 #     extwatch_enable(0) · extwatch_sheet_id · extwatch_tab(DAQ_heartbeat) · extwatch_summary(/Data_ssd/LOG/watchdog/summary.txt)
 #     extwatch_mail_block_min(60) · extwatch_gs_stale_min(40) · extwatch_gs_realert_h(24) · extwatch_push_fail_min(30)
 #     extwatch_dir(/Data_ssd/LOG/extwatch)
+#  ★ cron 회차는 어떤 실패에도 rc 0 (사유는 extwatch.log 한 줄). 손 명령(--init · --dry-run · --status)만 종료코드를 그대로 낸다.
+#  ★ 시간 : 파이썬 회차 전체 timeout 100 초 (= extwatch_push.py 의 WRAPPER_TIMEOUT_S, 구글 45 + 알림 35 + 여유).
+#    시간 초과(124 · 137)면 망에 닿지 않는 짧은 호출(--mode count-timeout)로 실패 한 번을 센다.
 #  ★ 꺼져 있거나(extwatch_enable != 1) sheet_id 가 없으면 cron 회차는 아무 일 없이 rc 0 -- pull 만으로 바깥에 쓰기 시작하지 않는다.
 #  ★ 운영 표식(scripts/ops-guard-lib.sh)이 가리키는 저장소가 아니면 실제 구글 쓰기를 거부한다 (시험용 가짜 백엔드 EXTWATCH_FAKE_SHEET 는 허용).
 #  ★ config/watchdog.list 에 넣지 않는다 -- 올리는 쪽이 멎으면 구글 쪽이 '무소식' 으로 알리는 것이 이 장치의 일이다.
@@ -73,7 +78,8 @@ isnum "$MAILBLOCK" || MAILBLOCK=60; isnum "$GSSTALE" || GSSTALE=40
 isnum "$GSREALERT" || GSREALERT=24; isnum "$PUSHFAIL" || PUSHFAIL=30
 MAILBLOCK=${MAILBLOCK%.*}; GSSTALE=${GSSTALE%.*}; PUSHFAIL=${PUSHFAIL%.*}
 
-MODE=run; NONOTIFY=0; INSTALL=0; FORCE_DIR=0
+MODE=run; NONOTIFY=0; INSTALL=0; FORCE_DIR=0; FORCE_TITLE=0
+WRAPPER_TIMEOUT=${EXTWATCH_WRAPPER_TIMEOUT:-100}      # 시험만 줄인다.  # extwatch_push.py WRAPPER_TIMEOUT_S 와 같게 (시험이 대조)
 while [ $# -gt 0 ]; do
    case "$1" in
       --status)       MODE=status; shift ;;
@@ -82,6 +88,7 @@ while [ $# -gt 0 ]; do
       --no-notify)    NONOTIFY=1; shift ;;
       --install-cron) INSTALL=1; shift ;;
       --force-dir)    FORCE_DIR=1; shift ;;
+      --force-title)  FORCE_TITLE=1; shift ;;
       -h|--help)      sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *)              echo "모르는 옵션 : $1" >&2; exit 2 ;;
    esac
@@ -131,19 +138,27 @@ if [ "$MODE" = init ] && [ -z "$SHEET" ] && [ -z "${EXTWATCH_FAKE_SHEET:-}" ]; t
    echo "sheet_id 가 없다 (config/notify.params 의 extwatch_sheet_id)" >&2; exit 2
 fi
 
-exec 9>"$XDIR/.lock"
+#  잠금 파일을 못 열면 (폴더를 못 만듦) exec 리다이렉트 실패로 셸이 죽지 않게 먼저 본다
+( : >> "$XDIR/.lock" ) 2>/dev/null || { [ "$MODE" = run ] && exit 0; echo "잠금 파일을 못 연다 : $XDIR/.lock" >&2; exit 2; }
+exec 9>>"$XDIR/.lock"
 flock -n 9 || { printf '%s %s\n' "$(date '+%F %T')" "[SKIP] 이전 회차가 아직 돈다" >> "$LOG" 2>/dev/null; exit 0; }
 
 EXTRA=( --sheet-id "$SHEET" --notify "$NOTIFY" )
 [ "$NONOTIFY" -eq 1 ] && EXTRA+=( --no-notify )
+[ "$FORCE_TITLE" -eq 1 ] && EXTRA+=( --force-title )
 netsync_is_down && EXTRA+=( --net-down )
 if ops_guard_blocked "$DIR"; then
    [ -z "${EXTWATCH_FAKE_SHEET:-}" ] && printf '%s %s\n' "$(date '+%F %T')" "[REFUSE] 운영 사본이 아니라 실제 구글에 쓰지 않는다 : $(ops_guard_line "$DIR")" >> "$LOG" 2>/dev/null
 else
    EXTRA+=( --allow-real )
 fi
-#  회차 전체 시간 상한 (파이썬 안에도 55 초 alarm). 잠금 fd 는 자식에게 넘기지 않는다
-timeout -k 5 70 python3 "$PY" --mode "$MODE" "${COMMON[@]}" "${EXTRA[@]}" 9>&-
+#  회차 전체 시간 상한 (파이썬 안에도 구글 구간 45 초 alarm · 알림 35 초 예산). 잠금 fd 는 자식에게 넘기지 않는다
+timeout -k 5 "$WRAPPER_TIMEOUT" python3 "$PY" --mode "$MODE" "${COMMON[@]}" "${EXTRA[@]}" 9>&-
 rc=$?
-[ "$rc" -eq 124 ] && printf '%s %s\n' "$(date '+%F %T')" "[FAIL] 시간 초과 (70 초)" >> "$LOG" 2>/dev/null
+if [ "$MODE" = run ] && { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; }; then
+   printf '%s %s\n' "$(date '+%F %T')" "[FAIL] 회차 시간 초과 (${WRAPPER_TIMEOUT} 초, rc $rc) -- 실패 한 번으로 센다" >> "$LOG" 2>/dev/null
+   CT=( --sheet-id "$SHEET" --notify "$NOTIFY" ); [ "$NONOTIFY" -eq 1 ] && CT+=( --no-notify ); netsync_is_down && CT+=( --net-down )
+   timeout -k 5 60 python3 "$PY" --mode count-timeout "${COMMON[@]}" "${CT[@]}" 9>&- >/dev/null 2>&1
+fi
+[ "$MODE" = run ] && exit 0          # cron 회차는 넘어지지 않는다 (사유는 로그에)
 exit "$rc"
