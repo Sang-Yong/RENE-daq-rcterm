@@ -106,13 +106,14 @@ Claude 도구로만 쓰이므로 세션이 있어야 갱신된다. 런 단위 �
 
 | 층 | 무엇 | 터미널 꺼짐 | PC 재부팅 |
 |---|---|---|---|
-| **cron** (crontab -l) | chainwatch 5분 · mailq-send 5분 · sheetlog-auto :07 · websummary :27 · backup-sheetlog :37 · faultwatch */10 · dqwatch */5 + 09:07 요약 | 산다 | 산다 |
+| **cron** (crontab -l) | chainwatch 5분 · mailq-send 5분 · sheetlog-auto :07 · websummary :27 · backup-sheetlog :37 · faultwatch */10 · dqwatch */5 + 09:07 요약 · extwatch 2-59/5 (PC 밖 감시, 12-28) | 산다 | 산다 |
 | **tmux `daq`** | rcsupervisor(수집) · postrun · dataflow · rcmon | 산다 (detach) | ★ 죽는다 → `scripts/daq-tmux.sh --start` |
 | 저장소 서버 | code9 백업 세션 (nohup) | 산다 | ★ 죽는다 → 재마운트 뒤 같은 명령 |
 | Claude 세션 | 이상 상황 문장 메일 · 기록 페이지(아티팩트) 갱신 · CLAUDE.md 기록 | ★ 죽는다 | ★ 죽는다 |
 
 세션이 없을 때 빠지는 것은 **사람이 읽는 문장 메일**뿐이다. 자동 메일(감시자 restart/fatal · chainwatch
 chain_down/rate_low/rotate/resumed · 백업 스크립트의 가득참/이탈/소진 · backup-sheetlog 의 세션 시작/종료·등재)은
+(12-28 부터 : `dq_runqa`(개입 뒤 첫 런 보고) · PC 밖 감시의 `extwatch_push_fail` · `extwatch_gs_stale` · `extwatch_gs_ok`, 구글이 직접 보내는 `[RENE DAQ·구글]` '소식이 없습니다' 메일, 알림 뒤 1 차 진단 메일(책임자, 힌트)도 같다, §11.264.)
 (12-27 부터 : 자료 품질 감시 dqwatch 의 dq_alarm · dq_resolved · dq_intermittent · dq_digest · dqwatch_stuck, 감시의 감시 watchdog_stale · host_rebooted · host_rebooted_hold · daq_idle 도 같다. chainwatch 가 각 cron 감시의 성공 표식 나이를 본다, §11.262.)
 전부 cron/스크립트가 보낸다. **자동 메일이 오면 그때 세션을 열어 CLAUDE.md 와 기록 페이지를 갱신한다.**
 재부팅 뒤 복구 순서는 §0.0 의 5)~7) 과 §11.119.
@@ -216,6 +217,13 @@ scripts/minerwatch.sh    채굴기·위장 프로세스 감시 (cron */10, 읽�
 scripts/dqwatch.sh      자료 품질 감시 (12-27, §11.262). cron */5 + 09:07 요약. 새로 닫힌 서브런의 PRD 에서 채널별 원시 관측량 지표 31 개를 뽑아 승인된 기준과 견준다
                          ★ tools/dqwatch/{DqExtract.C,DqWfMean.C,dqjudge.py,metrics.tsv}. 기준은 --bless 로만 바뀐다(--seed 로 옛 런 지문을 심은 뒤). --ack 는 메일만 멈춘다(사용자 결정)
                          ★ --status · --dry-run 은 읽기 전용. --install-cron 은 운영 디렉터리에서만. 작업 폴더 /Data_ssd/LOG/dqwatch/. 운용 docs/DQWATCH.md
+scripts/fieldlog.sh     현장 작업 기록 (12-28, §11.264). 손으로 `add --kind … --what …` · `list --last N` · `--status`, 자동 줄은 chainwatch · usb-recover · pdu-power · NOTICE_CODE_RUN. `/Data_ssd/LOG/fieldlog/fieldlog.tsv` append-only
+                         ★ 하드웨어 · 설정 · 배포를 만진 뒤 한 줄(안 남기면 다음 런 QA 가 '개입 뒤 첫 런' 으로 보고하지 않는다)
+scripts/triage.sh       알림 뒤 1 차 진단 (12-28, §11.264). 증거는 스크립트가 모으고 Claude 는 그것만 읽어 진단문을 책임자에게. `tools/triage/{playbook.md,prompt.md,rules.tsv}`, 운영 `triage_enable = 1`
+                         ★ 진단문은 힌트다 -- 정상 동작을 이상으로 읽은 적 있음. `--status` · `--dry-run` · `--no-mail`
+scripts/extwatch.sh     PC 밖 감시 (12-28, §11.264). cron `2-59/5`, 구글 시트 탭 `DAQ_heartbeat` 에 5 분마다 2 행을 쓰고 구글 Apps Script 가 10 분마다 본다. `tools/extwatch/{extwatch_push.py,heartbeat_watch.gs}`, 운용 `docs/EXTWATCH.md`
+                         ★ `--status`(망에 안 닿음) · `--init` · `--install-cron`(운영에서만). 일부러 끌 때는 시트 N2 에 사유, 끌 때는 구글 `uninstall` 먼저
+tests/fieldlog.test.sh · chainwatch-fieldlog.test.sh · dq-fieldlog-integ.test.sh · triage.test.sh · extwatch.test.sh  새 시험 (63 · 63 · 8 · 121 · 104, §11.264). ★ git 이력을 읽는 시험은 clone 에서, `--install-cron` 류는 HOME 격리
 scripts/watchdog-lib.sh  감시의 감시 (12-27). 각 cron 감시가 좋은 회차 끝에 wd_stamp 성공 표식, chainwatch 가 config/watchdog.list 의 허용 나이로 판정(watchdog_stale)
 scripts/ops-guard-lib.sh 운영 표식 가드. /Data/LOG/ops-repo.path 가 가리키는 저장소가 아니면 daq-alarm.sh 는 소리 없이 rc 0, send_mail.py 는 rc 7
                          ★ 세션 메일은 운영 디렉터리의 send_mail.py 로 --dry-run 으로 수신자 확인 뒤. 표식이 없으면 잠그지 않는다(§11.262 ⑧)
@@ -686,6 +694,8 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 - **(배포 전 갈래의 열린 항목, 막지 않음, §11.263)** 새 규칙 : 누적 3 창 규칙에 시간 상한 없음(OK 창도 6 시간 공백도 없으면 47 시간에 걸친 ALARM 3 개로 선언) · 깜빡이는 열쇠에서 닫혔다 다시 선언(야외 PMT 17 1 번 → 3 번) · 멈춘 지 10 분 안의 손 재시작은 '개입 뒤 첫 런' 으로 안 잡힘 · 06-14 16:04 둘째 일그러짐이 따로 선언되지 않음 · 천천히 변하는 값(PMT 11 −17 % 류)을 보는 지표 없음(판 사이 동시율 등 배열 기하 지표, 위 ⑦ 과 같은 것) · 6 월 시기 S 기준 변형 미실행 · 1 차 진단 : 매달린 /scratch 에서 증거가 비어도 Claude 호출 · 죽지 않는 매달림이면 조용히 멎음 · 시간 초과 때 TERM 을 무시하는 손자 프로세스 · `#triage_events` 예시에 일부 사건 빠짐. 그리고 PMT 11 현장 확인(HV `#11-11` 기록 · 베이스 · 단자 · 케이블 · 광결합).
 - **(통합 검토 2 라운드 · 사전 연습에서, 배포 뒤 고칠 것, 막지 않음, §11.263 이어서)** 상태 화면의 공통 기준 줄에 '확정' 표시 없음(설정별 줄에는 있음) · 일그러진 사건 몫 '판정 못 함' 사유 문구가 기준이 있는 ch0 · ch1 에도 '기준·표본 없음' · 운용 문서에 6 시간 대체 규칙 한 줄(직전 런에 첫 판정 시각이 없으면 개입 창은 이번 런 시작 6 시간 전부터) · 강제 다시 뽑기 옵션(옛 지문을 손으로 옮기지 않아도 되게) · 기준선 지표(`f_base` 등)만 따로 승인하는 `--part` 는 통합 판에도 없음(위 dqwatch 후속 ②).
 
+- **(12-28 배포 뒤 후속, 막지 않음, §11.264)** 상태 화면 공통 기준 줄의 '확정' 표시 · f_dist '판정 못 함' 사유 문구 · `qa_t` 첫 배포 공백 메우기 · `daq-notify.sh --dry-run` 이 알림 로그에 event 줄을 남김 · `--no-mail` 시험 호출도 1 차 진단 중복 막기 줄을 남김 · triage 플레이북에 SADC 1,024 사건 묶음 읽기 사실 + dq 사건 규칙 · extwatch 검토 참고(알림 시간 초과 때 자식 메일러 · 하루 상한에 걸린 소식 없음 재알림 · 잠금 폴더 못 만드는 회차의 무로그 · 멈춤 사유의 사람 이름) · `tests/extwatch.test.sh` 의 HOME 격리 · 강제 다시 뽑기 옵션 · 기준선만 따로 승인하는 `--part`. (위 통합 검토 항목 중 6 시간 대체 규칙 한 줄은 `docs/DQWATCH.md` §4 에 들어갔다.)
+
 ### 작업 7 — 실 하드웨어 검증 (사용자와 함께)
 ```
 ① install/bin/rcterm --params config/rcterm.params --dry-run
@@ -968,6 +978,11 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 - **★ 메인 검출기 IBD 자료의 원시·PRD 는 /scratch 가 분석용 자리이고 4237·4238·4239 RAW 와 4238~4246 PRD 는 한 벌뿐이다 — run 4222~4379 는 12-24 부터 제외 목록(`store:~/sykim/backup_log/backup_skip.txt`)에 있다 — 풀기 전에 분석이 끝났는지 볼 것. 다음 회차는 플라스틱 실험 런(run 4380~)을 옮긴다 — 서버에 남겨야 하면 목록에 더할 것** (§11.250).
 - **★ 메인 검출기 분석 결과는 덱 세 벌로도 본다** (12-27, §11.261) : ① 과정편 https://claude.ai/artifact/TiGHdzHq7GwNTaBEF9HQBK · ② 주요사항편 https://claude.ai/artifact/78tYQ8EAE4QdJoEX5wa8u8 · ③ 수집·감시 중 발생한 사항 https://claude.ai/artifact/AUofmANGbyx1Tab5CtpfJ8 (비공개, 원본 `/Data_ssd/LOG/analysis/slides-20261227/`). 수치의 정본은 이 문서이고 덱과 다르면 이 문서가 옳다.
 - **★ 기대 관측 IBD 의 3~7 MeV 값은 "1.2~12 MeV 값 × 0.582" 다** (0.582 = 0.578 ÷ 0.992, §11.261) -- "반응 수 × 0.578 × 효율" 로 곱하면 0.7 % 낮게 나온다(0.343 대 기록값 0.345).
+- **★ 하드웨어 · 설정 · 배포를 만졌으면 `scripts/fieldlog.sh add --kind <종류> --what '…'` 한 줄** (12-28, §11.264). 자동 줄은 hold · 재부팅 · 감시자 정지/시작 · usb-recover · pdu-power · NOTICE 만 남기고 5 분 회차 사이에 끝난 짧은 손 작업은 안 남는다. 안 남기면 다음 런이 '개입 뒤 첫 런' 으로 보고되지 않는다.
+- **★ `dq_runqa` 의 개입 창** : 직전 런의 첫 판정 시각(`qa_t`)부터, 없으면 이번 런 시작 6 시간 전부터. 현장 작업 기록 줄은 창 안이거나 run 열이 그 런이면 실린다. 12-29 run 4504 는 옛 판이 쓴 run 4503 이라 `qa_t` 가 없어 후자다 -- 그래서 run 열 4504 한 줄을 남겼다(§11.264 ④).
+- **★ 1 차 진단 메일은 힌트다** (`triage_enable = 1`, 같은 열쇠 23 시간에 한 번, 책임자만). 정상 동작(SADC 는 1,024 사건 묶음으로 읽혀 heartbeat 카운터가 계단처럼 오른다)을 이상으로 읽은 적이 있다 -- 진단문을 사실로 옮기지 말고 증거를 직접 볼 것. 상태 `scripts/triage.sh --status`.
+- **★ PC 밖 감시** : `scripts/extwatch.sh --status`(망에 안 닿음)로 '마지막 성공 · 연속 실패 · 구글 쪽 확인 N 분'. PC 를 일부러 끌 때는 시트 `N2` 에 사유, 감시를 끌 때는 구글 `uninstall` 먼저 그리고 40 분 안에 `extwatch_enable = 0`. 구글 쪽은 PC 꺼짐 · 사이트 망 단절 · cron 멎음을 서로 구별 못 한다.
+- **★ 운영 pull 은 개입이다** -- 5 분 회차 경계(±40 초) · extwatch 분(분의 끝자리 2 · 7) · 로테이션 ±10 분 · 알림 뒤 1 차 진단이 도는 1~2 분을 피하고, 알람 · 잠금 · hold 를 먼저 본다. 새 코드가 옛 코드가 쓴 상태를 이어받는 첫 자리(첫 런 QA 등)를 본 뒤에 끝낸다.
 - **★ 하드웨어를 만진 뒤(HV · 케이블 · 전원 · 재초기화 · 문턱)는 첫 런의 런 QA 줄을 보고 끝낸다** (`scripts/dqwatch.sh --status`). PMT A 일그러짐 195 일 · 단자 5 일 · PMT 33 11 일 모두 만진 직후 생겼고 첫 런을 기준과 견주지 않았다 (§11.262).
 - **★ 자료 품질 알림(dq_alarm)은 '기준과 다르다' 는 뜻이지 원인이 아니다** -- 값 · 기준 · 배수 · 기준의 승인 기록을 볼 것. 기준은 `scripts/dqwatch.sh --bless` 로만 바뀌고(사유 필수) `--ack` 는 메일만 멈춘다(사용자 결정). 지금 기준은 전부 '잠정' (SADC · 전체 · 설정 = run 4483 서브런 0~1439, FADC = run 4230 서브런 0~599, §11.262 ⑦).
 - **★ `s_ineff` · `s_tag_med` 알림은 짝 PMT 의 잡음일 수 있다** (짝 태그 표본이라, 11-19 PMT 17 알림은 짝 PMT 16 의 짧은 잡음이었다, §11.262 ⑥).
@@ -1017,6 +1032,7 @@ PRD 개수와 영원히 어긋나 런이 그대로 막힌다.
 | 2026-12-27 | 코드 갈래 16 · 17 회째 -- dqwatch(자료 품질 감시) · 감시의 감시(+ 운영 표식 가드 · 재부팅/정지 알림). 검토 probe 가 실험실 알람을 실제로 울린 사고 → 실행 격리 규칙. 하드웨어 개입 뒤 런 QA 확인 규칙. 기록을 고치는 사실은 다른 도구로 대조. 상태 점검 · 사건 분기표에 새 감시 반영 | skills/rene-code-change · daq-status-check · daq-incident-playbook · veto-threshold-change · rene-daq-orchestrator · ops-record-and-notify, agents/code-reviewer · daq-incident-responder | PMT A 파형 일그러짐을 195 일 몰랐다 -> §11.262 |
 | 2026-12-27 · 28 | 코드 갈래 18 · 19 · 20 회째 -- 병렬 worktree 셋(자료 품질 감시 개선 · 현장 작업 기록 · 알림 1 차 진단) + 통합 가지, **배포 전(사용자 승인 대기)**. 검토가 소급 증거의 입력 불일치를 막는 지적으로 잡았다(판정기를 커밋에 고정하고 재추출 뒤 같은 지문으로 재판정해 닫음) | CLAUDE.md §11.263 (스킬 절차 변경 없음) | Hermes 인수인계 반영 요청 -> §11.263 |
 | 2026-12-28 | 통합 가지 `dq-integration` 검토 2 라운드 승인(HEAD 8de2c98, 22 스위트 실패 0) + 운영 폴더 사본에서 배포 절차 사전 연습, **배포 전(사용자 승인 대기)**. 교훈 : 배포 순서 초안도 검토 대상이다(막는 지적 둘이 코드가 아니라 순서에서 나왔다) · 재승인 같은 운영 절차는 운영 폴더 사본에서 끝까지 연습해 걸리는 시간과 잠금 영향을 잰 뒤 한다 | CLAUDE.md §11.263 (스킬 절차 변경 없음) | 배포 순서를 문서로 만들어 검토에 올림 -> §11.263 이어서 |
+| 2026-12-28 | 코드 갈래 21 회째 -- PC 밖 감시 extwatch(검토 3 라운드 승인, bebe8af) + 통합 가지 `dq-integration` 배포(2f3caca), 새 도구 셋(현장 작업 기록 · 알림 1 차 진단 · PC 밖 감시)을 스킬 6 개와 에이전트 정의 2 개에 반영 | skills/daq-status-check(+scripts/status.sh) · daq-incident-playbook · veto-threshold-change · ops-record-and-notify · rene-code-change · rene-daq-orchestrator, agents/daq-incident-responder · threshold-change-operator | 운영 pull 도 개입이다(옛 판이 쓴 상태를 이어받는 첫 로테이션에서 `dq_runqa` 가 하루 비게 됨) · git 이력을 읽는 시험은 clone 에서 · `--install-cron` 시험은 HOME 격리 · 빈 환경변수는 기본값을 못 끈다 · 서명 줄은 세션이 알려 주는 것 -> §11.264 |
 
 ## 11.5 구글시트 런 로그 작성 규칙 ★ 사용자 지침 (2026-08-19, 영구)
 
@@ -1137,6 +1153,103 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
 > 그리로 옮겼다 (절 번호 §11.x 는 그대로다). `CLAUDE.md` 는 매 세션 통째로
 > 읽히므로 최근 것만 여기 둔다. **§11.100 이하를 가리키는 참조는 그 파일에서 찾는다.**
 
+### 2026-12-28 — Hermes 인수인계 반영 배포(자료 품질 감시 개선 · 현장 작업 기록 · 알림 1 차 진단) · 기준 재승인 '확정' · PC 밖 감시(extwatch) 구축 · 하네스 스킬 반영
+
+#### 11.264 ★★★ 12-28 10:5x~17:1x : 승인 -> 통합 가지 배포 두 번(운영 2f3caca · bebe8af) · 기준 276 개 전부 확정 · 1 차 진단 켬 · PC 밖 감시 PC 쪽 가동(구글 쪽 1 회 설치는 사용자) (사용자 요청 12-28, 코드 갈래 21 회째)
+
+정본 : `/Data_ssd/LOG/harness/20261228_orchestrator_deploy-and-extwatch.md`(§0~§10, ★ 이쪽이 우선) · 배포 순서 `20261228_orchestrator_dq-deploy-plan.md` · `20261228_code-engineer_extwatch.md` · `20261228_code-reviewer_extwatch.md` · 운용 `docs/EXTWATCH.md` · `docs/ALARM.md` §7~§9 · `docs/DQWATCH.md` §4. 수치는 거기서, 해석은 '추정', 손 계산은 '(산술)'. 메일 없음(배포는 사건이 아니고 책임자가 세션에 있다). 수집 · 하드웨어 · DAQ 설정은 건드리지 않았다.
+
+사용자 원문 (12-28 10:5x) : "승인할께, 배포해주고 외부감시도 같이 진행해줘."
+**오케스트레이터 해석(사용자가 항목별로 말한 것이 아니다)** : A 통합 가지 배포 · B 기준 재승인 '확정' 표기(넓어지는 열쇠 19 개 포함) · C 1 차 진단 켜기 · D 배포를 현장 작업 기록 한 줄로 · PC 밖 감시 구축. 하지 않은 것(결정 그대로) : PMT 33 알림 `--ack` 안 함 · 자료 품질 알림은 책임자만 · PMT A 신호선 작업 여부(사용자가 확인 중).
+
+**① 시각표** (KST, 12-28)
+
+| 시각 | 한 것 | 결과 |
+|---|---|---|
+| 10:59 ~ 11:06 | 되돌릴 기준 기록 · 병합 `--no-ff` (`dq-integration` 8de2c98) · 시험 9 벌 · push | 병합 커밋 **2f3caca**, 충돌 0 |
+| 11:37:57 | (평소) run 4502 → 4503 로테이션, 간격 42 초 | 11:45 rotate 메일 책임자 rc 0, 4502 완결 1440/1440 |
+| 12:00 ~ 12:20 | (옛 코드) run 4503 새 런 알림(PMT 33) · 런 QA 줄 | mail rc 0, 책임자 1 명 |
+| **12:20:41** | **운영 pull fcf2f8e → 2f3caca** | rc 0 · 34 파일 +3,351 −116. 옛 코드가 run 4503 런 QA 를 쓴 뒤로 일부러 미룸 |
+| 12:25 ~ 12:30 | 새 코드 첫 5 분 회차 · 새 추출기 첫 회차 | `summary.txt` 생김, 알림 0, 추출기 매크로 다시 컴파일(116,872 → 116,976 B) |
+| 12:32 ~ 13:06 | 기준 · 상태 사본 → 옛 지문 옆으로 → run 4230 서브런 0~599 다시 뽑기(조각 셋 356 · 365 · 345 초) → 재승인 네 번(`--confirmed`) | ② |
+| 13:24:18 | 운영 params 에 `triage_enable = 1` · `triage_dedupe_h = 23` | 168 → 171 줄, 사본 `.bak-20261228-triage` |
+| 13:35:44 ~ 13:36:10 | extwatch 병합 **bebe8af** push · **운영 pull 2f3caca → bebe8af** | rc 0 · 9 파일 +1,602 −1 |
+| 13:49 ~ 13:51 | extwatch `--init` · `extwatch_enable = 1` · 손 회차 · `--install-cron` | crontab 주석 아닌 줄 14 → 15 (`2-59/5`), 사본 `~/crontab.bak-20261228135106` |
+| 13:35 · 15:52 · 17:08 | 현장 작업 기록 세 줄 | ④ |
+| 16:08 | 운영 점검(읽기 전용) | 운영 HEAD bebe8af · run 4503 sub 270 · 알람 없음 · 알림 로그 새 줄 0 · 메일 큐 0 |
+
+배포 두 번의 시험 근거 : 병합 커밋을 `git archive` 사본(8 G 상한 묶음, 한 번에 하나)에서 dqjudge-state 121 / **1** · dqwatch 121 · dq-fieldlog-integ 8 · triage 121 · fieldlog 63 · chainwatch-fieldlog 63 · chainwatch-watchdog 128 · daq-notify-queue 58 · websummary 23/23, 실패한 한 건은 시험 [21]이 `git show 413632a:…` 로 옛 판정기를 꺼내는데 사본에 이력이 없어서였다(코드 결함 아님) -> 이력 있는 clone 에서 **126 / 0**(11:05:54). extwatch 는 코드 갈래에서 `tests/extwatch.test.sh` 104 / 0 · daq-notify-queue 58 / 0 · 변이 9 종 전부 잡힘, 검토 3 라운드 승인(막는 지적 : 자격증명 없는 회차의 흔적 · 감시 스크립트의 종료코드 · `--no-notify` 회차가 알림 표식을 남김 -- 전부 고침).
+
+**② 기준 재승인 '확정'** (13:05:35 ~ 13:06:21)
+- 네 호출 : `--bless --part fadc --confirmed`(run 4230 서브런 0~599, 새 추출기 · 열쇠 30 · 기준 파형 600 묶음) · `--part sadc`(run 4483 서브런 0~1439 · 열쇠 210 · **넓어진 열쇠 19 개 = 미리 보인 목록과 같음**, Type B 17 + Type A 2) · `--part glob`(열쇠 1 + `ref/ped.tsv` 34 채널) · `--part cfg`(cfgid 793d6264 · 열쇠 35).
+- 결과 : `ref/persistent.tsv` 241 줄 · `ref/cfg-793d6264.tsv` 35 줄 **전부 `confirmed`**. 기준이 있는 열쇠 **274 → 276**(+ `F:c0:f_dist` 0.00395228 · `F:c1:f_dist` 0.00259087). 옛 기준은 `/Data_ssd/LOG/harness/dqwatch-before-rebless-20261228/`, 옛 run 4230 지문은 `/Data_ssd/LOG/dqwatch/old-extractor-20261228/`. 새 지문 합 200,400 줄(F 31,200 · S 162,000 · G 6,600 · B 600) = 사전 연습과 같음.
+- 기준값 이동(견줄 수 있는 274 개) : 경고 폭의 5 % 안 251 · 10 % 넘음 15(전부 판 검출기 Type B 의 신호 크기 · 놓친 몫) · 기준값 자체가 3 % 넘게 바뀐 것 17. 큰 것 `S:P17:s_tag_med` 861.5 → 932.327.
+- 재승인 뒤(14:08:59) : 열쇠 303 · 기준 있음 276 · **판정 범위 270 / 303 (89 %)** · **알림 중 1 = `S:P33:s_off50`**(12-26 11:36 부터, 값 0.4637 대 기준 0.0480, ×8.3) · **경고 1 = `S:P11:s_tag_med`**(452.55 대 기준 525.441, −13.9 % (산술), 고유 폭 ±12 %) · 판정 못 함 33(동굴은 타겟 pulse 가 없어 파형 지표 7 × 4 + f_dist 4 + f_bal 1). 재승인 전에 PMT 17 등에서 나던 경고는 사라졌고 남은 경고는 PMT 11 의 실제 감소 하나.
+- 화면 표시 둘은 남아 있다(막지 않음) : 공통 기준 줄에 '확정' 표시 없음 · f_dist '판정 못 함' 사유 문구.
+
+**③ 알림 1 차 진단(triage)** — 13:24:18 부터 켜짐
+- 설정 : `triage_enable = 1` · `triage_dedupe_h = 23`(같은 열쇠는 23 시간에 한 번 — **오케스트레이터 판단**, 기본 6 시간이면 PMT 33 재알림마다 하루 4 통). 나머지 기본값(sonnet · low · 300 s · 호출당 0.50 달러 · 하루 12 회 · 책임자만).
+- 동작(운영 소스 `scripts/daq-notify.sh` · `scripts/triage.sh` 로 확인) : 본 알림을 큐에 넣은 **뒤에** `setsid` 로 뒤에서 띄운다. 도배 방지로 빠진 알림에는 진단도 안 붙는다.
+- 시험 호출 1 회 `--no-mail`(13:25:46 ~ 13:26:24) : 38 초 · 0.167904 달러 · Claude rc 0 · 메일 안 보냄. 진단문은 런 QA 줄을 맞게 인용했으나 'SADC 계수 정체' 를 의심 항목으로 적었는데 **정상**이다 : SADC 는 1,024 사건 묶음으로 읽혀 heartbeat 의 `SADCDAQ n=` 이 계단처럼 오른다(13:27 ~ 13:28 실측 145,344 → 146,368 → 146,368). **1 차 진단문은 힌트이고 사실로 옮기지 않는다.**
+- 관찰 : `--no-mail` 시험 호출도 중복 막기 줄을 남기고, `daq-notify.sh --dry-run` 이 알림 로그에 event 줄(1543 번째)을 남긴다(메일 없음) -- 후속.
+
+**④ 현장 작업 기록(fieldlog)** — `/Data_ssd/LOG/fieldlog/fieldlog.tsv`(append-only, 머리 2 줄 + 3 줄)
+- 손으로 : `scripts/fieldlog.sh add --kind <field|hv|cable|power|usbreset|notice|threshold|config|…> --what '<무엇을>'`(런은 heartbeat, 지난 일은 `--when`), 읽기 `list --last N` · `--status`. 자동 줄 : chainwatch(hold · 재부팅 · 감시자 정지/시작) · usb-recover · pdu-power · NOTICE_CODE_RUN. 5 분 회차 사이에 끝난 짧은 손 작업은 자동 줄이 안 남는다 -> 손 한 줄이 정본.
+- 오늘 세 줄 : 13:35:37 `manual · config · 4503`(배포) · 15:52:36(extwatch 배포) · 17:08:08 `manual · config · 4504`.
+- ★ **첫 배포의 하루 공백** : `dq_runqa` 는 직전 런의 런 QA 시각(`qa_t`)부터의 개입을 센다(`tools/dqwatch/dqjudge.py` `interventions()`). run 4503 의 런 QA 는 옛 코드가 12:20:01 에 써서 `qa_t` 가 없다(17:06 `state.json` 항목 키 last_group · lastv · ngroups · qa_bad · qa_done) -> run 4504 의 개입 창은 '런 시작 6 시간 전부터'(12-29 05:37 경, 산술)가 되어 앞의 두 줄(run 열 4503)은 창 밖이다. 그래서 **세 번째 줄을 run 4504 로 표시해 남겼다 — 오케스트레이터 판단이다, 사용자 지시가 아니다**(run 열이 그 런이면 창과 무관하게 실린다). 기대(추정) : 12-29 11:37 경 로테이션 뒤 약 45 분에 책임자에게 `dq_runqa` 한 통(소리 없음) + 평소의 PMT 33 새 런 알림. **12-29 에 왔는지 확인할 것.** `state.json` 은 손으로 고치지 않았다.
+
+**⑤ PC 밖 감시(extwatch)** — PC 쪽 완료, 구글 쪽 1 회 설치는 사용자
+- 구성 : 전용 구글 스프레드시트의 탭 `DAQ_heartbeat`(소유 = 사용자, 프로젝트 서비스 계정이 편집자). PC 가 5 분마다(`2-59/5`) `A1:H2` 를 쓰고, 구글 Apps Script 가 10 분마다 A2 가 바뀌는지 보고 `J2:L2` 에 적는다. 사람은 `N2` 에 일시 정지 사유. 시트 id 는 어디에도 적지 않는다.
+- 코드(병합 bebe8af, 9 파일) : `scripts/extwatch.sh` · `tools/extwatch/extwatch_push.py` · `tools/extwatch/heartbeat_watch.gs` · `docs/EXTWATCH.md` · `tests/extwatch.test.sh` · `scripts/daq-notify.sh`(사건 셋) · `config/notify.params.example` · `docs/ALARM.md` §7.
+- PC 쪽 알림 셋(책임자만 · 소리 없음, `mail_expert_events` 에 안 넣음) : `extwatch_push_fail`(쓰기 실패 30 분 넘음, 망 단절로 알려져 있으면 안 보냄) · `extwatch_gs_stale`(구글 쪽 확인 칸이 40 분 넘게 안 바뀜, 한 번도 본 적 없으면 안 보냄, 24 시간마다) · `extwatch_gs_ok`. 구글 쪽 메일(제목 `[RENE DAQ·구글] …`) : A2 가 20 분 넘게 안 바뀌면 '소식이 없습니다'(6 시간마다 '(계속)') · 돌아오면 '돌아왔습니다' · 하루 20 통 상한(KST).
+- 시트에 실리는 것 : 시각 · 런 · 단계 · 서브런 · 가장 낮은 계수율 · SSD 여유 · 알림 토큰 · 메일 길 상태 · 요약 나이. **안 실리는 것** : 메일 주소 · 자격증명 · IP · 계정 이름 · 호스트 이름 · 홈 경로(13:50:49 실제 줄로 확인 : 행 수 2, 그런 꼴 0 건).
+- 상태(17:06 `scripts/extwatch.sh --status`, 망에 닿지 않고 자기 상태 파일만 읽는다) : 켜짐 예 · 마지막 성공 17:02:02(seq 40) · 연속 실패 0 · 구글 쪽 확인 **'한 번도 못 봤다'** · pause(N2) 없음 · cron 등록됨 · 운영 표식 '이 판은 운영'. 13:52:03 부터 회차 전부 OK(seq 2 ~ 41 확인).
+- **사용자가 할 것(1 회, `docs/EXTWATCH.md` §3)** : 그 시트 → 확장 프로그램 → Apps Script → `tools/extwatch/heartbeat_watch.gs` 전체 붙여넣기 → 저장 → (선택) 스크립트 속성 `MAIL_TO` → `setup` 실행 → '확인되지 않은 앱' → 고급 → 프로젝트로 이동 → 동의 화면의 항목을 **전부 선택** → '설치했습니다' 메일. 그 뒤 PC 에서 `--status` 의 '구글 쪽 확인 : 마지막으로 바뀐 것을 본 지 N 분' 으로 확인.
+- 못 가르는 것 : PC 꺼짐 · 사이트 망 단절 · cron 멎음은 구글 쪽에서 서로 구별 못 한다. 일부러 PC 를 끌 때는 시트 `N2` 에 사유(구글이 메일을 안 보냄), 켠 뒤 비움. **끄는 순서** : 구글 `uninstall` 먼저, 40 분 안에 PC `extwatch_enable = 0`(구글이 서면 이것도 선다).
+- 검토 참고(막지 않음) : 알림 시간 초과 때 자식 메일러가 남아 메일이 겹칠 수 있음(추정) · 하루 상한에 걸린 '소식 없음' 은 다음 날 6 시간 재알림까지 미뤄짐 · 잠금 폴더를 못 만드는 회차는 로그 없이 rc 0 · 멈춤 파일 사유의 사람 이름은 가리지 않음.
+
+**⑥ 운영에서 바뀐 것 (전부)**
+
+| 무엇 | 전 → 후 |
+|---|---|
+| 운영 저장소 | fcf2f8e → 2f3caca(12:20:41) → bebe8af(13:36:10). 사이트 전용 미커밋 4 · 추적 안 됨 7 그대로. 이 기록 커밋의 pull 은 아래 '운영 pull' 줄 |
+| `config/notify.params` | 168 → 174 줄(triage 3 줄 · extwatch 3 줄), 0600, 사본 `.bak-20261228-{triage,extwatch-a,extwatch-b}` |
+| crontab | 주석 아닌 줄 14 → 15(extwatch `2-59/5`) |
+| `/Data_ssd/LOG/dqwatch/ref/` · `fp/4230.tsv` · `wf/4230/` | 기준 네 파일 재승인(274 → 276 열쇠, 전부 confirmed) · run 4230 지문을 새 추출기 것으로 |
+| 새 폴더 | `/Data_ssd/LOG/{fieldlog,triage,extwatch}/` · `/Data_ssd/LOG/watchdog/summary.txt` |
+| 알림 로그 | 미리보기 한 줄(1543 번째, 메일 없음) |
+| 사용자 구글 드라이브 | 스프레드시트에 탭 `DAQ_heartbeat`(5 분마다 2 행 갱신) |
+| 사용자 홈 | 시험 찌꺼기 1 바이트 파일 `crontab.bak-*` 37 개 삭제(하나하나 1 바이트임을 확인한 뒤, extwatch 시험이 HOME 을 안 바꾸고 `--install-cron` 을 부른 것) |
+| 기준 덱 | https://claude.ai/artifact/9TDHvHtXBesHaJUTSu723d Version 22 → 23(26 장, 비공개) |
+
+오래 도는 운영 스크립트 셋(rcmon · dataflow · postrun)은 옛 inode 를 붙들고 있다 -- 새 코드는 다음 기동 때. 되돌리기 : 코드는 work-web 에서 `git revert -m 1 <병합 커밋>` → push → 운영 pull(운영에서 `git reset` 금지) · 기준은 `dqwatch-before-rebless-20261228/ref/` 를 되돌림 · 지문은 `old-extractor-20261228/` · 1 차 진단은 `triage_enable` 줄을 지움 · PC 밖 감시는 구글 `uninstall` 뒤 `extwatch_enable = 0`.
+
+**⑦ 하네스 반영** (커밋 `aa8dd0f` · `8a43543`) : 스킬 여섯(daq-status-check + `scripts/status.sh` 세 절 · daq-incident-playbook · veto-threshold-change · ops-record-and-notify · rene-code-change · rene-daq-orchestrator)과 에이전트 정의 둘(daq-incident-responder · threshold-change-operator)에 현장 작업 기록 · 1 차 진단 · PC 밖 감시와 '운영 pull 도 개입이다' 를 넣었다. `docs/DQWATCH.md` §4(qa_t 가 없을 때의 6 시간 대체 규칙) · `docs/ALARM.md` §9(운영 반영).
+
+**⑧ 교훈**
+1. **배포도 개입이다.** 새 코드가 만든 첫 산출(첫 회차 · 첫 런 QA · 첫 알림 · 첫 진단)을 본 뒤에 끝낸다. 새 코드의 상태 칸을 옛 코드가 쓴 상태로 넘겨받는 첫 주기를 순서 문서에서 따로 볼 것(이번에 `qa_t` 공백).
+2. git 이력을 읽는 시험(dqjudge-state [21] · autonomy-drill · postrun-lowrate)은 `git archive` 사본이 아니라 clone 에서.
+3. 시험이 `$HOME` · crontab 에 쓰는 명령(`--install-cron`)을 부르면 HOME 도 격리한다.
+4. 빈 환경변수는 `${X:-기본}` 을 끄지 못한다 -- 가짜 알림기는 기록기 경로로 넘긴다(검토 3 라운드 probe 가 사본의 진짜 `daq-notify.sh` 를 불렀고 운영 표식 가드가 막아 메일 · 큐 0).
+5. 운영 알림 로그를 크기 · mtime 으로 견주는 시험은 진짜 줄(11:45 rotate)에 깨진다 -- 관련 사건 줄 수로 센다.
+6. 운영 폴더 사본에서의 사전 연습이 값을 미리 정했다(지문 md5 · 넓어진 열쇠 19 개 · 조각당 6 분 안팎 모두 같음).
+7. 1 차 진단문은 '추정' 으로 읽는다(정상 동작을 이상으로 읽었다).
+8. 운영 pull · 설정 편집은 5 분 회차 경계와 extwatch 분(:x2 · :x7)을 피한다.
+
+**⑨ 남은 것**
+
+| 누가 | 무엇 |
+|---|---|
+| 사용자 | 구글 Apps Script 1 회 설치(⑤) |
+| 사용자 · 현장 | PMT 33 신호 케이블 재체결(이번 주), 뒤에 `scripts/fieldlog.sh add --kind cable --what 'PMT 33 신호 케이블 재체결 (현장)'` 과 첫 런의 런 QA 확인 |
+| 사용자 | PMT A 신호선 작업 여부 답(확인 중) · PMT 11 현장 확인(HV `#11-11` · 베이스 · 단자 · 케이블 · 광결합) |
+| 세션 | 12-29 11:37 경 로테이션 뒤 `dq_runqa` 가 왔는지 · 18:00 뒤 첫 실제 1 차 진단 · Apps Script 설치 뒤 J2 가 바뀌는지 |
+| 후속(막지 않음) | 상태 화면 '확정' 표시 · f_dist 사유 문구 · `qa_t` 첫 배포 공백 메우기 · `daq-notify.sh --dry-run` 의 event 줄 · `--no-mail` 시험 호출의 중복 막기 줄 · triage 플레이북(SADC 묶음 읽기) + dq 사건 규칙 · extwatch 검토 참고 넷 · `tests/extwatch.test.sh` 의 HOME 격리 · 강제 다시 뽑기 옵션 · 기준선만 따로 승인하는 `--part` |
+| 제안 단계 | 시간에 따라 갱신되는 모니터링 페이지(수집 시간 · 타겟 평균 파형 · 판 검출기 이벤트율) -- 예시 그림 갤러리만 있고(비공개) 운영에는 아무것도 설치하지 않았다. 사용자 선택 대기 |
+
+**⑩ 18 시대 관찰** : 첫 실제 1 차 진단은 18:00 경 PMT 33 6 시간 재알림 뒤에 돌 것으로 본다(추정 : 실제 dq 알림은 상세 파일의 '열쇠 :' 줄로 열쇠 `dq_alarm|S:P33:s_off50` 를 만들어 시험 호출의 `dq_alarm|run4503` 와 다르다). 관찰은 사실 파일 §10.5 에 아직 없다 -- 관찰 대기(추정).
+
+
 ### 2026-12-27 — Hermes 인수인계 반영(자료 품질 감시 개선 · 현장 작업 기록 · 알림 1 차 진단, 배포 전) · 메인 검출기 분석 마감(10 단계, 사용자 결정 둘) · 분석 덱 세 벌(과정편 · 주요사항편 · 수집·감시 발생 사항) · 기대 관측 IBD 3~7 MeV 창 몫 표기 0.582 · 자료 품질 감시(dqwatch) · 감시의 감시 배포 · PMT A 시작 시각 정정(06-14 14:36) · PMT 33 재발 시점 정정(12-13)
 
 #### 11.263 ★★ 12-27 20:5x~12-28 00:1x : Hermes 인수인계를 모니터링 설계에 반영 -- 자료 품질 감시 개선 · 현장 작업 기록 · 알림 1 차 진단 세 갈래와 통합 가지, 소급 시험 결과 (★ 배포 전 -- 코드는 worktree 에만 있고 운영은 413632a 그대로, 사용자 승인 대기) (사용자 요청 12-27, 코드 갈래 18 · 19 · 20 회째)
@@ -1220,6 +1333,8 @@ https://docs.google.com/spreadsheets/d/1-8wPIg-Q-DpgsyBeSiwHezxM6QlcqhZ3qspAFGus
 - **정정 넷**(본문 문장은 그대로 두고 자리에 붙임) : ⑤ Type B 17 + Type A 2 · ③ 표 통합 행 HEAD `8de2c98` · 22 스위트 실패 0 · 검토 2 라운드 승인 · ⑦ 덱 Version 22 · ⑨ 배포 순서는 위 정본.
 - 별건(12-28 새벽 사용자 요청, 제안 단계) : 정상 현황과 문제 사건을 매일 · 매주 그림으로 보는 '수집 일지' 화면 -- 만든 것 없음.
 - **결정 대기** : 배포 승인(A) · 기준 재승인 '확정' 표기와 넓어지는 열쇠 19 개 수용(B) · 1 차 진단 켜기(C) · 배포 기록 한 줄(D) · PC 밖 감시 장치 · PMT 11 현장 확인 · PMT A 신호선 작업(사용자가 확인 중). 전부 **승인 대기**다.
+
+★ 12-28 : 배포 완료 → §11.264.
 
 #### 11.262 ★★★ 12-27 04:2x~07:45 : PMT A 파형 일그러짐을 195 일 몰랐던 원인과 대책 — 자료 품질 감시(dqwatch) · 감시의 감시(운영 표식 · 재부팅/정지 알림) 구축·배포 · PMT A 시작 시각 정정(06-14 14:36) · PMT 33 재발 시점 정정(12-13 아침) (사용자 요청 12-27, 코드 갈래 16 · 17 회째)
 
@@ -8369,6 +8484,12 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
 
 **세션을 새로 열면 §0.0 다음에 이 절만 읽으면 된다.**
 
+**★ 2026-12-28 17:1x 기준** (§11.264. 05:1x 블록 아래는 직전 기록)
+- 수집 : **run 4503** 정상(17:06 sub 327, ar 19.5 Hz 안팎, 감시자 health OK, 다음 교체 12-29 11:37 경). 수집 무접촉.
+- ✅ **배포 완료** : 운영 2f3caca(12:20:41) → bebe8af(13:36:10), 기준 276 개 전부 확정(넓어진 열쇠 19 = 미리 보인 목록), `triage_enable = 1`, 현장 작업 기록 세 줄, PC 밖 감시 PC 쪽 가동(cron `2-59/5`, seq 41 까지 OK). 이 기록 커밋의 운영 pull 은 §11.264 보고.
+- 알림 중 : `S:P33:s_off50`(12-26 11:36 부터 ×8.3, 접지 않음) · 경고 : `S:P11:s_tag_med`(−13.9 % (산술), PMT 11 실제 감소). 12-29 확인할 것 : 로테이션 뒤 `dq_runqa` 메일(run 열 4504 한 줄 덕).
+- 결정 대기 : 아래 표(구글 Apps Script 1 회 설치 · PMT 33 케이블 · PMT A 신호선 · PMT 11 현장 · 모니터링 페이지 제안 등).
+
 **★ 2026-12-28 05:1x 기준** (§11.263 이어서. 아래 00:1x 블록은 직전 기록)
 - 수집 : **run 4502** 정상(05:05 sub 1048, 다음 교체 12-28 11:35 경). 수집 무접촉. 운영에서 바뀐 것 없음(12-27 21:08 `on_watchdog_stale = both` 뒤로).
 - ★ **여전히 배포 전, 사용자 승인 대기** : 통합 가지 `dq-integration`(`~/DAQ/work-integ`) HEAD `8de2c98`, 22 스위트 실패 0 + websummary 23/23, **검토 2 라운드 승인**, 운영 폴더 사본에서 배포 절차 사전 연습 통과(알림 · 메일 큐 · crontab 무변화). work-web main = origin/main = 운영 = `5266526`(병합은 `--no-ff`). 배포 순서 정본 `/Data_ssd/LOG/harness/20261228_orchestrator_dq-deploy-plan.md`. 덱 Version 22.
@@ -8518,6 +8639,7 @@ g() { local rp=$1; local base="TCB_${rp}.log"; } ->  base = 'TCB_004241.log'
            옛 하드 26 장 라벨·시트 (§11.187~188, docs/BACKUP-DISKS.md). 시트 자동 등재 cron 37분 (§11.184). 독 이탈 이력 (§11.180)
 감시       ★ faultwatch 는 12-25 08:47 부터 수정본(알람 fd 상속 수정, 1d8b0ce, 잠금 30 분 막힘이면 faultwatch_stuck) — 12-24 22:50~12-25 08:30 정지 뒤 복구, 정상 회차 중 (§11.251). 이하 직전 — ★ faultwatch (12-08 16:03 cron `*/10`, `scripts/faultwatch.sh`, 상태·표 `/Data_ssd/LOG/faultwatch/`, 알림 trigger_fault 는 전문가+책임자 · faultwatch_stuck 은 책임자만, 알림만 하고 자동 복구는 없음, §11.247)
 감시       ★ dqwatch (12-27 07:30 cron `*/5` + 09:07 `--digest` 요약, `scripts/dqwatch.sh --status`, 작업 폴더 `/Data_ssd/LOG/dqwatch/`, 기준은 run 4483 · 4230 로 잠정, 알림은 책임자만 7 일 시운전 -- 지금 알림 중 PMT 33 한 열쇠) · 감시의 감시 (12-27 06:34 운영 표식 · 표식 폴더 `/Data_ssd/LOG/watchdog/`, `chainwatch.sh --status` 의 '감시의 감시' 표 열한 줄 정상)
+감시       ★ 12-28 배포 : dqwatch 개선판(기준 276 개 확정) · 현장 작업 기록 `scripts/fieldlog.sh` · 알림 1 차 진단 `scripts/triage.sh`(`triage_enable = 1`) · PC 밖 감시 `scripts/extwatch.sh`(cron `2-59/5`, 구글 쪽 Apps Script 는 사용자 설치 대기) (§11.264)
 감시       ★ 12-27 21:08 부터 `watchdog_stale` 이 소리 알람까지(운영 `on_watchdog_stale = both`, §11.263). 새 감시 코드(자료 품질 개선 · 현장 작업 기록 · 1 차 진단)는 배포 전 -- 운영 dqwatch 는 아직 413632a 판
 감시       동굴 대 야외 자동 재비교 v3 `/Data_ssd/LOG/cave-20261203/v3/wait-and-compare3.sh` (pid 1854973, 4474 6 h · 12 h · 런 끝 +30 분, swap 0, 12-08 23:41 종료; v2 는 폐기 런 기준이라 무효) · 재생 도구 `replay/cave-replay.sh <런> [--upto N]` (§11.245) · 배열 지표 (판1+판2)&판11 / 판11 AND — 정상 ≈ 0.155, 틀어진 뒤 0.124~0.128, `/Data_ssd/LOG/wind-20261130/wind-count2.sh` (§11.243) · PMT 18·33 시간별 MPV (`/Data_ssd/LOG/mpvwatch/mpvwatch.sh`, cron :22, 0.85 배 2 h → 책임자 메일, `--status`, §11.242) · veto-check-4457 (`/Data_ssd/LOG/veto-check-4457.sh`, 비교 4455 · 4454, §11.236) · 시트 원장 `/Data_ssd/LOG/sheetledger` (`python3 tools/sheetlog/sheet_ledger.py --status`, §11.231) · chainwatch cron 5분 (런 교체 rotate/resumed 메일 포함, §11.172) · sheetlog 매시 07분 (시트 그리드 자동 확장) · mailq-send 5분
            · 11-16 : veto-check-4454.sh (PRD 12 개 뒤 veto-history, 비교 4417·4453, §11.235)
@@ -8546,10 +8668,14 @@ tail -2 /Data_ssd/LOG/reprocess-old42-{A,B}.log
 ssh store 'ps -eo pid,lstart,args | grep -E "data_backup|storage-backup" | grep -v grep'
 ssh store 'tail -c 400 ~/sykim/backup_log/code9.log | tr "\r" "\n" | tail -3'
 scripts/dqwatch.sh --status           # 자료 품질 감시 (마지막 회차 · 알림 중 · 런 QA · 잠정 기준 · 판정 못 함, cron */5, §11.262)
+scripts/extwatch.sh --status          # PC 밖 감시 (마지막 성공 · 연속 실패 · 구글 쪽 확인 N 분, 망에 안 닿음, §11.264)
+scripts/triage.sh --status            # 알림 1 차 진단 (켜짐 · 상한 · 지난 24 시간 호출, §11.264)
+scripts/fieldlog.sh list --last 5     # 현장 작업 기록 (§11.264)
 tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cron 미설치라도 읽힌다)
 ```
 
 **최근에 크게 바뀐 것 열** (자세한 것은 각 절)
+§11.264         ★★★ 12-28 : 승인 → 통합 가지 배포 두 번(운영 2f3caca · bebe8af) · 기준 276 개 전부 확정(넓어진 열쇠 19 개 = 미리 보인 목록) · 1 차 진단 켬(23 시간 중복 막기, 시험 호출 0.168 달러) · 현장 작업 기록 세 줄(run 4504 표시는 오케스트레이터 판단) · PC 밖 감시 extwatch PC 쪽 가동(구글 쪽 Apps Script 는 사용자 1 회 설치) · 하네스 스킬 반영 · 교훈 : 배포도 개입이다
 §11.263 이어서  ★ 12-28 05:1x : 통합 가지 검토 2 라운드 승인(HEAD 8de2c98, 22 스위트 실패 0) · 운영 폴더 사본에서 배포 절차 사전 연습(seed 한 번 18 분 11 초 · 200 서브런 조각 셋 약 6 분씩, 지문 바이트 동일) · 고친 배포 순서(--no-ff · 옛 지문을 옆으로 · seed 조각) · 넓어지는 열쇠 19 = Type B 17 + Type A 2 · 덱 Version 22. ★ 여전히 배포 전, 승인 대기
 §11.263         ★★ 12-28 00:1x : Hermes 인수인계 반영 -- 자료 품질 감시 개선(f_dist · 기준 통일 · 흩어짐 바닥 · 런 QA) · 현장 작업 기록 · 알림 1 차 진단 · 통합 가지, **전부 배포 전**. 소급 시험 : 6 사건 중 5 는 운영 판도 같은 시각, 정상 흔들림 메일 9 통 → 0, DRAM 0/8 34 런 일치. 운영 변경은 watchdog_stale 소리 알람 하나(21:08)
 §11.262         ★★★ 12-27 : PMT A 일그러짐 195 일 방치의 원인과 대책 -- 자료 품질 감시 dqwatch(지표 31 개, 기준은 승인한 것만, 새 런 QA, cron */5 + 09:07) · 감시의 감시(성공 표식 · 메일 정체 소리 · 운영 표식 · host_rebooted · daq_idle) 배포(c716889 · 59fb8e8 · bd8cb3c). 정정 둘 : PMT A 일그러짐은 06-14 14:36:41 에 처음(전수 훑기 5,658 서브런, M4 16,573 서브런 전부 일그러짐), PMT 33 재발은 12-13 아침(12-19 아님, 지금도 33~50 %). 05:04 검토 probe 가 실험실 알람을 실제로 울린 사고 -> 격리 규칙
@@ -8733,14 +8859,18 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 
 | 무엇 | 왜 | 어디에 |
 |---|---|---|
+| **구글 Apps Script 1 회 설치 (사용자)** | PC 밖 감시의 구글 쪽. `docs/EXTWATCH.md` §3 : 시트 → 확장 프로그램 → Apps Script → `tools/extwatch/heartbeat_watch.gs` 붙여넣기 → 저장 → `setup` 실행 → 동의 화면 항목 전부 선택. 뒤에 `scripts/extwatch.sh --status` 의 '구글 쪽 확인 N 분' 으로 확인. 그 전엔 '한 번도 못 봤다' | §11.264 ⑤ |
+| **12-29 로테이션 뒤 `dq_runqa` 메일이 왔는지 (세션)** | run 열 4504 한 줄 덕에 11:37 경 로테이션 약 45 분 뒤 책임자에게 한 통 올 것(추정). 안 오면 `state.json` 의 `qa_t` · `scripts/fieldlog.sh list` 확인 | §11.264 ④ |
+| **PMT 33 케이블 재체결 뒤 `scripts/fieldlog.sh add --kind cable --what '…'` (사용자 · 현장)** | 안 남기면 그 뒤 첫 런이 '개입 뒤 첫 런' 으로 보고되지 않는다(자동 줄은 5 분 회차 사이에 끝난 짧은 손 작업을 못 잡는다) | §11.264 ④ |
+| **시간에 따라 갱신되는 모니터링 페이지 (사용자 선택 대기)** | 수집 시간 · 타겟 평균 파형 · 판 검출기 이벤트율. 설계 제안 단계, 운영에 설치한 것 없음. 예시 갤러리(비공개) https://claude.ai/artifact/UsTab6p3V35KKvA37TJedP | §11.264 ⑨ |
 | **PMT 33 자료 품질 알림 -- 사용자 결정 12-27 : 접지 않는다 (케이블 재체결은 이번 주 중)** | 6 시간 재알림이 책임자에게 계속 간다(12-28 00:00:03 rc 0). 재체결 뒤 해소 메일이 자동으로 간다. 접으려면 `scripts/dqwatch.sh --ack S:P33:s_off50 --until <날짜> --reason '…'` (사용자 지시 있을 때만) | §11.263 |
-| **dqwatch 기준 확정 -- 사용자 결정 12-27 : 확정한다, 표시는 배포 때** | 새 판은 기준 계산법이 바뀌므로 배포 때 같은 두 구간(run 4483 서브런 0~1439 · run 4230 서브런 0~599, FADC 는 새 추출기로 다시 뽑아)을 새 판으로 다시 승인하며 `--confirmed` 로 찍는다. 지금 운영 기준 파일은 `blessed` 그대로. 정의 · 예시는 덱 | §11.263 |
+| ✅ **dqwatch 기준 확정 -- 12-28 13:06 전부 confirmed (276 개)** | 새 판은 기준 계산법이 바뀌므로 배포 때 같은 두 구간(run 4483 서브런 0~1439 · run 4230 서브런 0~599, FADC 는 새 추출기로 다시 뽑아)을 새 판으로 다시 승인하며 `--confirmed` 로 찍는다. 지금 운영 기준 파일은 `blessed` 그대로. 정의 · 예시는 덱 | §11.263 |
 | **자료 품질 알림(dq_*) 수신자 -- 사용자 결정 12-27 : 책임자에게만 그대로 유지** | `mail_expert_events` 에 없음 = 책임자만. `host_rebooted` · `daq_idle` 만 전문가 목록 + 책임자 | §11.263 |
 | **PMT A(ch0) 신호선에 06-14 14:36 · 16:04 · 19:40 무렵 무엇을 연결했다 뗐는지, 지금도 붙어 있는지 (사용자 답 -- 사용자가 확인 중, 대기)** | 일그러짐의 시작과 두 번의 사라짐 시각. 시트 · DB 어디에도 PMT A 신호선 작업은 적혀 있지 않다. FADC 입력에서 A · B 케이블을 맞바꿔 가르는 것은 검출기를 다시 쓸 때. (인수인계 문서에 적힌 '직접 만진 적 없음 · booth 작업자 전원 재부팅 가능성' 은 Hermes 파일이 출처이고 이 세션이 직접 들은 것이 아니다) | §11.262 ② · §11.263 |
-| **PC 밖에서 보는 장치(구글 시트 + Apps Script)를 만들지 (사용자 결정 -- 12-27 설명 전달, 승인 대기)** | PC 꺼짐 · 망 단절 · 메일 고장은 지금 감시가 못 알린다. 하드웨어 추가 없이 가능, 계정 승인은 처음 한 번. 만든 것 없음. 바깥에서 읽을 PC 쪽 요약 파일 `summary.txt` 는 갈래 B(배포 전) | §11.262 · §11.263 · §6 |
+| ✅ **PC 밖에서 보는 장치 -- 12-28 승인, PC 쪽 가동(구글 쪽은 위 첫 행)** | PC 꺼짐 · 망 단절 · 메일 고장은 지금 감시가 못 알린다. 하드웨어 추가 없이 가능, 계정 승인은 처음 한 번. 만든 것 없음. 바깥에서 읽을 PC 쪽 요약 파일 `summary.txt` 는 갈래 B(배포 전) | §11.262 · §11.263 · §6 |
 | ✅ **`watchdog_stale` 소리 알람 -- 12-27 21:08 적용** | 운영 `on_watchdog_stale = mail → both`(백업 `config/notify.params.bak-20261227-wdsound`). 되돌리려면 그 줄을 mail 로 | §11.263 |
-| **알림 때 자동 1 차 진단 -- 구현 · 검토 끝, 켜기는 배포 승인 뒤 (사용자 결정 7 : 붙인다)** | 기본 꺼짐 `triage_enable = 0`, 호출당 비용 상한 0.50 달러, 책임자만. 트리거 고장 자동 재초기화 · HV 읽기 전용 감시는 선택하지 않음(그대로 결정 대기) | §11.263 |
-| **★ Hermes 인수인계 반영 배포 승인 (사용자, 검토 2 라운드 승인 · 사전 연습 통과 -- 승인 대기)** | 병합(`--no-ff`) · push · 운영 pull → 기준 재승인(`--confirmed`, seed 는 200 서브런 조각) → (승인 시) 1 차 진단 켜기 → (승인 시) 배포 기록 한 줄. 순서 정본 `/Data_ssd/LOG/harness/20261228_orchestrator_dq-deploy-plan.md`, 확인은 §11.263 이어서. 넓어지는 열쇠 19 개(P17 `s_tag_med` 0.12 → 0.536 등)를 받아들일지 먼저 확인 | §11.263 |
+| ✅ **알림 때 자동 1 차 진단 -- 12-28 13:24 켬 (사용자 결정 7 : 붙인다)** | 기본 꺼짐 `triage_enable = 0`, 호출당 비용 상한 0.50 달러, 책임자만. 트리거 고장 자동 재초기화 · HV 읽기 전용 감시는 선택하지 않음(그대로 결정 대기) | §11.263 |
+| ✅ **Hermes 인수인계 반영 배포 -- 12-28 승인 · 12:20 운영 pull (2f3caca)** | 병합(`--no-ff`) · push · 운영 pull → 기준 재승인(`--confirmed`, seed 는 200 서브런 조각) → (승인 시) 1 차 진단 켜기 → (승인 시) 배포 기록 한 줄. 순서 정본 `/Data_ssd/LOG/harness/20261228_orchestrator_dq-deploy-plan.md`, 확인은 §11.263 이어서. 넓어지는 열쇠 19 개(P17 `s_tag_med` 0.12 → 0.536 등)를 받아들일지 먼저 확인 | §11.263 |
 | **PMT 11(판 11) 현장 확인 (사용자)** | HV 채널 `#11-11` 전압 · 전류 기록 · 베이스 · 신호 단자 · 케이블 · 광결합. 직선이면 1 월 첫째~둘째 주에 알림 폭(산술) | §11.263 ⑧ |
 | **PMT B 단독 PSD 를 후보 컷으로 쓸지 (사용자 결정)** | 다중 중성자 prompt 에서 γ 손실 2.7 % 에 47 %(합 t20 은 2.0 % 에 12.2 %). 단 3~5.9 MeV · X1 에서는 쌍의 7.0 ± 1.2 % 가 걸림(이른 쌍 8.3 ± 2.0 %, γ 자체 2.7 %), 5.9~7 MeV 는 28.4 ± 4.2 %, 긴 성분에는 안 듣는다 | §11.260 |
 | ✅ (12-27 사용자 결정 : 진행하지 않음, 10 단계에서 마감, §11.261) **다음 진단(PSD 로 가른 dt 맞춤 정식 표 · 전하 균형 컷 · 메아리 가림 정의별 신호 효율)을 진행할지 (사용자 결정)** | 판정은 바뀌지 않을 것으로 본다(후보를 다 합친 어림 약 1.0σ/99.4 일, 산술 · 추정). 시작하지 않았다 | §11.260 |
@@ -8896,6 +9026,8 @@ tools/monitor/websummary.sh --status    # 웹 서머리 게이트·last_run (cro
 23 검토 · 시험 probe 는 격리 사본 + 기록기에서만 -- 가짜를 넘기기 전에 옵션 이름을 소스에서 확인하고, 기록기는 --dry-run · --status 를 원본으로 넘길 것 (05:04 실험실 알람 사고, §11.262 ⑧)
 24 운영 표식(/Data/LOG/ops-repo.path)이 가리키는 저장소가 아닌 곳에서는 알람이 안 울리고 메일이 rc 7 이다 -- 작업 클론에서 메일이 안 나가는 것은 정상, 세션 메일은 운영 디렉터리에서 (§11.262)
 25 추출기를 바꾼 뒤 같은 구간을 다시 승인할 때는 옛 지문(`fp/<런>.tsv` · `wf/<런>`)을 옆으로 옮긴 뒤 `--seed` -- 안 옮기면 이미 있는 묶음을 건너뛰어 옛 표본이 그대로 남는다. seed 는 잠금을 쥐므로 200 서브런 조각으로, cron 5 분 회차 직후에 (§11.263 이어서)
+26 운영 pull 도 개입이다 -- 새 코드가 옛 코드가 쓴 상태를 이어받는 첫 자리(첫 런 QA 의 `qa_t` 등)를 본 뒤에 끝낸다. 지킬 시각 : 5 분 회차 경계 · 분 끝자리 2 · 7(extwatch) · 로테이션 ±10 분 (§11.264)
+27 `--install-cron` 을 부르는 시험은 HOME 도 격리한다 -- 안 하면 홈에 1 바이트 `crontab.bak-*` 가 쌓인다(37 개). git 이력을 읽는 시험은 `git archive` 사본이 아니라 clone 에서 (§11.264)
 ```
 
 ### 2026-08-28 — `/backup_hdd` 를 되살리고, 시트 등재를 자동화했다
