@@ -136,6 +136,16 @@ check "다음 회차 (알림 rc 0) : 다시 보내고 그때 표식" '[ "$(nev e
 EXTWATCH_NOW=$((NOW0+2500)) run
 check "그 뒤 더 안 보냄" '[ "$(nev extwatch_push_fail)" = 2 ]'
 check ".detail 파일이 안 남는다" '! ls "$T/x"/.detail.* >/dev/null 2>&1'
+reset; setfail "ConnectionError"; NOW0=$(date +%s); EXTWATCH_NOW=$NOW0 run
+EXTWATCH_NOW=$((NOW0+1900)) run --no-notify
+check "--no-notify 회차 (실패 31 분) : 알림기 호출 0 · 표식 없음 · 로그에 생략" '[ ! -s "$CALLS" ] && ! grep -q "^fail_notified=" "$T/x/state" && grep -qF "알림 생략(--no-notify) extwatch_push_fail" "$T/x/extwatch.log"'
+EXTWATCH_NOW=$((NOW0+2200)) run
+check "다음 notify 회차 : push_fail 1 통 · 그때 표식" '[ "$(nev extwatch_push_fail)" = 1 ] && grep -q "^fail_notified=1$" "$T/x/state"'
+reset; setcell J2 5; NOW0=$(date +%s); EXTWATCH_NOW=$NOW0 run
+EXTWATCH_NOW=$((NOW0+2460)) run --no-notify
+check "--no-notify 회차 (gs 41 분) : 호출 0 · gs_stale_active 없음" '[ ! -s "$CALLS" ] && ! grep -q "^gs_stale_active=1$" "$T/x/state"'
+EXTWATCH_NOW=$((NOW0+2760)) run
+check "다음 notify 회차 : gs_stale 1 통" '[ "$(nev extwatch_gs_stale)" = 1 ] && grep -q "^gs_stale_active=1$" "$T/x/state"'
 reset; setcell J2 5; NOW0=$(date +%s); EXTWATCH_NOW=$NOW0 run
 NOTIFY_RC=7 EXTWATCH_NOW=$((NOW0+2460)) run
 check "gs_stale 알림 실패 : gs_stale_active 안 남김" '[ "$(nev extwatch_gs_stale)" = 1 ] && ! grep -q "^gs_stale_active=1$" "$T/x/state"'
@@ -263,14 +273,15 @@ R.cells = JSON.stringify(r2.cells);
 // 하루 메일 상한 : 대신 전하기가 10 분마다 켜졌다 꺼짐 (매 확인 1 통) -- 하루(KST)에 20 통에서 멎고 다음 날 되살아난다
 (function () {
   var p = {}, day1 = 0, note = '', after = 0, day2 = 0, st = [];
-  var d0 = Date.UTC(2026, 11, 28, 0, 0, 0) - 9 * H;     // 2026-12-28 00:00 KST
-  for (var i = 0; i < 40; i++) {                           // 00:00 ~ 06:30 KST
-    var r = decide(d0 + i * 10 * M, row(String(100 + i), i % 2 ? 'ok' : 'blocked:auth'), p, cfg); p = r.props;
+  //  ★ KST 로는 날짜가 바뀌고 UTC 로는 같은 날인 쌍 : 12-27 17:00~23:30 KST (UTC 08:00~14:30) 다음에 12-28 00:30 KST (UTC 12-27 15:30)
+  var d0 = Date.UTC(2026, 11, 28, 0, 0, 0) - 9 * H;     // 2026-12-28 00:00 KST = 12-27 15:00 UTC
+  for (var i = 0; i < 40; i++) {                           // 12-27 17:00 ~ 23:30 KST
+    var r = decide(d0 - 7 * H + i * 10 * M, row(String(100 + i), i % 2 ? 'ok' : 'blocked:auth'), p, cfg); p = r.props;
     day1 += r.mails.length; if (day1 === 20 && r.mails.length && !note) note = r.mails[0].body;
     if (i >= 25) after += r.mails.length; st.push(r.cells[2]);
   }
-  for (var j = 0; j < 4; j++) {                            // 다음 날 00:00 KST 부터
-    var r2 = decide(d0 + 24 * H + j * 10 * M, row(String(500 + j), j % 2 ? 'ok' : 'blocked:auth'), p, cfg); p = r2.props;
+  for (var j = 0; j < 4; j++) {                            // 다음 날(KST) 00:30 부터 -- UTC 로는 아직 같은 날
+    var r2 = decide(d0 + 30 * M + j * 10 * M, row(String(500 + j), j % 2 ? 'ok' : 'blocked:auth'), p, cfg); p = r2.props;
     day2 += r2.mails.length;
   }
   R.cap = day1 + '|' + (note.indexOf('오늘은 더 보내지 않습니다') >= 0 && note.indexOf('L2') >= 0 ? 'note' : 'nonote') + '|' + after + '|' + day2 + '|' + st[39];
