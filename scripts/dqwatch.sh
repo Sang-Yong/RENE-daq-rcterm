@@ -12,7 +12,9 @@
 #     dqwatch.sh --dry-run            회차를 계산만 한다. 상태 · 표 · 알림 무접촉 (임시 사본에서 돈다)
 #     dqwatch.sh --no-notify          회차는 그대로, 알림만 로그로 대신한다
 #     dqwatch.sh --digest             일일 요약 (dq_digest, cron 09:07 -- */5 회차와 겹치지 않게. 잠금은 최대 10 분 기다린다)
-#     dqwatch.sh --bless --run R --from S --to E --part fadc|sadc|glob|cfg|all --reason "…"   기준 승인 (bless.log 에 남는다)
+#     dqwatch.sh --bless --run R --from S --to E --part fadc|sadc|glob|cfg|all|ped --reason "…" [--confirmed]
+#                                     기준 승인 (bless.log 에 남는다). --confirmed 면 기준 상태를 confirmed(확정)로
+#                                     ped = 그 런 TCB 로그의 런 시작 pedestal 만 (지문 없이 된다). ★ glob · all 도 pedestal 을 같이 다시 승인한다
 #     dqwatch.sh --ack <열쇠> --until YYYY-MM-DD --reason "…"     알려진 문제를 접어 둔다 (메일만 멈춘다)
 #     dqwatch.sh --unack <열쇠>
 #     dqwatch.sh --replay --run R [--from S] [--to E] --out DIR [--group N]
@@ -20,6 +22,8 @@
 #     dqwatch.sh --seed --run R [--from S --to E] [--group N]
 #                                     기준 승인(bless) 전에 지난 런의 지문만 운영 작업 폴더에 뽑는다
 #                                     (판정 · 사건 · 상태 무변경, 이미 있는 묶음은 건너뜀, 지금 판정 중인 런은 거부)
+#     dqwatch.sh --daqscan --from R1 --to R2
+#                                     읽기 전용 : 런 범위의 TCB 로그에서 DRAM 정렬 · USB 오류 · 런 시작 pedestal 표
 #     dqwatch.sh --install-cron       운영 디렉터리에서만. '*/5' 회차 + '7 9 * * *' 요약
 #
 #  ★ 죽지 않는다. 종료코드는 언제나 0. 알림을 부를 때는 잠금 fd 9 를 닫는다 (12-24 faultwatch 사고).
@@ -47,7 +51,7 @@ OPS_DIR=${DQWATCH_OPS_DIR:-/home/frontend/DAQ/RENE-daq-rcterm}
 
 DQDIR=/Data_ssd/LOG/dqwatch
 LAG=2; MAXGROUPS=60; NMAXF=20000; RATE_GROUP_HZ=200; GROUP_LOW=10; PRD_AGE=180; GAP_SKIP=30
-NOPROG_MAX=6; LOCK_STUCK_MIN=30; VMEM_KB=6000000
+NOPROG_MAX=6; LOCK_STUCK_MIN=30; VMEM_KB=6000000; FDIST_CUT=0.45; WF_CHUNKS=50
 CONFIG_DIRS="/Data_ssd/CONFIG:/data/CONFIG:/scratch/CONFIG"
 RAW_ROOTS="/Data_ssd/RAW:/data/RAW:/scratch/RAW"
 TCBLOG_DIRS="/Data_ssd/LOG:/scratch/DAQ_LOG/RAW_log"
@@ -73,6 +77,8 @@ load_params() {
          dqwatch_noprog_max)     NOPROG_MAX=$v ;;
          dqwatch_lock_stuck_min) LOCK_STUCK_MIN=$v ;;
          dqwatch_vmem_kb)        VMEM_KB=$v ;;
+         dqwatch_fdist_cut)      FDIST_CUT=$v ;;
+         dqwatch_wf_chunks)      WF_CHUNKS=$v ;;
          dqwatch_config_dirs)    CONFIG_DIRS=$v ;;
          dqwatch_raw_roots)      RAW_ROOTS=$v ;;
          *) : ;;
@@ -84,11 +90,15 @@ load_params "$PARAMS"
 [ -n "${DQWATCH_CONFIG_DIRS:-}" ] && CONFIG_DIRS=$DQWATCH_CONFIG_DIRS
 [ -n "${DQWATCH_RAW_ROOTS:-}" ] && RAW_ROOTS=$DQWATCH_RAW_ROOTS
 [ -n "${DQWATCH_TCBLOG_DIRS:-}" ] && TCBLOG_DIRS=$DQWATCH_TCBLOG_DIRS
+[ -n "${DQWATCH_FDIST_CUT:-}" ] && FDIST_CUT=$DQWATCH_FDIST_CUT
+printf '%s' "$FDIST_CUT" | grep -qE '^0?\.[0-9]+$' || FDIST_CUT=0.45
+[ -n "${DQWATCH_WF_CHUNKS:-}" ] && WF_CHUNKS=$DQWATCH_WF_CHUNKS
+printf "%s" "$WF_CHUNKS" | grep -qE "^[1-9][0-9]*$" || WF_CHUNKS=50
 
 need() {
    if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#--}" != "$2" ]; then echo "옵션 $1 에 값이 필요하다" >&2; exit 0; fi
 }
-MODE=cron; DRY=0; NONOTIFY=0; INSTALL=0; FORCE_DIR=0
+MODE=cron; DRY=0; NONOTIFY=0; INSTALL=0; FORCE_DIR=0; A_CONFIRMED=0
 A_RUN=""; A_FROM=""; A_TO=""; A_OUT=""; A_GROUP=""; A_PART=""; A_REASON=""; A_KEY=""; A_UNTIL=""
 while [ $# -gt 0 ]; do
    case "$1" in
@@ -102,8 +112,10 @@ while [ $# -gt 0 ]; do
       --until)     need "$@"; A_UNTIL=$2; shift 2 ;;
       --reason)    need "$@"; A_REASON=$2; shift 2 ;;
       --part)      need "$@"; A_PART=$2; shift 2 ;;
+      --confirmed) A_CONFIRMED=1; shift ;;
       --replay)    MODE=replay; shift ;;
       --seed)      MODE=seed; shift ;;
+      --daqscan)   MODE=daqscan; shift ;;
       --run)       need "$@"; A_RUN=$2; shift 2 ;;
       --from)      need "$@"; A_FROM=$2; shift 2 ;;
       --to)        need "$@"; A_TO=$2; shift 2 ;;
@@ -111,7 +123,7 @@ while [ $# -gt 0 ]; do
       --group)     need "$@"; A_GROUP=$2; shift 2 ;;
       --install-cron) INSTALL=1; shift ;;
       --force-dir) FORCE_DIR=1; shift ;;
-      -h|--help)   sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      -h|--help)   sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       *)           echo "모르는 옵션 : $1" >&2; exit 0 ;;
    esac
 done
@@ -250,12 +262,12 @@ extract() {     # run first last prddir group mthrsm  -> 추출기 줄
    local run=$1 f=$2 t=$3 pd=$4 g=$5 m=$6 wfd="$WORK/wf/$1" ref=""
    [ -r "$WORK/ref/wf.root" ] && ref="$WORK/ref/wf.root"
    mkdir -p "$WORK/build" "$wfd" 2>/dev/null || return 0
-   if [ -n "$EXTRACT" ]; then $EXTRACT "$run" "$f" "$t" "$pd" "$g" "$m" "$wfd" "$ref" "$NMAXF" 2> "$WORK/build/extract.log"; return 0; fi
+   if [ -n "$EXTRACT" ]; then $EXTRACT "$run" "$f" "$t" "$pd" "$g" "$m" "$wfd" "$ref" "$NMAXF" "$FDIST_CUT" "$WF_CHUNKS" 2> "$WORK/build/extract.log"; return 0; fi
    cmp -s "$MACRO" "$WORK/build/DqExtract.C" || cp -f "$MACRO" "$WORK/build/DqExtract.C" 2>/dev/null
    ( root_env; cd "$WORK/build" || exit 0
      ulimit -v "$VMEM_KB" 2>/dev/null
      nice -n 15 ionice -c2 -n7 root -l -b -q \
-        "DqExtract.C+($run,$f,$t,\"$pd\",$g,$m,\"$wfd\",\"$ref\",$NMAXF)" 2> "$WORK/build/extract.log" ) \
+        "DqExtract.C+($run,$f,$t,\"$pd\",$g,$m,\"$wfd\",\"$ref\",$NMAXF,$FDIST_CUT,$WF_CHUNKS)" 2> "$WORK/build/extract.log" ) \
      | grep -E '^(B|F|S|G|E|MISSING|ZOMBIE|NOTREE)[[:space:]]'
    return 0
 }
@@ -340,6 +352,11 @@ if [ "$MODE" = replay ]; then
 fi
 
 # ---- 상태 보기 -----------------------------------------------------------
+if [ "$MODE" = daqscan ]; then
+   is_int "${A_FROM:-x}" && is_int "${A_TO:-x}" || { echo "--daqscan 은 --from R1 --to R2 가 필요하다"; exit 0; }
+   python3 "$JUDGE" daqscan --from "$A_FROM" --to "$A_TO"
+   exit 0
+fi
 if [ "$MODE" = status ]; then
    echo "dqwatch 상태  $(date '+%F %T')   ($DQDIR)"
    if [ ! -r "$WORK/state" ]; then echo "  상태 파일 없음 -- 아직 한 번도 안 돌았다 (crontab -l 로 cron 확인)"; fi
@@ -399,9 +416,10 @@ fi
 case "$MODE" in
    bless)
       is_int "$A_RUN" && is_int "${A_FROM:-x}" && is_int "${A_TO:-x}" && [ -n "$A_PART" ] && [ -n "$A_REASON" ] \
-         || { echo "--bless 는 --run R --from S --to E --part fadc|sadc|glob|cfg|all --reason \"…\" 가 필요하다"; exit 0; }
+         || { echo "--bless 는 --run R --from S --to E --part fadc|sadc|glob|cfg|all|ped --reason \"…\" 가 필요하다"; exit 0; }
       [ -r "$WORK/runinfo/$A_RUN.env" ] || write_runinfo "$A_RUN" ""
-      judge bless --run "$A_RUN" --from "$A_FROM" --to "$A_TO" --part "$A_PART" --reason "$A_REASON"
+      if [ "$A_CONFIRMED" -eq 1 ]; then judge bless --run "$A_RUN" --from "$A_FROM" --to "$A_TO" --part "$A_PART" --reason "$A_REASON" --status confirmed
+      else judge bless --run "$A_RUN" --from "$A_FROM" --to "$A_TO" --part "$A_PART" --reason "$A_REASON"; fi
       if [ "$A_PART" = fadc ] || [ "$A_PART" = all ]; then
          G=$(ri_get "$A_RUN" group); is_int "$G" || G=1
          lst="$WORK/build/wflist.$$"; mkdir -p "$WORK/build" "$WORK/ref"

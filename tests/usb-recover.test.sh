@@ -12,6 +12,9 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 chk() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+#  ★ 현장 작업 기록(fieldlog)을 운영 자리(/Data_ssd/LOG/fieldlog)에 남기지 않는다 (2026-12-27)
+export FIELDLOG_FILE=$T/fieldlog.tsv FIELDLOG_HB=$T/fl.hb FIELDLOG_PARAMS=$T/none.params
+printf 'run=4424\n' > "$T/fl.hb"
 
 mkdir -p "$T/bin"
 # ---- 가짜 실행 파일 (전부 $T/seq 에 흔적을 남긴다) ----
@@ -28,13 +31,14 @@ EOF
 cat > "$T/bin/pdu" <<EOF
 #!/usr/bin/env bash
 echo "PDU \$*" >> "$T/seq"
+echo "\${PDU_POWER_NO_FIELDLOG:-unset}" > "$T/pdu_env"
 rc=\$(cat "$T/pdu_rc" 2>/dev/null || echo 0)
 [ "\$rc" = 0 ] && [ ! -f "$T/stay_missing" ] && : > "$T/missing"
 exit \$rc
 EOF
 cat > "$T/bin/notice" <<EOF
 #!/usr/bin/env bash
-echo NOTICE >> "$T/seq"; exit \$(cat "$T/notice_rc" 2>/dev/null || echo 0)
+echo NOTICE >> "$T/seq"; echo "\${NOTICE_NO_FIELDLOG:-unset}" > "$T/notice_env"; exit \$(cat "$T/notice_rc" 2>/dev/null || echo 0)
 EOF
 cat > "$T/bin/notify" <<EOF
 #!/usr/bin/env bash
@@ -88,6 +92,7 @@ reset() {
    rm -rf "$T/daqlog" "$T/arch" "$T/logdir" "$T/raw"
    mkdir -p "$T/daqlog" "$T/arch/RAW_log" "$T/logdir" "$T/raw/RAW" "$T/raw/CONFIG"
    : > "$T/seq"; : > "$T/busy"; echo 0 > "$T/ports"; : > "$T/missing"; : > "$T/dmesg"; : > "$T/scen"
+   rm -f "$FIELDLOG_FILE" "$T/pdu_env" "$T/notice_env"
    rm -f "$T/rcn" "$T/pdu_rc" "$T/notice_rc" "$T/power.state" "$T/stuck" "$T/stay_missing"
    printf 'recover_enable = 1\n' > "$T/params"
 }
@@ -323,6 +328,34 @@ reset; power_on; printf '%s\n' "$G" > "$T/scen"; run --runs 4500
 chk "USB 근거 없으면 (옛 동작) rc 1, 확인 런 없음"           '[ "$(rc)" = 1 ] && [ "$(grep -c "^RCTERM check" "$T/seq")" = 0 ]'
 reset; power_on; printf '%s\n' "$G" > "$T/scen"; run --runs 4500 --no-events
 chk "--no-events : USB 근거 없이도 확인 런 -> 합격 rc 0"   '[ "$(rc)" = 0 ] && [ "$(grep -c "^RCTERM check" "$T/seq")" = 1 ] && grep -q "사건 0 런 연속" "$T/out"'
+
+echo "[19] 현장 작업 기록 (fieldlog) : 실제 동작만 한 줄씩 (2026-12-27)"
+fl()  { grep -v '^#' "$FIELDLOG_FILE" 2>/dev/null; }
+flk() { fl | cut -f4 | tr '\n' ' '; }
+reset; usb_case; printf '0 c 2000000 650,651 y\n0 d 2000000 650,651 n\n' > "$T/scen"; run --runs 4424
+chk "usbreset 단계 성공 : usbreset 2 줄 + recover 1 줄" '[ "$(rc)" = 0 ] && [ "$(flk)" = "usbreset usbreset recover " ]'
+chk "전부 src auto · run 4424 · 7 열" '[ "$(fl | awk -F"\t" "{ print NF, \$3, \$6 }" | sort -u)" = "7 auto 4424" ]'
+chk "usbreset 줄에 횟수 · 종료코드 · 근거" 'fl | grep -P "\tusbreset\t" | head -1 | grep -q "usb-recover : usbreset 2 회 연속 (종료코드 0,0) -- 근거 : FADC"'
+chk "recover 줄에 '복구 성공'" 'fl | grep -P "\trecover\t" | grep -q "복구 성공 : usbreset 시도 2회"'
+reset; usb_case; power_on; printf '0 c 2000000 650,651 n\n0 c 2000000 650,651 n\n0 c 2000000 650,651 n\n0 d 2000000 650,651 n\n' > "$T/scen"; run --runs 4424
+chk "전원 단계 : power · notice 한 줄씩, 순서 유지" '[ "$(rc)" = 0 ] && [ "$(flk)" = "usbreset usbreset usbreset power notice usbreset recover " ]'
+chk "power 줄 = PDU cycle 종료코드 0" 'fl | grep -P "\tpower\t" | grep -q "PDU 보드 전원 재투입 (pdu-power.sh cycle"'
+chk "pdu-power 는 자기 줄을 안 남기게 불린다 (PDU_POWER_NO_FIELDLOG=1)" '[ "$(cat "$T/pdu_env")" = 1 ]'
+chk "NOTICE 도 (NOTICE_NO_FIELDLOG=1)" '[ "$(cat "$T/notice_env")" = 1 ]'
+reset; usb_case; power_on; for i in 1 2 3 4 5 6; do echo "0 c 2000000 650,651 n"; done > "$T/scen"; run --runs 4424
+chk "실패 : 마지막 줄이 recover '복구 실패'" '[ "$(rc)" = 2 ] && fl | tail -1 | grep -P "\trecover\t" | grep -q "복구 실패"'
+reset; usb_case; power_on; echo 3 > "$T/pdu_rc"; for i in 1 2 3; do echo "0 c 2000000 650,651 n"; done > "$T/scen"; run --runs 4424
+chk "PDU cycle 실패도 power 줄 (종료코드 3)" 'fl | grep -P "\tpower\t" | grep -q "종료코드 3"'
+reset; usb_case; power_on; run --runs 4424 --dry-run
+chk "--dry-run : 0 줄" '[ -z "$(fl)" ]'
+reset; usb_case; run --diagnose --runs 4424
+chk "--diagnose : 0 줄" '[ -z "$(fl)" ]'
+reset; run --runs 4500
+chk "USB 근거 없음 (동작 없음) : 0 줄" '[ "$(rc)" = 1 ] && [ -z "$(fl)" ]'
+reset; usb_case; echo "0 d 2000000 650,651 n" > "$T/scen"; FIELDLOG_FILE=/proc/nonexistent/f.tsv run --runs 4424
+chk "기록을 못 남겨도 복구는 그대로 (rc 0 · recovered 알림)" '[ "$(rc)" = 0 ] && grep -q "^NOTIFY recovered" "$T/seq"'
+reset; usb_case; echo "0 d 2000000 650,651 n" > "$T/scen"; USBRECOVER_FIELDLOG=$T/nonexistent.sh run --runs 4424
+chk "fieldlog.sh 가 없어도 그대로" '[ "$(rc)" = 0 ]'
 
 echo "통과 $PASS / 실패 $FAIL"
 [ "$FAIL" = 0 ]

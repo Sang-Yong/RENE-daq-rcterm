@@ -54,6 +54,8 @@
 #     dq_intermittent  짧은 이상 구간(알람 1~2 창)이 24 시간에 여러 번. 책임자만
 #     dq_digest        자료 품질 일일 요약 (09:07). 책임자만. ★ 오지 않는 날은 감시가 멎은 것
 #     dqwatch_stuck    dqwatch 가 잠금 · 추출기 문제로 멎었다. 책임자만
+#     dq_runqa         개입(현장 작업 · 설정 변경 · 긴 공백 · 비정상 종료 · 재부팅) 뒤 첫 런의 런 QA 보고 -- OK 여도 보낸다.
+#                      DAQ 로그(DRAM 정렬 · USB 오류 · pedestal)가 기준과 달라도 보낸다. 책임자만, 소리 없음
 #
 #  ★ 메일이 안 나가면 버리지 않는다 (2026-11-05). /Data_ssd/LOG/MAILQ 에 mailq-send.sh 와 같은 형식으로
 #    적재하고, mailq-send(cron 5분) · netsync(망 복귀 때) 가 내보낸다. netsync 가 망 단절(net=down)이라고
@@ -111,7 +113,7 @@ declare -A ON=( [restart]=mail [stale]=mail [recovered]=mail \
                 [tail_finish]=mail [tail_finish_failed]=mail [no_events]=both \
                 [trigger_fault]=both [trigger_fault_resolved]=mail [faultwatch_stuck]=mail [watchdog_stale]=both \
                 [host_rebooted]=both [host_rebooted_hold]=mail [daq_idle]=both \
-                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail )
+                [dq_alarm]=mail [dq_resolved]=mail [dq_intermittent]=mail [dq_digest]=mail [dqwatch_stuck]=mail [dq_runqa]=mail )
 EXPERT_EVENTS="recovery_failed fatal"     # params 의 mail_expert_events 가 덮어쓴다 (없으면 no_events 도 expert, 아래)
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$NOTIFY_LOG" 2>/dev/null; }
@@ -164,6 +166,7 @@ load_params() {
          on_dq_intermittent) ON[dq_intermittent]=$v ;;
          on_dq_digest)       ON[dq_digest]=$v ;;
          on_dqwatch_stuck)   ON[dqwatch_stuck]=$v ;;
+         on_dq_runqa)        ON[dq_runqa]=$v ;;
          mail_queue)         NOTIFY_MAILQ=$v ;;
          mail_expert_events) EXPERT_EVENTS=$v ;;
          drill_flag)         drill_flag_param "$v" ;;
@@ -212,7 +215,7 @@ fi
 #    발송이 실패해도 MAIL_MIN_INTERVAL 동안 같은 사건을 다시 시도하지 않았다.
 throttle_markfile() { echo "$(dirname "$ALARM_STATE")/.notify-$EVENT.last"; }
 throttled() {
-   case "$EVENT" in recovery_failed|fatal|dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck) return 1 ;; esac
+   case "$EVENT" in recovery_failed|fatal|dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck|dq_runqa) return 1 ;; esac
    local mark now last
    mark=$(throttle_markfile)
    now=$(date +%s)
@@ -299,7 +302,7 @@ build_body() {
             trigger_fault|trigger_fault_resolved|faultwatch_stuck) echo "== 트리거 고장 지표 (faultwatch) ==" ;;
             watchdog_stale) echo "== 감시의 감시 (낡은 성공 표식) ==" ;;
             host_rebooted|host_rebooted_hold|daq_idle) echo "== 수집 상태 (chainwatch) ==" ;;
-            dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck) echo "== 자료 품질 (dqwatch) ==" ;;
+            dq_alarm|dq_resolved|dq_intermittent|dq_digest|dqwatch_stuck|dq_runqa) echo "== 자료 품질 (dqwatch) ==" ;;
             *)              echo "== 복구 시도 기록 ==" ;;
          esac
          sed 's/^/  /' "$DETAIL"
@@ -444,6 +447,12 @@ build_body() {
          dq_digest)
             echo "  자료 품질 일일 요약이다. '판정 못 함' 줄은 표본이 모자라거나 기준이 없어 보지 못한 것이다 (침묵 = 정상이 아니다)."
             echo "  ★ 이 메일이 오지 않는 날은 감시가 멎은 것이다 :  scripts/dqwatch.sh --status ;  crontab -l" ;;
+         dq_runqa)
+            echo "  하드웨어 · 설정 개입 뒤 첫 런의 런 QA 보고다 (판정이 OK 여도 온다). 위 '개입' 줄이 무엇을 보고 개입으로 읽었는지다."
+            echo "  1) '판정' 줄이 OK 이고 움직인 지표 표에 큰 배수가 없으면 할 일은 없다 -- 개입이 신호를 바꾸지 않았다"
+            echo "  2) DAQ 로그 줄 : DRAM 정렬이 8 이 아니면 usbreset 2 회 + 확인 런 (CLAUDE.md 10 · 11.171), USB 오류 · pedestal 차이는 그 보드부터"
+            echo "  3) 새 설정(cfgid)이 잠정 기준으로 시작했으면 본문의 승인 명령으로 기준을 승인한다 (사유를 남긴다)"
+            echo "  상태 :  scripts/dqwatch.sh --status   (하드웨어를 만진 뒤에는 첫 런의 런 QA 를 보고 끝낸다, 11.262)" ;;
          dqwatch_stuck)
             echo "  자료 품질 감시(scripts/dqwatch.sh)가 멎었다. 수집과는 별개지만 그동안 이상을 못 본다."
             echo "  1) scripts/dqwatch.sh --status   2) /Data_ssd/LOG/dqwatch/build/extract.log (ROOT·매크로)   3) 잠금 보유 프로세스는 위 본문" ;;
@@ -553,5 +562,47 @@ case "$ACT" in
       fi
       rm -f "$BODY" ;;
 esac
+
+# ---- 1 차 진단 (scripts/triage.sh, 2026-12-27) ----------------------
+#  본 알림을 보내거나 큐에 넣은 '뒤에' 뒤에서 띄우고 곧바로 돌아온다 -- 본 알림을 한 순간도 늦추지 않는다.
+#  triage_enable = 1 이고 사건이 triage_events 에 있을 때만. ★ 기본은 꺼짐 (pull 만으로 Claude 호출이 시작되면 안 된다).
+#  자식은 이 스크립트를 부른 쪽의 fd(특히 flock 잠금)를 물려받지 않는다 -- daq-alarm.sh 의 close_inherited_fds 와 같은 방식
+#  (12-25 faultwatch 가 알람 루프의 잠금 fd 상속으로 9 시간 50 분 멎었다). 상세 파일은 부른 쪽이 곧 지울 수 있어 사본을 넘긴다.
+#  운영 표식(ops-guard)이 '운영 아님' 이면 띄우지 않는다 -- 우회는 DAQ_ALLOW_NONOPS=1 뿐.
+#  키는 이 자리에서만 읽는다 (load_params 를 건드리지 않게). 도배 방지로 위에서 빠진 사건은 진단도 붙지 않는다.
+TRIAGE=${NOTIFY_TRIAGE:-$DIR/scripts/triage.sh}
+tg_param() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$PARAMS" 2>/dev/null | sed 's/#.*//; s/[[:space:]]*$//' | tail -1; }
+TG_EN=$(tg_param triage_enable)
+TG_EV=$(tg_param triage_events)
+[ -n "$TG_EV" ] || TG_EV="restart stale fatal recovery_failed no_events rate_low rate_high chain_down supervisor_down trigger_fault dq_alarm dq_intermittent watchdog_stale host_rebooted daq_idle disk_low"
+if [ "${TG_EN:-0}" = "1" ] && case " $TG_EV " in *" $EVENT "*) true ;; *) false ;; esac; then
+   if ops_guard_blocked "$DIR"; then
+      #  운영 사본이 아니면 진단도 띄우지 않는다 (진단은 Claude 비용 · 운영 상태를 쓴다, 검토 B2). 시험용 우회 DAQ_ALLOW_NONOPS=1
+      if [ "$DRY" -eq 1 ]; then echo "[DRY] 1 차 진단 : 운영 사본이 아니라 띄우지 않음"
+      else log "1 차 진단 안 띄움 (운영 사본 아님) : $(ops_guard_line "$DIR")"; fi
+   elif [ "$DRY" -eq 1 ]; then
+      echo "[DRY] 1 차 진단 : $TRIAGE --params $PARAMS --event $EVENT${RUN:+ --run $RUN}${MSG:+ --msg '$MSG'}${DETAIL:+ --detail-file <사본>}"
+   elif [ -x "$TRIAGE" ]; then
+      TG_DET=""
+      if [ -n "$DETAIL" ] && [ -r "$DETAIL" ]; then
+         TG_DET=$(mktemp "${TMPDIR:-/tmp}/daq-triage-detail-XXXXXX" 2>/dev/null) && cp "$DETAIL" "$TG_DET" 2>/dev/null || TG_DET=""
+      fi
+      TG_ARGS=(--params "$PARAMS" --event "$EVENT")
+      [ -n "$RUN" ] && TG_ARGS+=(--run "$RUN")
+      [ -n "$MSG" ] && TG_ARGS+=(--msg "$MSG")
+      [ -n "$TG_DET" ] && TG_ARGS+=(--detail-file "$TG_DET" --detail-owned)
+      (
+         for f in /proc/$BASHPID/fd/*; do
+            n=${f##*/}
+            case "$n" in 0|1|2|255|*[!0-9]*) continue ;; esac
+            eval "exec $n>&-" 2>/dev/null
+         done
+         exec setsid "$TRIAGE" "${TG_ARGS[@]}"
+      ) </dev/null >/dev/null 2>&1 &
+      log "1 차 진단 띄움 (pid $!) event=$EVENT run=${RUN:-?}"
+   else
+      log "WARN 1 차 진단 스크립트가 없다 ($TRIAGE)"
+   fi
+fi
 
 exit 0

@@ -292,3 +292,54 @@ faultwatch_lock_stuck_min = 30        # 잠금에 막혀 회차가 못 돌고 �
 #    (없으면 첫 회차가 journal 전체로 만들고 알리지 않는다). journal 은 frontend(wheel)가 읽을 수 있어야 한다.
 # ---------------------------------------------------------------------
 #minerwatch_login_users = frontend ojk cheong
+
+# ---------------------------------------------------------------------
+#  dqwatch -- 인수인계 반영 (2026-12-27, 코드 갈래 A). 전부 내장 기본값과 같다 (주석 그대로 두면 된다)
+# ---------------------------------------------------------------------
+on_dq_runqa             = mail      # 개입(현장 작업 · 설정 변경 · 긴 공백 · 비정상 종료 · 재부팅) 뒤 첫 런의 런 QA 보고,
+                                    # DAQ 로그(DRAM · USB · pedestal) 불합격일 때도. OK 여도 보낸다. 책임자만, 소리 없음
+#dqwatch_fdist_cut       = 0.45     # f_dist : 사건 하나의 꼬리 몫이 이것을 넘으면 '일그러진 사건' (run 4230 ch0 99 % 0.399 · 4231 일그러짐 1 % 0.534)
+#dqwatch_sigma_warn      = 3        # 유효 경고폭 = max(고유 경고폭, 이 배 x 기준 창 값의 흔들림 sigma)
+#dqwatch_sigma_alarm     = 5        # 유효 알람폭 = max(고유 알람폭, 이 배 x sigma). sigma = 1.4826 MAD (창 5 개 이상일 때만)
+                                    # 바닥은 승인된 기준(blessed · confirmed)에만 건다. 잠정 기준은 고유 폭 그대로
+#dqwatch_wf_chunks       = 50       # 사건이 dqwatch_nmax_fadc 보다 많은 서브런 : 파형을 이 개수의 연속 덩어리로 서브런 전체에 고르게 읽는다
+#dqwatch_episode_alarms  = 3        # 한 이상 구간(OK 로 돌아올 때까지) 안 ALARM 창 누적이 이만큼이면 연속이 아니어도 선언
+#dqwatch_ped_tol_fadc    = 8        # 런 QA : 런 시작 FADC pedestal 이 승인값과 이만큼 넘게 다르면 불합격 (12-09~27 흩어짐 최대 3, 야외 계절 이동 8)
+#dqwatch_ped_tol_sadc    = 6        # 같은 것 SADC (흩어짐 최대 2, 야외 계절 이동 4)
+#dqwatch_interv_gap_min  = 10       # 직전 런 끝과 이번 런 시작 사이 공백이 이 분을 넘으면 '개입'
+#                                    # 현장 작업 기록 파일은 아래 fieldlog_file 하나를 dqwatch 와 fieldlog.sh 가 같이 읽는다
+# ---------------------------------------------------------------------
+#  현장 작업 기록 · 바깥 감시용 요약 (scripts/fieldlog.sh · chainwatch, 2026-12-27, docs/ALARM.md 7 · 8)
+#    fieldlog_file      append-only 현장 작업 기록 (탭 7 열). 기본 /Data_ssd/LOG/fieldlog/fieldlog.tsv
+#    chain_summary_file chainwatch 가 회차마다 쓰는 바깥 감시용 한 파일 요약. 기본 <WATCHDOG_DIR>/summary.txt
+#    alarm_state        daq-alarm.sh 의 상태 파일 (summary 의 alarm= 이 읽는다). 기본 /Data/LOG/daq-alarm.state
+# ---------------------------------------------------------------------
+#fieldlog_file      = /Data_ssd/LOG/fieldlog/fieldlog.tsv
+#chain_summary_file = /Data_ssd/LOG/watchdog/summary.txt
+#alarm_state        = /Data/LOG/daq-alarm.state
+# ---------------------------------------------------------------------
+#  1 차 진단 (scripts/triage.sh, 2026-12-27 사용자 결정 "7. 1차 진단으로 붙여줘")
+#    알림을 보낸(또는 큐에 넣은) 뒤 daq-notify 가 triage.sh 를 뒤에서 띄운다 -- 본 알림은 늦어지지 않는다.
+#    triage.sh 는 읽기 전용으로 증거를 모으고(주소 · 비밀 줄은 거름), 규칙표(tools/triage/rules.tsv)로 요약하고,
+#    Claude Code CLI 를 도구 없이(--tools "" --safe-mode) 불러 서술을 받아, 책임자에게 '1 차 진단' 메일을 뒤따라 보낸다.
+#    ★ 진단만 한다. 어떤 복구 · 하드웨어 동작도 하지 않는다. ★ 기본은 꺼짐 (triage_enable 이 없거나 0).
+#    산출 /Data_ssd/LOG/triage/<시각>_<사건>/ (evidence.txt · rules.txt · claude.txt · mail.txt · meta). 상태 scripts/triage.sh --status
+#    2026-12-27 실측 (sonnet · effort low) : 한 번에 15~18 s · 약 0.13~0.14 달러 · 입력 약 3 만 토큰.
+#    CLI 기본 모델(fable-5-2)은 생각 토큰이 많아 3 분 · 1.27 달러로 예산(1 달러)을 넘어 결과가 버려졌다.
+# ---------------------------------------------------------------------
+#triage_enable          = 1
+#triage_events          = restart stale fatal recovery_failed no_events rate_low rate_high chain_down supervisor_down trigger_fault dq_alarm dq_intermittent watchdog_stale host_rebooted daq_idle disk_low
+#triage_dir             = /Data_ssd/LOG/triage
+#triage_claude          = /home/frontend/.local/bin/claude    # ★ 절대 경로 (cron PATH 에 없다)
+#triage_claude_enable   = 1        # 0 이면 Claude 없이 규칙 요약만
+#triage_model           = sonnet   # 비우면 CLI 기본
+#triage_effort          = low
+#triage_timeout         = 300      # Claude 호출 전체 [s]
+#triage_max_budget_usd  = 0.50     # ★ 사후 상한 : 넘으면 CLI 가 결과를 버린다(쓴 돈은 그대로) -> 규칙 요약만으로 메일. sonnet+low 실측 0.13~0.14
+#triage_evidence_timeout = 90      # 증거 수집 전체 [s]. /scratch 가 멎어도 잠금을 쥔 채 매달리지 않게
+#triage_daily_max       = 12       # 하루 진단 상한
+#triage_dedupe_h        = 6        # 같은 (사건, 런/열쇠) 재실행 간격
+#triage_mail_to         = routine  # 책임자만
+#triage_evidence_max_kb = 120
+#triage_db              = /Data_ssd/runcatalog.db
+#                                   # 현장 작업 기록은 위 fieldlog_file 을 같이 읽는다

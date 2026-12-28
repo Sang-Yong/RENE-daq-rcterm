@@ -159,9 +159,18 @@ dmesg_recent() { dmesg --since "-${LOGAGEMIN}min" 2>/dev/null; return 0; }
 run_usbreset() { "$USBRESET"; }
 run_rcterm()   { "$RCTERM" "$@"; }
 run_killdaq()  { "$KILLDAQ" -b "$BINDIR"; }
-run_pdu_cycle(){ "$PDU" cycle --allow-supervisor; }
-run_notice()   { timeout "$NOTICE_TIMEOUT" "$NOTICE"; }
+#  ★ 아래 둘은 자기 fieldlog 줄을 남기지 않게 한다 (여기서 usb-recover 가 한 줄로 남긴다 -- 두 번 적히지 않게)
+run_pdu_cycle(){ PDU_POWER_NO_FIELDLOG=1 "$PDU" cycle --allow-supervisor; }
+run_notice()   { NOTICE_NO_FIELDLOG=1 timeout "$NOTICE_TIMEOUT" "$NOTICE"; }
 now_epoch()    { date +%s; }
+#  현장 작업 기록 (scripts/fieldlog.sh, 2026-12-27). 실제로 한 동작만 (--dry-run · --diagnose 는 그 전에 끝난다).
+#  ★ 어떤 실패에도 0 · 출력 없음 · 5 초 상한 -- 기록을 못 남겨도 복구를 늦추거나 멈추지 않는다
+FIELDLOG=${USBRECOVER_FIELDLOG:-$DIR/scripts/fieldlog.sh}
+fl_add() {               # $1=kind $2=what
+   [ -r "$FIELDLOG" ] || return 0
+   timeout 5 bash "$FIELDLOG" add --kind "$1" --what "usb-recover : $2" --auto --quiet </dev/null >/dev/null 2>&1 9>&-
+   return 0
+}
 
 if [ -n "${USBRECOVER_TEST_HOOK:-}" ]; then
    #  ★ 못 읽으면 멈춘다. 그대로 가면 시험이 진짜 usbreset·PDU 를 부른다
@@ -367,11 +376,14 @@ usbreset_n() {            # $1 회 연속 usbreset -> SETTLE 대기
       note "  ★ usbreset 이 없거나 실행할 수 없다 : $USBRESET"
       return 1
    fi
+   local rcs=""
    for (( i=1; i<=$1; i++ )); do
       run_usbreset >> "$DETAIL" 2>&1; rc=$?
       note "  usbreset $i/$1 종료코드 : $rc"
+      rcs="$rcs${rcs:+,}$rc"
       [ "$i" -lt "$1" ] && do_sleep "$RESETGAP"
    done
+   fl_add usbreset "usbreset $1 회 연속 (종료코드 $rcs) -- 근거 :${SUSPECT:- 없음(전원 단계 입구)} · 기록 $DETAIL"
    note "  보드가 다시 잡힐 때까지 ${SETTLE}초 대기"
    do_sleep "$SETTLE"
    return 0
@@ -566,6 +578,7 @@ power_stage() {
    run_pdu_cycle >> "$DETAIL" 2>&1
    local rc=$?
    note "  pdu-power.sh cycle 종료코드 : $rc"
+   fl_add power "PDU 보드 전원 재투입 (pdu-power.sh cycle : 1 2 3 끔 -> TCB -> FADC·SADC) 종료코드 $rc -- 최근 ${POWER_WINDOW_H} h 사용 $(power_used)/${POWER_MAX}"
    if [ "$rc" -ne 0 ]; then
       POWER_FAIL="PDU cycle rc=$rc -- 보드 전원이 꺼져 있을 수 있다. scripts/pdu-power.sh status 로 볼 것"
       return 1
@@ -575,6 +588,7 @@ power_stage() {
    run_notice >> "$DETAIL" 2>&1
    rc=$?
    note "  NOTICE_CODE_RUN.sh 종료코드 : $rc"
+   fl_add notice "NOTICE_CODE_RUN.sh (전원 재투입 뒤 보드 재설정) 종료코드 $rc$( [ "$rc" -eq 124 ] && echo " -- ${NOTICE_TIMEOUT} s 시간초과")"
    if [ "$rc" -ne 0 ]; then
       if [ "$rc" -eq 124 ]; then
          POWER_FAIL="NOTICE_CODE_RUN.sh 가 ${NOTICE_TIMEOUT} s 안에 안 끝났다 (TCB 가 응답하지 않는다, 11.225)"
@@ -657,6 +671,7 @@ say "[5/5] 결과"
 if [ "$OK" -eq 1 ]; then
    say "복구 성공 : $HOW. 수집을 이어도 된다."
    say "  기록 : $DETAIL"
+   fl_add recover "복구 성공 : ${HOW} (${SUSPECT# })"
    notify recovered "${HOW}로 복구 (${SUSPECT# })"
    exit 0
 fi
@@ -688,5 +703,6 @@ fi
 #  감시자는 곧 대기로 들어간다. 확인 런이 남긴 고아가 포트를 쥔 채 남지 않게 한 번 더 치운다
 orphans_clear || say "  ★ 고아가 남았다 -- scripts/killdaq.sh -b $BINDIR 로 손으로 치울 것"
 say "  기록 : $DETAIL"
+fl_add recover "복구 실패 : $MSG"
 notify recovery_failed "$MSG"
 exit 2

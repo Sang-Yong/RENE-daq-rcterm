@@ -492,3 +492,174 @@ DAQ 로그 픽스처는 실물(`tests/fixtures/usb-recover/`). 옮겨진 로그 
 scripts/usb-recover.sh --diagnose --runs 4424,4427        # 읽기 전용
 scripts/usb-recover.sh --dry-run --force-power-cycle      # 계획만. PDU·usbreset·rcterm 0 회
 ```
+
+## 7. 바깥에서 보는 법 — `summary.txt` 한 파일 (2026-12-27)
+
+PC 안의 감시(chainwatch · netsync · faultwatch · dqwatch …)가 멎었는지, 수집이 돌고 있는지를 **PC 밖에서
+파일 하나만 읽어** 판단하려고 만들었다. chainwatch 가 실제 회차(5 분)마다
+`/Data_ssd/LOG/watchdog/summary.txt` 를 임시 파일 + rename 으로 갈아쓴다 (읽는 쪽이 반쪽 파일을 보지 않는다).
+`--status` · `--dry-run` 은 쓰지 않는다. 다른 스크립트의 `--status` 를 부르지 않고 chainwatch 가 그 회차에 이미
+잰 값과 상태 파일만 옮긴다. **주소 · 자격증명 · 망 주소는 싣지 않는다.**
+
+```bash
+ssh <이 PC> cat /Data_ssd/LOG/watchdog/summary.txt      # 바깥에서 읽는 것은 이것 하나
+```
+
+### 7.1 바깥 쪽의 판정 순서
+
+| 순서 | 보는 것 | 뜻 | 할 일 |
+|---|---|---|---|
+| 1 | `ssh` 자체가 실패 | PC 가 꺼졌거나 망이 끊겼다 (PC 안 감시는 이것을 알릴 수 없다) | 현장 · 전원 · 망 확인 |
+| 2 | 파일 mtime(또는 `time=`)이 지금보다 **15 분 넘게** 낡음 | PC 는 살아 있으나 chainwatch(= PC 안 감시의 뿌리)가 멎었다. 그 뒤의 값은 전부 믿지 말 것 | `crontab -l` · `/Data_ssd/LOG/chainwatch.log` · 잠금(`fuser -v /Data_ssd/LOG/.chainwatch.lock`) |
+| 3 | `boot=` 이 전에 본 값과 다름 | 재부팅했다 | 아래 `acq_*` · `hold` 로 수집이 다시 섰는지 |
+| 4 | `wd_stale=` 이 비어 있지 않음 | 그 이름의 cron 감시가 허용 나이를 넘겨 멎었다 (`wd_<이름>=` 줄에 나이/허용/판정) | 해당 스크립트 로그 (§11.262) |
+| 5 | `acq_phase=running` 이 아님 · `acq_hb_age_s` 가 120 s 넘음 · `supervisor=0` · `acq_min_rate_hz` 가 평소보다 크게 낮음 | 수집이 서 있다 | `hold=1` 이면 계획된 정지(`hold_reason=`), 아니면 사건 |
+| 6 | `alarm=1` | 실험실 소리 알람이 울리는 중 (`alarm_reason=`) | `scripts/daq-alarm.sh --status` |
+| 7 | `mailq_n>0` 이고 `mailq_oldest_min` 이 크다 · `mail_auth_fail=1` · `mail_failed_recent>0` | 메일이 막혀 PC 안 알림이 사람에게 안 간다 | `scripts/mailq-send.sh --status` (§ 메일 인증 실패) |
+| 8 | `dq_active>0` · `fw_active=1` | 자료 품질 · 트리거 고장 알림이 켜져 있다 | `scripts/dqwatch.sh --status` · `scripts/faultwatch.sh --status` |
+
+`postrun=0` · `dataflow=0` · `scratch_mounted=0` 은 후처리 사슬이 끊긴 것(chain_down), `ssd_free_gb` · `data_free_gb`
+는 디스크 여유 GB, `postrun_lag` 은 수집 중 heartbeat 서브런 − PRD 개수다. 값을 못 잰 칸은 `-`, 읽다 실패한 칸은 `?`.
+
+### 7.2 열쇠
+
+```
+schema time time_str host boot boot_str gate hold hold_reason
+acq_phase acq_run acq_subrun acq_hb_age_s acq_standby acq_min_rate_hz
+supervisor postrun dataflow scratch_mounted ssd_free_gb data_free_gb
+alarm alarm_reason mailq_n mailq_oldest_min mail_failed_recent mail_auth_fail postrun_lag
+dq_active dq_state_age_min fw_active fw_consec_alarm fw_checked_min
+wd_<이름>=<나이 분>/<허용 분>/<판정>   (판정 ok · stale · new · held · nocron · badline, 나이를 모르면 -)
+wd_stale=<이름,…>   wd_held=<이름,…>
+```
+
+### 7.3 허용 나이 (chainwatch 내장 표와 같다, `config/watchdog.list` 로 바꿀 수 있다)
+
+| 이름 | 허용 (분) | 판정을 미루는 조건 |
+|---|---|---|
+| mailq-send | 20 | - |
+| netsync | 20 | - |
+| faultwatch | 40 | - |
+| dqwatch | 40 | - |
+| minerwatch | 40 | - |
+| sheetlog-auto | 150 | 망 · /scratch · 드릴 |
+| backup-sheetlog | 150 | 망 · /scratch |
+| reactor-power-log | 150 | 망 |
+| mpvwatch | 150 (로그 mtime) | - |
+| websummary | 480 | 망 · /scratch |
+| chainwatch 자신 | 15 | netsync 가 판정한다 (바깥에서는 이 파일의 mtime 으로) |
+
+### 7.4 상태 파일의 갱신 주기 (바깥에서 직접 볼 때)
+
+| 파일 | 쓰는 것 · 주기 | 비고 |
+|---|---|---|
+| `/Data_ssd/LOG/watchdog/summary.txt` | chainwatch, 5 분 | 이 절의 정본. 644 |
+| `/Data_ssd/LOG/chainwatch.state` | chainwatch, 5 분 | key=value, 0600 |
+| `/Data_ssd/LOG/netsync.state` | netsync, 5 분 | net= since= fails= checked= … 0600 |
+| `/Data_ssd/LOG/faultwatch/state` | faultwatch, 10 분 | active= consec_alarm= checked= … |
+| `/Data_ssd/LOG/mpvwatch/mpvwatch.state` | mpvwatch, 매시 22 분 | JSON |
+| `/Data_ssd/LOG/dqwatch/state.json` | dqwatch, 5 분 (+ 09:07 요약) | JSON, `keys.*.active` |
+
+## 8. 현장 작업 기록 — `scripts/fieldlog.sh` (2026-12-27)
+
+사람이 현장에서 한 일(HV · 케이블 · 전원 · 재초기화 · 문턱)과 감시가 스스로 한 개입을 **런 번호와 함께 한 줄씩**
+남기는 append-only 기록이다. 몇 달 뒤 자료에 이상이 보였을 때 "그때 누가 무엇을 만졌나" 를 여기서 찾는다
+(PMT A 일그러짐 195 일 · PMT 33 재발은 그 기록이 없어 시각을 자료로 거꾸로 찾아야 했다, §11.262).
+
+```
+파일   /Data_ssd/LOG/fieldlog/fieldlog.tsv   (FIELDLOG_FILE · notify.params 의 fieldlog_file 로 바꾼다)
+줄     epoch  YYYY-MM-DD HH:MM:SS  src(manual|auto)  kind  who  run  what      (탭 7 열, # 은 머리줄)
+kind   field hv cable power usbreset notice threshold config hold_set hold_clear reboot sup_stop sup_start recover other
+```
+
+```bash
+scripts/fieldlog.sh add --kind cable --what "PMT 33 신호 케이블 재체결"          # 손으로 (run 은 heartbeat 에서)
+scripts/fieldlog.sh add --kind hv --what "판 7 HV OFF" --when '2026-12-13 07:18'   # 지난 일
+scripts/fieldlog.sh list --since 2026-12-01 --kind cable                             # 읽기
+scripts/fieldlog.sh --status                                                          # 읽기 전용
+```
+
+**저절로 남는 줄 (src=auto)** — 실제로 한 동작만 (`--dry-run` · `--diagnose` · `--status` 는 안 남긴다) :
+
+| 누가 | 언제 | kind |
+|---|---|---|
+| chainwatch | 멈춤 파일이 생김 / 사라짐 (who = 파일 소유자, what = 파일 첫 줄 — 사유를 첫 줄에 적어 둘 것) | hold_set / hold_clear |
+| chainwatch | 재부팅을 처음 본 회차 | reboot |
+| chainwatch | 감시자가 사람 손으로 섰다고(또는 --max-cycles · --dry-run 으로 스스로 끝났다고 — what 에 그렇게 적는다) 처음 판정 / 다시 보임 | sup_stop / sup_start |
+| usb-recover | usbreset · PDU 전원 재투입 · NOTICE 재설정 · 최종 성공/실패 | usbreset · power · notice · recover |
+| pdu-power | 손으로 부른 on / off / cycle (도중 실패도) | power |
+| NOTICE_CODE_RUN.sh | 손으로 부른 보드 재설정 (끝에서, 종료코드 그대로) | notice |
+
+usb-recover 가 pdu-power · NOTICE 를 부를 때는 `PDU_POWER_NO_FIELDLOG=1` · `NOTICE_NO_FIELDLOG=1` 을 넘겨 한 줄만 남긴다.
+기록은 어떤 실패에도 부르는 쪽을 실패시키지 않고(5 초 상한, `--quiet` 는 늘 0), 운영 표식이 다른 저장소를 가리키는 사본은
+기록 파일을 따로 주지 않으면 운영 기록에 쓰지 않는다. **지난 줄은 고치지 않는다** — 틀렸으면 정정 줄을 하나 더 쓴다.
+
+**★ 손 작업의 정본은 hold 첫 줄의 사유 + `fieldlog.sh add` 다.** chainwatch 의 자동 줄은 그물일 뿐이다 — 5 분 회차로 보므로 한 회차 사이에 감시자를 세웠다 다시 띄우거나(문턱 변경의 보통 꼴) hold 를 5 분 안에 만들고 지우면 sup_stop/sup_start · hold_set/hold_clear 가 둘 다 안 남고, 게이트가 꺼진 동안 세운 감시자는 sup_stop 이 아니라 '멎음' 으로만 잡힌다. 기록 파일을 못 쓰면 그 회차의 자동 줄은 다시 시도하지 않는다. 손으로 만졌으면 직접 한 줄을 남길 것 (dqwatch 런 QA 가 그 줄로 '개입 뒤 첫 런' 을 안다, docs/DQWATCH.md).
+
+**★ 사유 · what 에 개인정보(이름 · 연락처 · 주소)를 적지 말 것.** hold 첫 줄과 daq-alarm 사유는 `summary.txt`(644, 바깥에서 읽는 파일)의 `hold_reason` · `alarm_reason` 에 200 자까지 그대로 실리고, fieldlog 의 what 은 1 차 진단 증거로 바깥(Claude)에 나간다. 누가 했는지는 who 칸(계정 이름)으로 충분하다.
+
+## 9. 1 차 진단 메일 (scripts/triage.sh, 2026-12-27)
+
+사용자 결정 2026-12-27 "7. 1차 진단으로 붙여줘". 알림 메일은 사건 이름과 상태 표까지만 싣는다. 그 뒤에 **'1 차 진단'
+메일이 따라와** 새벽에 메일만 보고도 "무엇이 가장 유력하고 무엇부터 볼지" 를 알게 한다.
+**진단만 한다 — 어떤 복구 · 하드웨어 동작도 하지 않는다.** 본 알림은 한 순간도 늦어지지 않는다.
+
+```
+daq-notify.sh <사건>  ->  알람 · 메일(또는 큐)  ->  (triage_enable = 1 이고 사건이 triage_events 에 있으면)
+                          setsid scripts/triage.sh 를 뒤에서 띄우고 곧바로 돌아온다 (부른 쪽의 잠금 fd 를 넘기지 않는다)
+triage.sh  0 운영 표식          운영 사본이 아니면(ops-guard) 첫머리에서 끝 -- 잠금 · state.tsv · Claude · 메일 전부 없음
+                                  (daq-notify 도 그 사본에서는 띄우지 않는다). 시험용 우회는 DAQ_ALLOW_NONOPS=1 하나뿐
+           1 증거 evidence.txt   읽기 전용 명령만 · 절마다 크기 상한 · 전체 120 kB · 명령마다 timeout ·
+                                  ★ 수집 전체 triage_evidence_timeout(90 s) -- 넘으면 모은 것까지 + '증거 수집 시간 초과'
+                                  메일 주소 -> <주소>, 비밀(password · token · secret ...) 줄은 버림. 바깥(Claude)으로 나가므로
+                                  홈 경로의 계정 -> ~, 호스트 이름 -> <host>, 사설 주소(10.x · 192.168.x · 172.16~31.x · fe80::) -> <addr>,
+                                  ps 의 계정 열은 self · root · other 로만. 런 번호 · 오류 문자열 · 수치는 그대로
+                                  notify.params · pdu.params · HV 계정 파일은 읽지 않는다. HV 크레이트에 접속하지 않는다
+           2 규칙 rules.txt      tools/triage/rules.tsv (사건 글롭 · 증거 정규식 · 문장). 처방은 플레이북 · CLAUDE.md 10 에 있는 것만
+           3 서술 claude.txt     Claude Code CLI : -p --safe-mode --tools "" --strict-mcp-config --disable-slash-commands
+                                  --no-session-persistence --output-format json --max-budget-usd 0.50 --model sonnet --effort low,
+                                  cwd = 산출 폴더(저장소 밖)
+                                  프롬프트 = tools/triage/prompt.md(역할 · 형식) + playbook.md(처방 발췌) + 규칙 + 증거
+           4 메일 mail.txt       책임자에게만. 제목 "1 차 진단 : <사건> run <R> — <한 줄 결론>" -- 결론은 60 자 · 제목 110 자에서
+                                  문자 단위로 자르고 제어 문자(CR 포함)를 지운다 (로캘 무관). SMTP 실패면 로컬 큐
+```
+
+**왜 이 옵션인가 (2026-12-27 실측, CLI 2.1.339, 구독 로그인)**
+
+| 옵션 | 실측 |
+|---|---|
+| `--safe-mode` 없이 (저장소 밖 cwd 라도) | 입력 341,355 토큰 · 5.46 달러 · 4.6 s (사용자 설정의 CLAUDE.md · 메모리 · 스킬 · 플러그인이 실린다) |
+| `--safe-mode --tools ""` | 입력 616 토큰 · 0.01 달러 · 0.8 s (같은 한 줄 질문) |
+| `--bare` | `Not logged in · Please run /login` (API 키 전용이라 이 PC 의 구독 로그인으로는 안 된다) |
+| `env -i HOME=… PATH=/usr/bin:/bin` | 인증되어 돈다 (cron 과 같은 환경) |
+| 모델 기본(fable-5-2), 실물 증거 44 kB | 생각 토큰 16,912 · 출력 19,240 · 179 s · 1.27 달러 -> `--max-budget-usd 1` 에 걸려 결과가 버려짐 |
+| `--model sonnet --effort low`, 같은 증거 | 입력 약 3.1 만 토큰(캐시 생성) · 출력 1,875 · 14.5 s · 0.14 달러 |
+
+**막는 것** : 같은 (사건, 런 또는 dqwatch 열쇠) 6 시간 안 재실행 없음 · 하루 12 회 · 한 번에 하나(flock -n, 바쁘면 건너뜀) ·
+자율 복구 드릴 중(drill.active)이면 건너뜀 · Claude 가 실패(비제로 · 시간 초과 · 빈 출력 · CLI 없음 · 인증 만료 · 예산 초과)하면
+규칙 요약만으로 메일. 그래도 메일 본문 첫 줄은 언제나 "자동 작성입니다. 사람 확인 전에는 참고로만".
+
+**켜기 (운영 반영은 사용자 승인 뒤)** : `config/notify.params` 에 `triage_enable = 1` (나머지는 기본값, 예시는 `notify.params.example` 끝).
+먼저 손으로 한 번 :
+
+```bash
+scripts/triage.sh --event dq_alarm --run <R> --dry-run          # 증거 · 규칙만 (Claude · 메일 0 회. 운영 자리에 폴더 · 잠금 · 상태를 안 만들고, 임시 증거는 끝에 지움)
+scripts/triage.sh --event dq_alarm --run <R> --no-mail          # Claude 까지, 메일은 안 보냄
+scripts/daq-notify.sh dq_alarm --run <R> --msg 시험 --dry-run    # '[DRY] 1 차 진단 : …' 줄이 보이면 연결된 것
+scripts/triage.sh --status                                       # 잠금을 쥔 프로세스와 쥔 시간도 보인다
+some-command | scripts/triage.sh --scrub                         # 증거와 같은 거르기만 (점검용)
+```
+
+**예산 기본 0.50 달러의 근거** : `--max-budget-usd` 는 사후 상한이다 -- 넘는 순간 CLI 가 결과를 버리고, 이미 쓴 돈은 그대로다
+(표본 1a : 예산 1.00 에 실제 1.27 달러). 그래서 '이 값까지만 쓴다' 가 아니라 '이 값을 넘으면 결과를 버린다' 로 읽는다.
+sonnet + low 의 실측이 0.13~0.14 달러라 0.50 은 3.5 배 여유이고, 모델 기본(생각 토큰이 많은 판)으로 잘못 바뀌었을 때
+1 달러를 넘기 전에 끊는다. 하루 비용 상한 산술은 '12 회 × 실제 비용(예산 초과면 그 초과분까지)' 으로 볼 것.
+
+**알려진 한계 (2026-12-27 검토)**
+- 진단이 도는 동안 온 두 번째 사건(예 : restart 직후 recovery_failed)은 잠금(flock -n)에 막혀 진단 없이 지나간다(triage.log 에 '건너뜀' 한 줄).
+  본 알림은 그대로 나간다.
+- `triage_mail_to` 를 expert 나 both 로 바꾸면 전문가 목록으로도 간다. 기본은 routine(책임자만)이고 운영 값도 그렇게 둔다.
+- 예산은 사후 상한이다 (위).
+- 증거 수집이 시간 초과로 끊기면 그 뒤 절은 없다 -- 메일 본문의 증거 폴더에서 '증거 수집 시간 초과' 줄을 볼 것.
+
+시험 `tests/triage.test.sh` (가짜 Claude · 가짜 메일기 · 가짜 알람, 운영 로그 · 큐 · 산출 폴더 무접촉).

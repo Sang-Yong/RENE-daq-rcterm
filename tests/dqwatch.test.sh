@@ -11,6 +11,8 @@ FX=$REPO/tests/fixtures/dqwatch
 T=$(mktemp -d "${TMPDIR:-/tmp}/dqwatch-test.XXXXXX")
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT INT TERM
 PASS=0; FAIL=0
+# 런 QA 의 바깥 자료(운영 DB · DAQ 로그 · 현장 기록 · 부팅 시각)는 읽지 않는다
+export DQWATCH_DB=$T/none.db DQWATCH_DAQLOG_ROOTS=none FIELDLOG_FILE=$T/none.fieldlog DQWATCH_BTIME=0
 ok()   { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 chk()  { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
@@ -52,7 +54,7 @@ echo "[1] 문법"
 chk "bash -n dqwatch.sh"            "bash -n $S"
 chk "bash -n daq-notify.sh"         "bash -n $REPO/scripts/daq-notify.sh"
 chk "python 문법"                   "python3 -c 'import ast,sys; ast.parse(open(\"$J\").read())'"
-chk "metrics.tsv 31 지표"           "[ \$(grep -vc '^#' $REPO/tools/dqwatch/metrics.tsv) -eq 31 ]"
+chk "metrics.tsv 32 지표 (f_dist 포함)"  "[ \$(grep -vc '^#' $REPO/tools/dqwatch/metrics.tsv) -eq 32 ] && grep -qP '^f_dist\tF\tabs\tup\t0.02\t0.05\t500\t' $REPO/tools/dqwatch/metrics.tsv"
 
 echo "[2] daq-notify 의 dq 사건 (dry-run, 책임자만 = routine)"
 for ev in dq_alarm dq_resolved dq_intermittent dq_digest dqwatch_stuck; do
@@ -343,6 +345,25 @@ if command -v root >/dev/null 2>&1 || [ -f /usr/local/bin/thisroot.sh ]; then
    chk "일그러짐 -> dq_alarm (f_tail 등)" "grep '^dq_alarm' $RW/events.tsv | grep -q ."
    chk "뒤바뀜 합성 ch10 s_swap = 1" "awk -F'\t' '\$1==\"S\" && \$3==6 && \$4==10 && \$5==\"s_swap\" && \$6==1' $RW/fp/8001.tsv | grep -q ."
    chk "ch1 은 일그러짐 묶음에서도 그대로" "awk -F'\t' '\$1==\"F\" && \$3==3 && \$4==1 && \$5==\"f_tail\" {d=\$6-$tail0; if(d<0)d=-d; exit !(d<0.06)}' $RW/fp/8001.tsv"
+   fd0=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $6}' "$RW/fp/8001.tsv")
+   fd3=$(awk -F'\t' '$1=="F" && $3==3 && $4==0 && $5=="f_dist" {print $6}' "$RW/fp/8001.tsv")
+   fd31=$(awk -F'\t' '$1=="F" && $3==3 && $4==1 && $5=="f_dist" {print $6}' "$RW/fp/8001.tsv")
+   chk "f_dist : 정상 ch0 < 0.02 ($fd0), 일그러진 ch0 > 0.5 ($fd3), 일그러진 묶음의 ch1 < 0.05 ($fd31)" \
+       "awk -v a='$fd0' -v b='$fd3' -v c='$fd31' 'BEGIN{exit !(a!=\"\" && a<0.02 && b>0.5 && c<0.05)}'"
+   DQWATCH_FDIST_CUT=0.99 bash "$S" --replay --run 8001 --from 3 --to 3 --out "$R/wc" --group 1 > "$R/rc.out" 2>&1
+   chk "DQWATCH_FDIST_CUT=0.99 -> 일그러진 ch0 f_dist 0" "awk -F'\t' '\$1==\"F\" && \$4==0 && \$5==\"f_dist\" && \$6==0' $R/wc/fp/8001.tsv | grep -q ."
+   # 서브런 뒤쪽 1/3 만 일그러진 파일 : 파형 상한(600) 보다 사건(2000)이 많으면 파형을 서브런 전체에 고르게 뽑는다.
+   #   옛 판은 앞 600 사건만 읽어 f_dist 0 이었다
+   mkdir -p "$R/raw/008002/PRD"; cp "$FX/007001.config" "$R/cfg/008002.config"
+   ( set +u; . /usr/local/bin/thisroot.sh >/dev/null 2>&1; cd "$R" && root -l -b -q "MakePrd.C+(\"$R/raw/008002/PRD/PRD_008002.00000.root\",0,3)" >/dev/null 2>&1 )
+   printf 'dqwatch_nmax_fadc = 600\n' > "$R/p600.params"
+   DQWATCH_PARAMS=$R/p600.params bash "$S" --replay --run 8002 --from 0 --to 0 --out "$R/wt" --group 1 > "$R/rt.out" 2>&1
+   fdt=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $6}' "$R/wt/fp/8002.tsv")
+   nt=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $7}' "$R/wt/fp/8002.tsv")
+   chk "뒤쪽 1/3 일그러짐 · 파형 상한 600 : f_dist 0.28~0.39 ($fdt), 읽은 사건 600 ($nt)" "awk -v x='$fdt' -v n='$nt' 'BEGIN{exit !(x>0.28 && x<0.39 && n==600)}'"
+   DQWATCH_PARAMS=/dev/null bash "$S" --replay --run 8002 --from 0 --to 0 --out "$R/wu" --group 1 > "$R/ru.out" 2>&1
+   fdu=$(awk -F'\t' '$1=="F" && $3==0 && $4==0 && $5=="f_dist" {print $6}' "$R/wu/fp/8002.tsv")
+   chk "사건이 상한 이하면 전부 읽음 : f_dist 0.33 근처 ($fdu)" "awk -v x='$fdu' 'BEGIN{exit !(x>0.32 && x<0.345)}'"
 else
    echo "  skip (ROOT 없음)"
 fi
