@@ -389,10 +389,10 @@ def make_backend(a):
 # ---- 알림 --------------------------------------------------------------
 def notify(a, event, msg, detail_lines, deadline):
     """알림 한 통. 성공(rc 0)이면 True -- 표식은 그 뒤에만 남긴다 (실패하면 다음 회차가 다시 보낸다).
-    --no-notify 는 '보낸 것으로 친다' (사람이 일부러 끈 회차에서 같은 알림이 쌓이지 않게)."""
+    --no-notify 회차는 판정 · 상태 · 로그만 하고 '보냄' 표식은 남기지 않는다 (다음 notify 회차가 한 번 보낸다)."""
     if a.no_notify or not a.notify:
         log(a.log, "알림 생략(--no-notify) %s : %s" % (event, msg))
-        return True
+        return False
     if not os.access(a.notify, os.X_OK):
         log(a.log, "WARN 알림 실행 불가 (%s) %s : %s" % (a.notify, event, msg))
         return False
